@@ -165,6 +165,7 @@ def test_patch_and_backport_check_without_changing_checkout(
                 "packets": [
                     {
                         "key": "RHDHBUGS-1",
+                        "priority": "Blocker",
                         "verdict": "needs_repro" if kind else "still_valid",
                         "investigation": {"status": "blocked" if kind else "completed"},
                         "handoff": {"outcome": "docs" if kind else "pull_request"},
@@ -362,7 +363,7 @@ def test_comment_review_requires_full_thread_and_grounded_excerpts(tmp_path):
         "impact": "unknown",
         "workaround": "costly",
     }
-    assert evidenced_backport(record, seen, False, tmp_path)[0] == "propose"
+    assert evidenced_backport(record, seen, False, tmp_path, priority="Blocker")[0] == "propose"
     for override, expected in [
         ({"supportStatus": "unsupported"}, "skip"),
         ({"supportSource": ""}, "human_review"),
@@ -370,12 +371,21 @@ def test_comment_review_requires_full_thread_and_grounded_excerpts(tmp_path):
         ({"compatibilityEvidence": ""}, "human_review"),
     ]:
         for docs in (False, True):
-            assert evidenced_backport({**record, **override}, seen, docs, tmp_path)[0] == expected
+            assert (
+                evidenced_backport(
+                    {**record, **override}, seen, docs, tmp_path, priority="Blocker"
+                )[0]
+                == expected
+            )
     assert (
-        evidenced_backport(record, [{**row, "scope": "older"}], False, tmp_path)[0]
+        evidenced_backport(
+            record, [{**row, "scope": "older"}], False, tmp_path, priority="Blocker"
+        )[0]
         == "human_review"
     )
-    assert evidenced_backport(record, seen, True, tmp_path)[0] == "human_review"
+    assert evidenced_backport(record, seen, True, tmp_path, priority="Blocker")[0] == (
+        "human_review"
+    )
     assert (
         reviewed_comments(
             {**event, "commentReview": [{**row, "excerpt": "confirmed workaround"}]}, key, tmp_path
@@ -385,7 +395,39 @@ def test_comment_review_requires_full_thread_and_grounded_excerpts(tmp_path):
     thread["total"] = 2
     path.write_text(json.dumps([{"key": key, "fields": {"comment": thread}}]))
     assert reviewed_comments(event, key, tmp_path) is None
-    assert evidenced_backport(record, None, False, tmp_path)[0] == "human_review"
+    assert (
+        evidenced_backport(record, None, False, tmp_path, priority="Blocker")[0] == "human_review"
+    )
+
+
+def test_backport_proposals_require_blocker_or_critical_priority(tmp_path):
+    from bugtriage.events import evidenced_backport
+
+    record = {
+        "decision": "assess",
+        "branch": "stable",
+        "reason": "Supported and affected.",
+        "supportStatus": "supported",
+        "supportSource": "https://example.org/release-policy",
+        "compatibility": "compatible",
+        "compatibilityEvidence": "Existing configurations still pass.",
+        "impact": "high",
+        "workaround": "none_verified",
+        "impactEvidence": "Every install on this branch fails.",
+    }
+    for priority in ("Blocker", "Critical", "blocker", "critical"):
+        assert evidenced_backport(record, [], False, tmp_path, priority=priority)[0] == "propose"
+    for priority in ("Major", "Minor", "Trivial", "", None):
+        action, reason = evidenced_backport(record, [], False, tmp_path, priority=priority)
+        assert action == "human_review"
+        assert "Blocker and Critical" in reason
+    action, reason = evidenced_backport(record, [], False, tmp_path)
+    assert action == "human_review"
+    assert "not established" in reason
+    assert (
+        evidenced_backport({**record, "decision": "skip"}, [], False, tmp_path, priority="Major")[0]
+        == "skip"
+    )
 
 
 @pytest.mark.parametrize("done_case", [False, True])
