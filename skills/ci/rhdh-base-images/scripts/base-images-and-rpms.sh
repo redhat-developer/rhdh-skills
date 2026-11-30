@@ -18,6 +18,7 @@ SKIP_RPM=0
 DRY_RUN=0
 ANALYZE=0
 ALLOW_DIRTY=0
+NO_VERSION_CHECK=0
 CATALOG_BRANCH_FOR=""
 BASE_IMAGE_ARGS=(--pr --no-push)
 STATUS_FILE=""
@@ -26,6 +27,15 @@ CURRENT_KIND=""
 
 GITLAB_SCRIPTS_BASE="https://gitlab.cee.redhat.com/rhidp/rhdh/-/raw"
 CACHE_DIR="${XDG_CACHE_HOME:-${HOME}/.cache}/base-images-and-rpms"
+
+# Bump on every behavior change. Installed copies never update themselves, so a
+# run has to be able to say which rules it followed: 1 is the shape before the
+# go-directive guard (it raised `go` to match the toolset image on release
+# branches), 2 freezes `go` on release branches and reports a directive that
+# moved after the branch cut. check_script_freshness compares this against
+# rhdh-skills main; the agent compares it with --version before a run.
+SCRIPT_VERSION=2
+SCRIPT_UPSTREAM_URL="https://raw.githubusercontent.com/redhat-developer/rhdh-skills/main/skills/ci/rhdh-base-images/scripts/base-images-and-rpms.sh"
 
 usage() {
     cat <<'EOF'
@@ -58,8 +68,11 @@ Workflow:
   --push                    Allow updateBaseImages.sh to push (default: --pr --no-push)
   --no-pr                   Attempt direct push instead of opening a PR
   --dry-run                 Print actions without changing files
+  --no-version-check        Skip the comparison against rhdh-skills main
+  --version                 Print this script's version and exit
 
 Examples:
+  base-images-and-rpms.sh --version
   base-images-and-rpms.sh --analyze --parent-dir ~/RHDH
   base-images-and-rpms.sh --catalog-branch-for release-1.10
   base-images-and-rpms.sh -b release-1.10 --parent-dir ~/RHDH/
@@ -96,6 +109,30 @@ status_fail() {
 }
 
 SKILL_MD_URL="https://github.com/redhat-developer/rhdh-skills/blob/main/skills/ci/rhdh-base-images/SKILL.md"
+
+# Print the SCRIPT_VERSION stamp of a base-images-and-rpms.sh on stdin. Empty
+# for a copy older than the stamp itself.
+script_version_of() {
+    sed -n -E 's/^SCRIPT_VERSION="?([^"]+)"?$/\1/p' | head -1
+}
+
+# Warn when this installed copy is older than rhdh-skills main. Installed skill
+# copies do not update themselves, so a stale one keeps doing what the newest
+# release forbids: after the go directive was frozen on release branches, an
+# older copy still raised it on must-gather release-2.1 (PR #648). Never fatal —
+# a run must not depend on reaching GitHub — and silent when upstream is
+# unreachable, unpinned, or behind this copy (a development checkout).
+check_script_freshness() {
+    [[ "${NO_VERSION_CHECK}" -eq 0 ]] || return 0
+    command -v curl >/dev/null 2>&1 || return 0
+    local upstream
+    upstream=$(curl -fsSL --max-time 5 "${SCRIPT_UPSTREAM_URL}" 2>/dev/null | script_version_of) || true
+    [[ -n "${upstream}" && "${upstream}" != "${SCRIPT_VERSION}" ]] || return 0
+    if [[ "$(printf '%s\n%s\n' "${SCRIPT_VERSION}" "${upstream}" | sort -V | tail -1)" == "${upstream}" ]]; then
+        warn "This installed skill copy is version ${SCRIPT_VERSION}; rhdh-skills main is ${upstream}. Installed copies never update themselves, and an older one still moves a release branch's go directive. Update the checkout or reinstall (npx skills add redhat-developer/rhdh-skills --global) before trusting this run, or pass --no-version-check to silence this for this run."
+    fi
+    return 0
+}
 
 # Default bot PR body for skill-driven updates (agent or CI). Callers may
 # pre-set CREATE_PR_BODY to override; weekly leaves it unset and comments
@@ -1417,9 +1454,56 @@ go_mod_godebug_default() {
     echo "go${major}.${minor}"
 }
 
+# Print a go.mod directive value: go 1.27.0 -> 1.27.0. $2 defaults to ./go.mod.
+go_mod_value() {
+    local name="$1" file="${2:-go.mod}"
+    sed -n -E "s/^${name}[[:space:]]+([^[:space:]]+).*/\1/p" "${file}" 2>/dev/null | head -1
+}
+
 # Print the current `godebug default=` token (for example go1.26), or nothing.
+# $1 defaults to ./go.mod.
 go_mod_godebug_pin() {
-    sed -n -E 's/^godebug .*default=([^[:space:]]+).*/\1/p' go.mod 2>/dev/null | head -1
+    local file="${1:-go.mod}"
+    sed -n -E 's/^godebug .*default=([^[:space:]]+).*/\1/p' "${file}" 2>/dev/null | head -1
+}
+
+# Report a release branch whose go directive is ahead of its frozen godebug pin.
+# Both are frozen at branch cut, so the two disagree only when the directive was
+# raised afterwards: by an automation run matching the toolset image (PR #648:
+# go 1.27.0 on release-2.1 next to default=go1.26) or by a security fix that
+# could not land otherwise — which deliberately keeps the older pin. That is a
+# human judgement, so this warns with the revert instruction instead of failing.
+check_go_directive_after_branch_cut() {
+    local kind="$1" branch="$2" file="$3"
+    if go_directive_bump_allowed "${branch}"; then
+        return 0
+    fi
+    local go_lang pin wanted
+    go_lang=$(go_mod_value go "${file}")
+    pin=$(go_mod_godebug_pin "${file}")
+    [[ -n "${go_lang}" && -n "${pin}" ]] || return 0
+    wanted=$(go_mod_godebug_default "${go_lang}")
+    [[ -n "${wanted}" && "${pin}" != "${wanted}" ]] || return 0
+    warn "Go toolchain: go ${go_lang} on ${kind} @ ${branch} is ahead of the frozen godebug pin ${pin}. The go directive moves on main only, so it was raised after the branch cut: revert it to the branch-cut version in its own change (a security fix that needed the raise is the only exception, and keeps the older pin)."
+    return 0
+}
+
+# Fail the component when this run moved a release branch's go directive. The
+# snapshot is taken before updateBaseImages.sh runs, so this catches every mover
+# in the run — that script, go mod tidy, or a stale copy of this one — instead of
+# only trusting the edit path below to have behaved (PR #648).
+verify_go_directive_unchanged() {
+    local kind="$1" branch="$2" before="$3" repo_dir="$4"
+    [[ -n "${before}" ]] || return 0
+    if go_directive_bump_allowed "${branch}"; then
+        return 0
+    fi
+    local after
+    after=$(go_mod_value go "${repo_dir}/go.mod")
+    if [[ "${after}" == "${before}" ]]; then
+        return 0
+    fi
+    status_fail "${kind}" "${branch}" go "Go toolchain: go directive moved from ${before} to ${after:-absent} on ${branch}; only main may raise it. Restore go.mod before this branch is pushed."
 }
 
 # $1 language version (1.26.0), $2 full toolchain (1.26.7), $3/$4/$5 are 0 or 1.
@@ -1535,6 +1619,8 @@ update_operator_go_mod() {
     dockerfile="${repo_dir}/${dockerfile}"
 
     [[ -f "${repo_dir}/go.mod" && -f "${dockerfile}" ]] || return 0
+
+    check_go_directive_after_branch_cut "${kind}" "${branch}" "${repo_dir}/go.mod"
 
     local image
     image=$(operator_go_toolset_image "${dockerfile}")
@@ -1719,6 +1805,11 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         --dry-run) DRY_RUN=1; shift ;;
+        --no-version-check) NO_VERSION_CHECK=1; shift ;;
+        --version)
+            echo "base-images-and-rpms.sh ${SCRIPT_VERSION}"
+            exit 0
+            ;;
         --analyze) ANALYZE=1; shift ;;
         --catalog-branch-for) CATALOG_BRANCH_FOR="$2"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
@@ -1767,6 +1858,9 @@ if [[ ${ANALYZE} -eq 1 ]]; then
     run_analyze "${SCRIPTS_BRANCH}"
     exit 0
 fi
+
+log "base-images-and-rpms.sh version ${SCRIPT_VERSION}"
+check_script_freshness
 
 # Export default agentic PR body for createPR.sh / gh pr create unless the caller
 # already set CREATE_PR_BODY (weekly leaves it unset and comments provenance).
@@ -1832,6 +1926,13 @@ for repo_dir in "${REPO_DIRS[@]}"; do
         checkout_branch "${repo_dir}" "${local_git_branch}"
     fi
 
+    # Snapshot the go directive before any step can move it; see
+    # verify_go_directive_unchanged below.
+    go_before=""
+    if [[ "${kind}" == "rhdh-operator" || "${kind}" == "rhdh-must-gather" ]]; then
+        go_before=$(go_mod_value go "${repo_dir}/go.mod")
+    fi
+
     if [[ ${SKIP_BASE} -eq 0 \
         && "${kind}" != "rhdh-plugin-export-overlays" \
         && "${kind}" != "rhdh-plugin-catalog" ]]; then
@@ -1848,7 +1949,13 @@ for repo_dir in "${REPO_DIRS[@]}"; do
         [[ -f "${repo_dir}/.nvmrc" ]] && RHDH_NODE_PLAIN=$(tr -d '\n\r' < "${repo_dir}/.nvmrc")
     fi
     if [[ "${kind}" == "rhdh-operator" || "${kind}" == "rhdh-must-gather" ]]; then
-        update_operator_go_mod "${repo_dir}" "${local_git_branch}" "${kind}"
+        verify_go_directive_unchanged "${kind}" "${local_git_branch}" "${go_before}" "${repo_dir}"
+        if ! go_directive_bump_allowed "${local_git_branch}" \
+            && [[ "$(go_mod_value go "${repo_dir}/go.mod")" != "${go_before}" ]]; then
+            warn "Go toolchain: skipping the go.mod update on ${local_git_branch} until the go directive is reverted"
+        else
+            update_operator_go_mod "${repo_dir}" "${local_git_branch}" "${kind}"
+        fi
     fi
     if [[ "${kind}" == "rhdh-plugin-catalog" ]]; then
         update_plugin_catalog_node "${repo_dir}" "${local_git_branch}" "${RHDH_NODE_REPO}"

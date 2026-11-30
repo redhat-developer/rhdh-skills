@@ -14,7 +14,7 @@ Refresh **base images** and **RPM lockfiles** in the GitHub hub/operator/must-ga
 | rhdh-plugin-catalog | `builder.Containerfile` FROM + `.nvm/` + `konflux.additional-tags` `node-v*` | none |
 | rhdh-plugin-export-overlays | `versions.json` `node` | none |
 
-Upstream helper scripts live in GitLab midstream [rhidp/rhdh](https://gitlab.cee.redhat.com/rhidp/rhdh). For RHDH 1.y, branch is `rhdh-<stream>-rhel-9`; for RHDH 2.y, branch is either `main` or `release-2.y`. 
+Upstream helper scripts live in GitLab midstream [rhidp/rhdh](https://gitlab.cee.redhat.com/rhidp/rhdh). For RHDH 1.y, branch is `rhdh-<stream>-rhel-9`; for RHDH 2.y, branch is either `main` or `release-2.y`.
 
 ## Prerequisites
 
@@ -211,6 +211,10 @@ A `go` directive older than the image's Go is the normal, intended state on a re
 Do not downgrade. Konflux builds with the local toolchain; matching the image is not required.
 
 After editing, run `go mod tidy` with the Go from the go-toolset image — the compiler that builds the branch; the script runs it inside that image — then commit `go.mod` and `go.sum` together. Review the tidy diff and keep only the intended change. `go mod tidy` also rewrites the `go` directive when a module in the graph declares a higher language version: if that happens, restore `go.mod`/`go.sum` and report the component as unresolved instead of letting the floor move silently. If tidy cannot run (no container runtime, no network), restore the files and report the component as unresolved rather than pushing an untidied module.
+
+Before any of this, the script snapshots each release branch's `go` directive and compares it after `updateBaseImages.sh`: a branch whose directive moved fails the component, whichever step moved it. It also warns when a release branch already carries a directive ahead of its `godebug default=` pin — both are frozen at branch cut, so the pair disagreeing means the directive was raised afterwards. Revert it; do not move the pin to match. A security fix that needed the raise keeps the older pin and is the only case where the branch returns to that state, so report it as such instead.
+
+Because installed copies of this skill never update themselves, confirm `scripts/base-images-and-rpms.sh --version` is not behind `rhdh-skills` `main` before running; an older copy is exactly how a release branch got its directive raised after the guard landed. The script warns on its own when it can reach `main`.
 
 ### helm_version pin (rhdh chart publish; plugin-catalog builder)
 

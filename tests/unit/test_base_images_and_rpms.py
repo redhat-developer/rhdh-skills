@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -1204,3 +1205,216 @@ class TestGoModGodebugPin:
         function = _extract_bash_function(MAIN_SCRIPT, "update_operator_go_mod")
         assert '"${bump_go}" "${bump_toolchain}" "${bump_godebug}"' in function
         assert "go_mod_godebug_pin" in function
+
+
+class TestScriptVersionAndFreshness:
+    """An installed copy that lags rhdh-skills main must say so before it edits."""
+
+    def test_version_flag_prints_the_stamp(self) -> None:
+        script = MAIN_SCRIPT.read_text(encoding="utf-8")
+        stamp = re.search(r"^SCRIPT_VERSION=(.+)$", script, re.MULTILINE)
+        assert stamp is not None, "SCRIPT_VERSION is missing"
+        result = subprocess.run(
+            _shell_script_cmd(MAIN_SCRIPT, "--version"),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == f"base-images-and-rpms.sh {stamp.group(1).strip(chr(34))}"
+
+    @staticmethod
+    def _freshness(upstream: str, tmp_path: Path) -> subprocess.CompletedProcess[str]:
+        stub = tmp_path / "curl"
+        stub.write_text(
+            "#!/usr/bin/env bash\ncat <<'BODY'\n" + upstream + "BODY\n",
+            encoding="utf-8",
+        )
+        stub.chmod(0o755)
+        functions = "\n\n".join(
+            _extract_bash_function(MAIN_SCRIPT, name)
+            for name in ("script_version_of", "check_script_freshness")
+        )
+        return subprocess.run(
+            [
+                "bash",
+                "-c",
+                "SCRIPT_VERSION=2\n"
+                'SCRIPT_UPSTREAM_URL="https://example.invalid/base-images-and-rpms.sh"\n'
+                "NO_VERSION_CHECK=0\n"
+                'warn() { echo "[WARN] $*" >&2; }\n'
+                f"{functions}\n"
+                "check_script_freshness",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={
+                **_clean_rhdh_env(),
+                "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+            },
+        )
+
+    def test_warns_when_upstream_is_newer(self, tmp_path: Path) -> None:
+        result = self._freshness("SCRIPT_VERSION=3\n", tmp_path)
+        assert result.returncode == 0, result.stderr
+        assert "[WARN]" in result.stderr
+        assert "version 2" in result.stderr
+        assert "npx skills add redhat-developer/rhdh-skills --global" in result.stderr
+
+    def test_silent_when_up_to_date(self, tmp_path: Path) -> None:
+        result = self._freshness("SCRIPT_VERSION=2\n", tmp_path)
+        assert result.returncode == 0, result.stderr
+        assert result.stderr == ""
+
+    def test_silent_when_upstream_has_no_stamp(self, tmp_path: Path) -> None:
+        result = self._freshness("#!/usr/bin/env bash\necho hi\n", tmp_path)
+        assert result.returncode == 0, result.stderr
+        assert result.stderr == ""
+
+    def test_skill_documents_the_freshness_preflight(self) -> None:
+        skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+        assert "--version" in skill
+        assert "npx skills add redhat-developer/rhdh-skills --global" in skill
+
+
+class TestGoDirectiveAfterBranchCut:
+    """go ahead of the frozen godebug pin means the directive moved after cut."""
+
+    @staticmethod
+    def _check(branch: str, contents: str, tmp_path: Path) -> subprocess.CompletedProcess[str]:
+        go_mod = tmp_path / "go.mod"
+        go_mod.write_text(contents, encoding="utf-8")
+        functions = "\n\n".join(
+            _extract_bash_function(MAIN_SCRIPT, name)
+            for name in (
+                "go_directive_bump_allowed",
+                "go_mod_value",
+                "go_mod_godebug_pin",
+                "go_mod_godebug_default",
+                "check_go_directive_after_branch_cut",
+            )
+        )
+        return subprocess.run(
+            [
+                "bash",
+                "-c",
+                'warn() { echo "[WARN] $*" >&2; }\n'
+                f"{functions}\n"
+                'check_go_directive_after_branch_cut rhdh-must-gather "$2" "$1"',
+                "bash",
+                str(go_mod),
+                branch,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_reports_the_shape_of_pr_648(self, tmp_path: Path) -> None:
+        result = self._check(
+            "release-2.1",
+            "module example.com/m\n\ngo 1.27.0\n\ntoolchain go1.27.4\n\ngodebug default=go1.26\n",
+            tmp_path,
+        )
+        assert result.returncode == 0, result.stderr
+        assert "go 1.27.0" in result.stderr
+        assert "release-2.1" in result.stderr
+        assert "revert it to the branch-cut version" in result.stderr
+
+    def test_silent_when_pin_matches_the_directive(self, tmp_path: Path) -> None:
+        result = self._check(
+            "release-2.1",
+            "module example.com/m\n\ngo 1.26.0\n\ntoolchain go1.27.4\n\ngodebug default=go1.26\n",
+            tmp_path,
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stderr == ""
+
+    def test_silent_without_a_pin(self, tmp_path: Path) -> None:
+        result = self._check(
+            "release-2.1",
+            "module example.com/m\n\ngo 1.27.0\n\ntoolchain go1.27.4\n",
+            tmp_path,
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stderr == ""
+
+    def test_silent_on_main(self, tmp_path: Path) -> None:
+        result = self._check(
+            "main",
+            "module example.com/m\n\ngo 1.27.0\n\ntoolchain go1.27.4\n\ngodebug default=go1.26\n",
+            tmp_path,
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stderr == ""
+
+    def test_update_checks_before_editing(self) -> None:
+        function = _extract_bash_function(MAIN_SCRIPT, "update_operator_go_mod")
+        assert 'check_go_directive_after_branch_cut "${kind}" "${branch}"' in function
+
+
+class TestGoDirectivePostRunAssertion:
+    """Nothing in a run may move a release branch's go directive."""
+
+    @staticmethod
+    def _verify(
+        branch: str, before: str, after: str, tmp_path: Path
+    ) -> subprocess.CompletedProcess[str]:
+        (tmp_path / "go.mod").write_text(
+            f"module example.com/m\n\ngo {after}\n\ntoolchain go1.27.4\n", encoding="utf-8"
+        )
+        functions = "\n\n".join(
+            _extract_bash_function(MAIN_SCRIPT, name)
+            for name in (
+                "go_directive_bump_allowed",
+                "go_mod_value",
+                "verify_go_directive_unchanged",
+            )
+        )
+        return subprocess.run(
+            [
+                "bash",
+                "-c",
+                "FAILURES=0\n"
+                'STATUS_FILE=""\n'
+                'warn() { echo "[WARN] $*" >&2; }\n'
+                'status_fail() { FAILURES=$((FAILURES + 1)); warn "$4"; }\n'
+                f"{functions}\n"
+                'verify_go_directive_unchanged rhdh-must-gather "$1" "$2" "$3"\n'
+                'echo "failures=${FAILURES}"',
+                "bash",
+                branch,
+                before,
+                str(tmp_path),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_fails_the_component_when_the_directive_moved(self, tmp_path: Path) -> None:
+        result = self._verify("release-2.1", "1.26.0", "1.27.0", tmp_path)
+        assert result.returncode == 0, result.stderr
+        assert "moved from 1.26.0 to 1.27.0" in result.stderr
+        assert "failures=1" in result.stdout
+
+    def test_silent_when_unchanged(self, tmp_path: Path) -> None:
+        result = self._verify("release-2.1", "1.26.0", "1.26.0", tmp_path)
+        assert result.returncode == 0, result.stderr
+        assert result.stderr == ""
+        assert "failures=0" in result.stdout
+
+    def test_silent_on_main(self, tmp_path: Path) -> None:
+        result = self._verify("main", "1.26.0", "1.27.0", tmp_path)
+        assert result.returncode == 0, result.stderr
+        assert result.stderr == ""
+        assert "failures=0" in result.stdout
+
+    def test_run_snapshots_before_the_base_image_step(self) -> None:
+        script = MAIN_SCRIPT.read_text(encoding="utf-8")
+        assert 'go_before=$(go_mod_value go "${repo_dir}/go.mod")' in script
+        assert script.index("go_before=") < script.index('update_base_images "${repo_dir}"')
+        assert (
+            'verify_go_directive_unchanged "${kind}" "${local_git_branch}" "${go_before}"' in script
+        )

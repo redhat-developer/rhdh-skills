@@ -22,6 +22,14 @@ compatibility: "bash, jq, skopeo, curl, git, python3; podman or docker for toolc
 
 Use the bundled scripts instead of reconstructing their repository-specific logic.
 
+Installed copies of this skill do not update themselves, and an older copy still
+raises a release branch's `go` directive. Before an update run, compare
+`scripts/base-images-and-rpms.sh --version` with the same file on
+`rhdh-skills` `main`; when the installed copy is older, update the checkout or
+reinstall (`npx skills add redhat-developer/rhdh-skills --global`) and rerun.
+The script also warns on its own when it can reach `rhdh-skills` `main` and finds
+itself behind.
+
 Repository checkouts are explicit inputs the user names. This skill never
 discovers another skill's paths.
 
@@ -70,7 +78,7 @@ until that path is migrated.
   `rpms.in.yaml` to the latest **released** 4.y stream that still exists on
   mirror.openshift.com (for example `4.21-el9-beta` → `4.22-el9-beta`). Released
   4.y names come from the product life cycle API linked from
-  https://access.redhat.com/support/policy/updates/openshift#dates. Do not move
+  <https://access.redhat.com/support/policy/updates/openshift#dates>. Do not move
   to an unreleased directory such as `4.23-el9-beta` or `5.1-el9-beta`. If the
   life cycle fetch fails, or no released 4.y directory is on the mirror, leave
   `rpms.in.yaml` unchanged. Skip when the file has no such repo.
@@ -85,7 +93,7 @@ until that path is migrated.
   `build/containerfiles/builder.Containerfile` (`ENV helm_version=`, per
   branch) install from `get.helm.sh`. When a checkout carrying either file is
   in the run, compare the pin with the latest helm v3 release
-  (https://github.com/helm/helm/releases) and bump every in-scope branch where
+  (<https://github.com/helm/helm/releases>) and bump every in-scope branch where
   it is stale, in the same PR as the other updates. Never bump to helm v4 and
   never move helm back to an RPM repo — the ocp-tools layered repos are
   mutable and retire with each OCP version, which is how RHDHBUGS-4139 broke
@@ -145,6 +153,16 @@ until that path is migrated.
   branch cut and keeps it for the branch's lifetime (see rhdh-operator
   `docs/go-version-policy.md`). Report the resulting `go` / `toolchain` / image
   version gap as expected, not as drift to fix.
+- A release branch whose `go` directive is ahead of its `godebug default=` pin
+  has a directive that moved after the branch cut — the shape a stale copy of
+  this skill left on must-gather `release-2.1` (`go 1.27.0` next to
+  `default=go1.26`). The script warns and names the branch: revert the directive
+  in its own change, and never "repair" it by moving the pin or by landing a
+  further base-image run. A security fix that needed the raise keeps the older
+  pin and is the only exception; say so when reporting instead of reverting.
+- Nothing in a run may move a release branch's `go` directive, so the script
+  snapshots it before `updateBaseImages.sh` and fails the component when it
+  differs afterwards — that catches every mover, not just its own edit path.
 - Run `go mod tidy` after every `go.mod` edit, in every repository and on every
   branch, with the Go from the go-toolset image that builds the branch (the
   script runs it inside that image), and commit
@@ -201,6 +219,9 @@ file that moved (or that no in-scope checkout carried a helm pin). When
 `go.mod` changed, name the `toolchain` old→new per branch, state that the `go`
 directive did not move on any `release-*` branch, name `godebug` old→new on
 `main` (or that it was already in step with the directive), and confirm
-`go mod tidy` was clean (no further `go.mod` / `go.sum` change when re-run). A runner rebuild is complete when the dated tag exists on
+`go mod tidy` was clean (no further `go.mod` / `go.sum` change when re-run).
+Name the script version the run used, and every release branch the run reported
+as carrying a `go` directive raised after the branch cut, with the revert to
+apply or the security-fix reason it stays. A runner rebuild is complete when the dated tag exists on
 quay, both `.gitlab-ci.yml` files pin it, both MRs are merged, and a post-merge
 pipeline ran on the new image.
