@@ -150,13 +150,20 @@ def reviewed_comments(event, key, inputs):
     return rows
 
 
-def evidenced_backport(record, comments, docs, inputs):
+def evidenced_backport(record, comments, docs, inputs, priority=""):
     gate = required(record, "decision")
     if gate in {"skip", "undetermined"}:
         action, reason = backport_decision(record)
         return ("human_review" if action == "undetermined" else action), reason
     if gate not in {"assess", "propose"}:
         raise ValueError("invalid backport decision")
+    if str(priority or "").strip().casefold() not in {"blocker", "critical"}:
+        stated = str(priority or "").strip() or "not established"
+        return (
+            "human_review",
+            "Backports are proposed only for Blocker and Critical bugs; "
+            f"this bug's priority is {stated}. A release owner decides any exception.",
+        )
     if record.get("supportStatus") == "unsupported":
         return "skip", "Branch is outside the support window."
     if record.get("compatibility") == "breaking":
@@ -348,6 +355,7 @@ def dispatch(event, key, dest, inputs):
     run = inputs / required(event, "triageRun")
     packets = json.loads((run / "01-triage/audit/packets.json").read_bytes())
     finding = next((row for row in packets["packets"] if row["key"] == key), {})
+    bug_priority = str(finding.get("priority") or "").strip()
     if finding.get("investigation", {}).get("classification", {}).get("kind") in {
         "feature",
         "task",
@@ -411,7 +419,9 @@ def dispatch(event, key, dest, inputs):
     seen = {event["branch"]}
     for number, decision in enumerate(decisions):
         branch = required(decision, "branch")
-        action, reason = evidenced_backport(decision, comments, docs_only, inputs)
+        action, reason = evidenced_backport(
+            decision, comments, docs_only, inputs, priority=bug_priority
+        )
         evaluated.append(
             {
                 "branch": branch,

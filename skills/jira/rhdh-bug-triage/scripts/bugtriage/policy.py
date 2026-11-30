@@ -127,6 +127,7 @@ class Packet:
     recommended_step: str
     evidence: List[Evidence]
     duplicate_candidates: List[DuplicateCandidate]
+    priority: str = ""
     target: str = ""
     explicit_duplicate_link: bool = False
     gaps: List[str] = field(default_factory=list)
@@ -158,6 +159,7 @@ class Packet:
             "key": self.key,
             "summary": self.summary,
             "status": self.status,
+            "priority": self.priority,
             "verdict": self.verdict,
             "confidence": round(self.confidence, 3),
             "confidenceBasis": self.confidence_basis,
@@ -1245,6 +1247,7 @@ def evaluate(
         key=ticket.key,
         summary=ticket.summary,
         status=ticket.status,
+        priority=ticket.priority,
         verdict=verdict,
         confidence=confidence,
         confidence_basis=basis,

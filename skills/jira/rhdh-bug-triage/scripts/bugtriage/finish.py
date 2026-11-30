@@ -349,39 +349,46 @@ def command_finish(args):
             raise ValueError(f"{key} reproductionSteps must be a list of nonempty instructions")
         if steps:
             case["reproductionSteps"] = steps
+        label_plans = {}
+        cluster_label = "rhdh-bug-needs-cluster"
+        verification = ""
         if "clusterVerification" in row:
-            check = required(row, "clusterVerification")
+            verification = required(row, "clusterVerification")
             if stage != "blocked":
                 raise ValueError(f"{key} clusterVerification requires a blocked investigation")
-            label = "rhdh-bug-needs-cluster"
-            present = label in packet.get("labels", [])
-            case["jiraLabelPlan"] = {
+        labels = [TRIAGED_LABEL, cluster_label] if verification else [TRIAGED_LABEL]
+        applied = row.get("appliedLabels", [])
+        if not isinstance(applied, list) or any(label not in labels for label in applied):
+            raise ValueError(f"{key} appliedLabels must list only labels planned for this issue")
+        added, present, proposed = [], [], []
+        for label in labels:
+            already_present = label in packet.get("labels", [])
+            label_plans[label] = {
                 "label": label,
-                "operation": "already_present" if present else "add_if_absent",
-                "applied": False,
-                "verification": check,
+                "operation": "already_present" if already_present else "add_if_absent",
+                "applied": label in applied,
             }
-            status = (
-                f"The `{label}` label has been added to this ticket."
-                if present
-                else f"Please add `{label}` to this ticket."
+            if label in applied:
+                added.append(f"`{label}`")
+            elif already_present:
+                present.append(f"`{label}`")
+            else:
+                proposed.append(f"`{label}`")
+        case["triagedLabelPlan"] = label_plans[TRIAGED_LABEL]
+        sentences = []
+        for prefix, group in [
+            ("I've added", added),
+            ("Already on the ticket:", present),
+            ("Proposed:", proposed),
+        ]:
+            if group:
+                sentences.append(f"{prefix} {' and '.join(group)}.")
+        if verification:
+            case["jiraLabelPlan"] = {**label_plans[cluster_label], "verification": verification}
+            sentences.extend(
+                [verification, f"Remove `{cluster_label}` once you record the result."]
             )
-            messages.append(
-                f"{status} It flags an open question that needs evidence from an existing cluster."
-            )
-            messages.append(check)
-            messages.append("Remove the label once you have posted what happened on the ticket.")
-        already_triaged = TRIAGED_LABEL in packet.get("labels", [])
-        case["triagedLabelPlan"] = {
-            "label": TRIAGED_LABEL,
-            "operation": "already_present" if already_triaged else "add_if_absent",
-            "applied": False,
-        }
-        messages.append(
-            f"Triage complete. Jira already has the `{TRIAGED_LABEL}` label."
-            if already_triaged
-            else f"Triage complete. Proposed Jira label: `{TRIAGED_LABEL}`."
-        )
+        messages.append(" ".join(sentences))
         if review_type:
             messages.append(
                 f"Human classification review requested ({classification['kind']}): {classification['basis']}"
