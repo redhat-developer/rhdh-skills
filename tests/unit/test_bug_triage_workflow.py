@@ -828,11 +828,21 @@ def test_finish_requires_consistent_evidence_for_all_selected_issues(inputs, tmp
             "### How to reproduce\n\n1. Run the reported setup on version 1.2.3.\n2. Repeat on version 2.1.0."
             in revised["proposedComment"]
         )
-        assert ("has been added" in revised["proposedComment"]) == (label in labels)
-        assert "Remove the label" in revised["proposedComment"]
+        assert ("Already on the ticket:" in revised["proposedComment"]) == (label in labels)
+        assert f"Remove `{label}`" in revised["proposedComment"]
         assert label in (review / "START-HERE.md").read_text()
         assert finish([row]) == 0
         assert "jiraLabelPlan" not in json.loads((review / "run.json").read_bytes())["cases"][key]
+
+    triaged = "rhdh-bug-triaged"
+    audit["packets"][0]["labels"] = []
+    packet_file.write_text(json.dumps(audit))
+    assert finish([{**cluster_row, "appliedLabels": [triaged, label]}]) == 0
+    live = json.loads((review / "run.json").read_bytes())["cases"][key]
+    handoff = next(line for line in live["proposedComment"].splitlines() if "I've added" in line)
+    assert all(part in handoff for part in (triaged, label, cluster_row["clusterVerification"]))
+    assert "Proposed:" not in handoff
+    assert live["jiraLabelPlan"]["applied"] and live["triagedLabelPlan"]["applied"]
 
     # A raw fix object's booleans never establish release inclusion on their own.
     packet = audit["packets"][0]
