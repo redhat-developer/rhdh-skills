@@ -42,7 +42,9 @@ When `package.json` defines `prettier:check` or `prettier:fix`, `yarn-bump.sh` r
 
 Plus pins Yarn cannot see: `ENV YARN=`, Containerfile / Dockerfile `yarn_version=` and literal `yarn set version` (including versions not in `--from`; denylist pins stay). `yarn set version $yarn_version` is left as a variable.
 
-`yarn-bump.sh` runs `curl -fsSL` once against `https://repo.yarnpkg.com/<to>/packages/yarnpkg-cli/bin/yarn.js` (the same URL `yarn set version` uses) and installs that file into every bumped `.yarn/releases` directory. GitHub PRs and GitLab MRs commit `yarn-<to>.cjs` (mode `100755`) plus the removed older binary. If the download fails, GitLab falls back to copying a binary produced by a GitHub bump.
+`yarn-bump.sh` runs `curl -fsSL` once against `https://repo.yarnpkg.com/<to>/packages/yarnpkg-cli/bin/yarn.js` (the same URL `yarn set version` uses) and installs that file into every bumped `.yarn/releases` directory that pins its own release. GitHub PRs and GitLab MRs commit `yarn-<to>.cjs` (mode `100755`) plus the removed older binary. If the download fails, GitLab falls back to copying a binary produced by a GitHub bump.
+
+Workspaces nested under a root whose `.yarnrc.yml` pins `yarnPath` do **not** get a local binary. Yarn resolves `yarnPath` through the `.yarnrc.yml` hierarchy, so such a workspace runs the root's release with no copy of its own; `bump-yarn.js` rewrites its `packageManager`, drops any local `yarnPath` pin, and deletes stale `workspaces/*/.yarn/releases/*.cjs` copies. An explicit relative pin (`yarnPath: ../../.yarn/releases/yarn-<to>.cjs`) is kept and its version moved. This is why `rhdh-plugins` workspaces carry no `yarn-<to>.cjs`.
 
 ## Default path: yarn-bump.sh
 
@@ -86,6 +88,7 @@ node "$SKILL/scripts/bump-yarn.js" --to 4.18.1 --bin /tmp/yarn-4.18.1.cjs \
 - Do not re-enable Renovate Yarn bumps; they miss Containerfile / `ENV YARN=`.
 - Do not `yarn set version stable` — repos must share one exact 4.x.
 - Do not download a separate Yarn binary per repo. One fetch from `repo.yarnpkg.com`, then `--bin` copies those bytes into every PR/MR. `--copy-bin` is only the fallback when that fetch fails.
+- Do not copy `yarn-<to>.cjs` into workspaces that sit under a root `yarnPath` pin; they inherit the root release. Run `node "$SKILL/scripts/bump-yarn.js" --scan` if unsure which dirs pin their own release.
 - Do not special-case `rhdh-1-rhel-9`; both CEE repos default to `main`.
 - Do not invent a model in `--attribution`. Unknown parts are dropped: the tool alone is honest, a guessed model is not.
 
@@ -98,4 +101,4 @@ bash "$SKILL/tests/smoke-caller.sh"   # commit trailer + forwarded opener metada
 
 ## Completion
 
-Done when matching workspaces sit on `--to` (`packageManager`, `yarnPath`, `yarn-<to>.cjs` mode `100755`), extras rewritten, locks refreshed unless `--no-refresh-locks`, and PRs/MRs opened (or skipped for open bot PR / no diff).
+Done when matching workspaces sit on `--to` (`packageManager`, `yarnPath`, `yarn-<to>.cjs` mode `100755` — except workspaces inheriting the root release, which carry no binary and no local `yarnPath`), extras rewritten, locks refreshed unless `--no-refresh-locks`, and PRs/MRs opened (or skipped for open bot PR / no diff).
