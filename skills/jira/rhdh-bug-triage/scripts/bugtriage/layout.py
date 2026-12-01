@@ -827,6 +827,9 @@ def write_phased_output(
                     "labels": tickets[packet.key].labels,
                     "fixVersions": tickets[packet.key].fix_versions,
                     "fixVersionsEmpty": tickets[packet.key].fix_versions_empty,
+                    "affectsVersions": tickets[packet.key].affects_versions,
+                    "affectsVersionsEmpty": not tickets[packet.key].affects_versions,
+                    "affectsVersionsAmbiguous": tickets[packet.key].affects_versions_ambiguous,
                     "releaseNoteFields": tickets[packet.key].release_note_fields,
                     "reporter": {
                         "displayName": tickets[packet.key].reporter,

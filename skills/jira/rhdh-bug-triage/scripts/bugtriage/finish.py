@@ -52,6 +52,7 @@ def release_summary(packet, stage, run):
     if stage != "patch":
         return release
     bases, ports, skipped, pending = set(), set(), set(), set()
+    published = set()
     for receipt in (run / "02-fixes/events" / packet["key"]).glob("*/proposal.json"):
         proposal = json.loads(receipt.read_bytes())
         if proposal.get("branch"):
@@ -69,15 +70,74 @@ def release_summary(packet, stage, run):
             for item in proposal.get("backports", [])
             if item["decision"] == "propose"
         )
+        published.update(
+            item["branch"]
+            for item in proposal.get("backports", [])
+            if item["decision"] == "propose"
+            and (item.get("publication") or {}).get("status") == "published"
+        )
     for label, branches in (
         ("Proposed target", bases),
-        ("Proposed backport", ports),
+        ("Backport PR opened", published),
+        ("Proposed backport", ports - published),
         ("Backport pending assessment", pending - ports),
         ("Backport skipped", skipped - ports - pending),
     ):
         if branches:
             release += f" {label}: " + ", ".join(sorted(branches)) + "."
     return release
+
+
+def affects_version_plan(packet, row, inputs):
+    """Add the release under review to Affects Version/s when triage proved it affected.
+
+    The version comes from current-release validation, never from the report or a
+    guess. Existing values stay; the field is planned, not written here.
+    """
+    fields, messages = {}, []
+    current = str(packet.get("currentRelease") or "").strip()
+    if (
+        packet.get("verdict") != "still_valid"
+        or (packet.get("validation") or {}).get("result") != "persists"
+        or not current
+    ):
+        return fields, messages
+    if "affectsVersions" not in packet:
+        messages.append(
+            "Affects Version/s not proposed: this packet has no affects-version snapshot; "
+            "re-read the issue fields before editing."
+        )
+        return fields, messages
+    observed = packet.get("affectsVersions") or []
+    if not isinstance(observed, list) or any(not isinstance(name, str) for name in observed):
+        raise ValueError("affectsVersions must be a list of version names")
+    if packet.get("affectsVersionsAmbiguous") is True:
+        messages.append(
+            "Affects Version/s needs review: the export contains ambiguous version values."
+        )
+        return fields, messages
+    if current in observed:
+        return fields, messages
+    if "projectVersions" not in row:
+        messages.append(
+            f"Affects Version/s not proposed: the project versions catalog is needed to confirm {current}."
+        )
+        return fields, messages
+    catalog = json.loads((inputs / required(row, "projectVersions")).read_bytes())
+    if not isinstance(catalog, list):
+        raise ValueError("projectVersions must contain the Jira project versions array")
+    available = {required(item, "name") for item in catalog if item.get("archived") is not True}
+    if current not in available:
+        messages.append(
+            f"Affects Version/s not proposed: {current} is not an available project version; "
+            "review the release mapping."
+        )
+        return fields, messages
+    fields["Affects Version/s"] = sorted({*observed, current})
+    messages.append(
+        f"Proposed Affects Version/s: {current} (confirmed on the release under review)."
+    )
+    return fields, messages
 
 
 def jira_field_plan(packet, stage, row, proposals, inputs):
@@ -122,6 +182,9 @@ def jira_field_plan(packet, stage, row, proposals, inputs):
         if targets and targets <= eligible:
             fields["Fix Version/s"] = sorted(targets)
             messages.append("Proposed fix versions: " + ", ".join(sorted(targets)) + ".")
+    affects_fields, affects_messages = affects_version_plan(packet, row, inputs)
+    fields.update(affects_fields)
+    messages.extend(affects_messages)
     note_fields, note_message = release_note_plan(packet, row, inputs)
     fields.update(note_fields)
     messages.append(note_message)

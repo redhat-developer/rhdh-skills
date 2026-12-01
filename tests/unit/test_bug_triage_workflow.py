@@ -978,6 +978,84 @@ def test_finish_requires_consistent_evidence_for_all_selected_issues(inputs, tmp
     assert "Human classification review requested (feature)" in case["proposedComment"]
 
 
+def test_release_summary_reports_the_opened_backport_pr(tmp_path):
+    from bugtriage.finish import release_summary
+
+    receipt = tmp_path / "02-fixes/events/RHDHBUGS-1/hash/proposal.json"
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text(
+        json.dumps(
+            {
+                "branch": "main",
+                "backports": [
+                    {
+                        "branch": "release-2.1",
+                        "decision": "propose",
+                        "publication": {
+                            "status": "published",
+                            "pr": "https://github.com/redhat-developer/rhdh-operator/pull/17",
+                        },
+                    }
+                ],
+            }
+        )
+    )
+    packet = {"key": "RHDHBUGS-1", "fixVersions": ["2.1.1"]}
+    summary = release_summary(packet, "patch", tmp_path)
+    assert "Backport PR opened: release-2.1." in summary
+    assert "Proposed backport" not in summary
+
+
+def test_affects_version_plan_adds_the_verified_release(tmp_path):
+    from bugtriage.finish import jira_field_plan
+
+    (tmp_path / "versions.json").write_text(
+        json.dumps(
+            [
+                {"name": "2.1.0", "released": True, "archived": False},
+                {"name": "2.2.0", "released": False, "archived": False},
+            ]
+        )
+    )
+    packet = {
+        "verdict": "still_valid",
+        "currentRelease": "2.1.0",
+        "validation": {"result": "persists"},
+        "affectsVersions": ["1.9.0"],
+    }
+    row = {
+        "projectVersions": "versions.json",
+        "releaseNote": {"decision": "internal", "reason": "Fixture only."},
+    }
+
+    def planned(change=None, catalog=True):
+        current = {**packet, **(change or {})}
+        current_row = {k: v for k, v in row.items() if catalog or k != "projectVersions"}
+        return jira_field_plan(current, "patch", current_row, [], tmp_path)
+
+    fields, messages = planned()
+    assert fields["Affects Version/s"] == ["1.9.0", "2.1.0"]
+    assert any("Proposed Affects Version/s: 2.1.0" in message for message in messages)
+
+    assert "Affects Version/s" not in planned({"affectsVersions": ["2.1.0"]})[0]
+    assert "Affects Version/s" not in planned({"validation": {"result": "resolved"}})[0]
+    assert "Affects Version/s" not in planned({"verdict": "needs_repro"})[0]
+    assert "Affects Version/s" not in planned({"affectsVersionsAmbiguous": True})[0]
+    assert "Affects Version/s" not in planned({"currentRelease": "2.3.0"})[0]
+    assert "Affects Version/s" not in planned(catalog=False)[0]
+    snapshot = {k: v for k, v in packet.items() if k != "affectsVersions"}
+    assert "Affects Version/s" not in jira_field_plan(snapshot, "patch", row, [], tmp_path)[0]
+
+
+def test_packet_carries_the_affects_versions_snapshot(inputs):
+    packet = json.loads((run(inputs).output_dir / "01-triage/audit/packets.json").read_text())[
+        "packets"
+    ][0]
+    assert isinstance(packet["affectsVersions"], list)
+    assert isinstance(packet["affectsVersionsEmpty"], bool)
+    assert isinstance(packet["affectsVersionsAmbiguous"], bool)
+
+
 def test_version_plan_requires_unambiguous_eligible_targets(tmp_path):
     from bugtriage.finish import jira_field_plan
 
