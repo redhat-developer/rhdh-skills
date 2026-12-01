@@ -150,6 +150,30 @@ def reviewed_comments(event, key, inputs):
     return rows
 
 
+def reviewed_publication(record, repository):
+    """A proposed Blocker/Critical backport ships with the primary PR.
+
+    The caller opens the backport PR; this records its URL, or the reason the
+    branch cannot take it yet. A bare proposal is no longer a valid outcome.
+    """
+    publication = record.get("publication")
+    if not isinstance(publication, dict):
+        raise ValueError(
+            "a proposed backport needs publication: the opened PR URL, or a hold with a reason"
+        )
+    status = required(publication, "status")
+    if status == "published":
+        pr = required(publication, "pr")
+        if not re.fullmatch(rf"https://github\.com/{re.escape(repository)}/pull/\d+", pr):
+            raise ValueError(
+                "a published backport PR must be a pull request in the proposed repository"
+            )
+        return {"status": "published", "pr": pr}
+    if status == "hold":
+        return {"status": "hold", "reason": required(publication, "reason")}
+    raise ValueError("publication.status must be published or hold")
+
+
 def evidenced_backport(record, comments, docs, inputs, priority=""):
     gate = required(record, "decision")
     if gate in {"skip", "undetermined"}:
@@ -422,23 +446,27 @@ def dispatch(event, key, dest, inputs):
         action, reason = evidenced_backport(
             decision, comments, docs_only, inputs, priority=bug_priority
         )
-        evaluated.append(
-            {
-                "branch": branch,
-                "decision": action,
-                "reason": reason,
-                **{
-                    field: decision[field]
-                    for field in (
-                        "supportStatus",
-                        "supportSource",
-                        "compatibility",
-                        "compatibilityEvidence",
-                    )
-                    if field in decision
-                },
-            }
+        publication = (
+            reviewed_publication(decision, event["repository"]) if action == "propose" else None
         )
+        record = {
+            "branch": branch,
+            "decision": action,
+            "reason": reason,
+            **{
+                field: decision[field]
+                for field in (
+                    "supportStatus",
+                    "supportSource",
+                    "compatibility",
+                    "compatibilityEvidence",
+                )
+                if field in decision
+            },
+        }
+        if publication:
+            record["publication"] = publication
+        evaluated.append(record)
         if branch in seen:
             raise ValueError("invalid or duplicate backport decision")
         seen.add(branch)
@@ -454,10 +482,16 @@ def dispatch(event, key, dest, inputs):
                     docs_only=docs_only,
                 )
             )
+            published = (
+                f"\n\nPublished backport PR: {publication['pr']}"
+                if publication["status"] == "published"
+                else f"\n\nBackport publication held: {publication['reason']}"
+            )
             (directory / "PROPOSAL.md").write_text(
                 f"# {event['title']} ({branch})\n\n{proposal_body(repo, decision, body)}\n\n"
                 f"Target: {branch} at {decision['base']}.\n\n{reason}\n"
                 + "\n".join(comment_lines)
+                + published
                 + "\n\n[Patch](change.patch) · [Verification record](VERIFY.md)\n"
             )
     lines.extend(["", "[Patch](change.patch) · [Verification record](VERIFY.md)"])

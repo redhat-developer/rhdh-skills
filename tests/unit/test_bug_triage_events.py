@@ -112,6 +112,10 @@ def test_patch_and_backport_check_without_changing_checkout(
                 compatibility="compatible",
                 compatibilityEvidence="The previous configuration and defaults passed on stable.",
                 impactEvidence="Rebuilding the affected component interrupts service.",
+                publication={
+                    "status": "published",
+                    "pr": "https://github.com/redhat-developer/fixture/pull/2",
+                },
             )
         ],
     )
@@ -178,6 +182,9 @@ def test_patch_and_backport_check_without_changing_checkout(
     event["triageRun"] = "review"
     status = git("status", "--porcelain")
     assert consume(tmp_path, {**event, "patchHash": "wrong"}) == 2
+    publication = event["backports"][0].pop("publication")
+    assert consume(tmp_path, event) == 2
+    event["backports"][0]["publication"] = publication
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "foreign.git"))
     assert consume(tmp_path, event) == (0 if accepted else 2)
     monkeypatch.delenv("GIT_DIR")
@@ -428,6 +435,28 @@ def test_backport_proposals_require_blocker_or_critical_priority(tmp_path):
         evidenced_backport({**record, "decision": "skip"}, [], False, tmp_path, priority="Major")[0]
         == "skip"
     )
+
+
+def test_proposed_backport_requires_publication():
+    from bugtriage.events import reviewed_publication
+
+    repository = "redhat-developer/rhdh-operator"
+    published = {
+        "status": "published",
+        "pr": f"https://github.com/{repository}/pull/17",
+    }
+    assert reviewed_publication({"publication": published}, repository) == published
+    held = {"status": "hold", "reason": "Patch conflicts on release-2.0."}
+    assert reviewed_publication({"publication": held}, repository) == held
+    for publication in (
+        None,
+        {"status": "published"},
+        {"status": "published", "pr": "https://github.com/other/repo/pull/1"},
+        {"status": "hold"},
+        {"status": "proposed"},
+    ):
+        with pytest.raises(ValueError):
+            reviewed_publication({"publication": publication}, repository)
 
 
 @pytest.mark.parametrize("done_case", [False, True])

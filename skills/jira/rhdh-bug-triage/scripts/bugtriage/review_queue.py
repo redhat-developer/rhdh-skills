@@ -196,6 +196,10 @@ def refresh_review(output_dir: Path):
                 targets = {
                     str(i): b["branch"] for i, b in enumerate(info.get("backports", []), start=1)
                 }
+                for item in info.get("backports", []):
+                    publication = item.get("publication") or {}
+                    if publication.get("status") == "published":
+                        refs.append((f"backport PR {item['branch']}", publication["pr"]))
                 for backport in sorted((proposal.parent / "backports").glob("*/change.patch")):
                     branch = targets.get(backport.parent.name, backport.parent.name)
                     refs.append((f"backport {branch}", backport.relative_to(root)))
