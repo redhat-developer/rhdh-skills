@@ -44,21 +44,30 @@ ACLI version X.X.X
 
 ### Step 2: Authenticate acli
 
-Run the authentication command:
+`--token` reads the token from **standard input** — it does not open a prompt. Running the
+command bare in a terminal fails with `✗ Error: failed to read token from standard input`.
+Pipe the token in without leaving it in shell history or a file:
 
 ```bash
-acli jira auth login --site redhat.atlassian.net --email <your-email@redhat.com> --token
+read -rs TOKEN && printf '%s' "$TOKEN" | acli jira auth login --site redhat.atlassian.net --email <your-email@redhat.com> --token; unset TOKEN
 ```
 
-When prompted:
-- **Site**: `redhat.atlassian.net` (already in command)
-- **Email**: Your Red Hat email address (already in command)
-- **Token**: Paste the API token you just created
+- The command pauses at `read` — paste the API token and press Enter. Nothing is echoed
+  (`-s`), and because it is typed interactively it never reaches shell history.
+- The token goes from memory into acli's stdin and the OS keyring — not into history,
+  a file, or an agent conversation.
 
 Expected output:
 ```
 Successfully authenticated to redhat.atlassian.net
 ```
+
+Run this in a real terminal. It cannot run non-interactively — an agent session's `!`
+command, a background shell, or any command with redirected stdin has no terminal for the
+`read` prompt.
+
+**Do not** create a manual keychain entry for the site. acli manages its own credential
+entries and will not read one added by hand.
 
 ### Step 3: Verify Authentication
 
@@ -145,6 +154,16 @@ This should output JSON including a "children" array with child issue details.
 2. Check that acli is in your PATH
 3. Try running: `which acli` to see if it's accessible
 
+### Token Not Read From Standard Input
+
+**Error**: `✗ Error: failed to read token from standard input`
+
+`--token` reads the token from stdin; it does not prompt. Use the piped form from Step 2
+(`read -rs TOKEN && printf '%s' "$TOKEN" | acli ... --token; unset TOKEN`) in a real
+terminal. The same error appears when the command runs non-interactively — an agent
+session's `!` command, a background shell, or any command with redirected stdin — because
+there is no terminal to type into.
+
 ### Authentication Failed
 
 **Error**: `✗ acli authentication failed`
@@ -152,7 +171,7 @@ This should output JSON including a "children" array with child issue details.
 **Solutions**:
 1. Check your API token is still valid: https://id.atlassian.com/manage-profile/security/api-tokens
 2. Revoke and create a new token if needed
-3. Re-run authentication: `acli jira auth login --site redhat.atlassian.net --email <email> --token`
+3. Re-run authentication with the piped command from Step 2
 
 ### Project Not Accessible
 

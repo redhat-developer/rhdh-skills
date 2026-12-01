@@ -45,7 +45,16 @@ def check_acli_authenticated():
             print("✗ acli authentication failed")
             print("\nAuthentication instructions:")
             print(
-                "  Run: acli jira auth login --site redhat.atlassian.net --email <your-email> --token"
+                "  --token reads the token from stdin; it does not prompt."
+            )
+            print(
+                "  Run this in a real terminal, then paste the token at the"
+                " silent `read` prompt:"
+            )
+            print(
+                "  read -rs TOKEN && printf '%s' \"$TOKEN\" | "
+                "acli jira auth login --site redhat.atlassian.net "
+                "--email <your-email> --token; unset TOKEN"
             )
             print(
                 "  You'll need a Jira API token from: https://id.atlassian.com/manage-profile/security/api-tokens"

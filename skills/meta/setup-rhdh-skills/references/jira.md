@@ -6,11 +6,14 @@ host Atlassian adapter covers relationship-heavy GraphQL reads and REST-only gap
 
 1. Confirm `acli` is on `PATH`.
 2. Have the user create an Atlassian API token in their browser. Pass it directly to `acli`'s
-   interactive login; do not print it or read it into conversation.
-3. Authenticate the CLI:
+   login; do not print it or read it into conversation.
+3. Authenticate the CLI. `--token` reads the token from standard input — it does not prompt,
+   and a bare invocation fails with `failed to read token from standard input`. Have the user
+   run this in a real terminal (not through an agent's non-interactive shell or `!` command),
+   pasting the token at the silent `read` prompt:
 
    ```bash
-   acli jira auth login --site redhat.atlassian.net --email <email> --token
+   read -rs TOKEN && printf '%s' "$TOKEN" | acli jira auth login --site redhat.atlassian.net --email <email> --token; unset TOKEN
    ```
 
 4. Smoke test with `acli jira project list --recent 1` because `acli auth status` can report a
