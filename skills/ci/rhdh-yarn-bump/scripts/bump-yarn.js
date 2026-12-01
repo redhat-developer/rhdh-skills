@@ -143,6 +143,72 @@ function readYarnPath(dir) {
   }
 }
 
+// True when a project dir sits under an ancestor (at or below `root`) whose
+// .yarnrc.yml pins yarnPath: the project inherits that release through Yarn's
+// rc hierarchy and must not carry its own copy.
+function inheritsRootRelease(dir, root) {
+  let cur = path.dirname(dir);
+  for (;;) {
+    if (cur !== root && !cur.startsWith(root + path.sep)) return false;
+    if (readYarnPath(cur)) return true;
+    if (cur === root) return false;
+    cur = path.dirname(cur);
+  }
+}
+
+function pinPackageManager(dir, to, dryRun) {
+  const file = path.join(dir, "package.json");
+  const text = fs.readFileSync(file, "utf8");
+  const next = text.replace(
+    /("packageManager"\s*:\s*"yarn@)\d+\.\d+\.\d+(")/,
+    `$1${to}$2`,
+  );
+  if (next === text) return false;
+  if (dryRun) console.log(`dry-run: pin packageManager ${to} @ ${dir}`);
+  else fs.writeFileSync(file, next);
+  return true;
+}
+
+const LOCAL_YARNPATH_RE =
+  /^yarnPath:\s*\.yarn\/releases\/yarn-\d+\.\d+\.\d+\.cjs\s*$/;
+const ANY_YARNPATH_RE =
+  /^(yarnPath:\s*\S*yarn-)(\d+\.\d+\.\d+)(\.cjs\s*)$/;
+
+// Rewrite a workspace that inherits the root release: drop a local yarnPath
+// pin, refresh the version in an inherited (../../) pin, and delete local
+// release binaries.
+function dropLocalRelease(dir, to, dryRun) {
+  const rc = path.join(dir, ".yarnrc.yml");
+  if (fs.existsSync(rc)) {
+    const lines = fs.readFileSync(rc, "utf8").split("\n");
+    const kept = lines.filter((line) => !LOCAL_YARNPATH_RE.test(line));
+    const next = kept
+      .map((line) =>
+        line.replace(ANY_YARNPATH_RE, (m, pre, ver, suf) =>
+          keepPin(ver, to) ? m : `${pre}${to}${suf}`,
+        ),
+      )
+      .join("\n")
+      .replace(/\n+$/, "\n");
+    if (next !== lines.join("\n")) {
+      if (dryRun) console.log(`dry-run: inherit root yarnPath @ ${dir}`);
+      else fs.writeFileSync(rc, next);
+    }
+  }
+  const rel = path.join(dir, ".yarn", "releases");
+  let names;
+  try {
+    names = fs.readdirSync(rel);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    if (!YARN_BIN_RE.test(name)) continue;
+    if (dryRun) console.log(`dry-run: rm ${path.join(rel, name)}`);
+    else fs.unlinkSync(path.join(rel, name));
+  }
+}
+
 function localBin(dir) {
   try {
     const rel = path.join(dir, ".yarn", "releases");
@@ -293,7 +359,12 @@ function installReleaseBins(root, from, to, binPath, dryRun) {
   walk(root, (full, base, dir) => {
     if (skipGenerated(full)) return;
     const match = YARN_BIN_RE.exec(base);
-    if (match && fromSet.has(match[1])) dirs.add(dir);
+    // `dir` is a .yarn/releases directory; its project is two levels up.
+    // Projects inheriting the root release get no local binary.
+    if (match && fromSet.has(match[1])) {
+      if (!inheritsRootRelease(path.dirname(path.dirname(dir)), root))
+        dirs.add(dir);
+    }
   });
   const installed = [];
   for (const dir of [...dirs].toSorted(cmpStr)) {
@@ -463,7 +534,14 @@ function bump(root, { from, to, dryRun, locks, bin }) {
     ? installReleaseBins(root, from, to, bin, dryRun)
     : [];
   const pmDirs = collectPmDirs(root, fromSet);
-  for (const d of pmDirs) setVersion(d, to, dryRun);
+  for (const d of pmDirs) {
+    if (inheritsRootRelease(d, root)) {
+      pinPackageManager(d, to, dryRun);
+      dropLocalRelease(d, to, dryRun);
+    } else {
+      setVersion(d, to, dryRun);
+    }
+  }
 
   const extras = applyExtras(root, from, to, dryRun);
   const lockStats =
@@ -520,6 +598,9 @@ module.exports = {
   collectFromVersions,
   copyYarnBin,
   installReleaseBins,
+  inheritsRootRelease,
+  pinPackageManager,
+  dropLocalRelease,
   bump,
   parseArgs,
 };
