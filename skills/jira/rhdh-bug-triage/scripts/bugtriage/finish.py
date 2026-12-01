@@ -52,6 +52,7 @@ def release_summary(packet, stage, run):
     if stage != "patch":
         return release
     bases, ports, skipped, pending = set(), set(), set(), set()
+    published = set()
     for receipt in (run / "02-fixes/events" / packet["key"]).glob("*/proposal.json"):
         proposal = json.loads(receipt.read_bytes())
         if proposal.get("branch"):
@@ -69,9 +70,16 @@ def release_summary(packet, stage, run):
             for item in proposal.get("backports", [])
             if item["decision"] == "propose"
         )
+        published.update(
+            item["branch"]
+            for item in proposal.get("backports", [])
+            if item["decision"] == "propose"
+            and (item.get("publication") or {}).get("status") == "published"
+        )
     for label, branches in (
         ("Proposed target", bases),
-        ("Proposed backport", ports),
+        ("Backport PR opened", published),
+        ("Proposed backport", ports - published),
         ("Backport pending assessment", pending - ports),
         ("Backport skipped", skipped - ports - pending),
     ):

@@ -176,7 +176,7 @@ Open `START-HERE.md` for the current PR queue, other outcomes, verification and 
   `bugs/KEY.md` (proof, validation, fix plan, owner, next step, limits).
 - `02-fixes/` — `README.md`, `AUDIT.md`, and one case per bug
   under `pull-requests/` (code and documentation), `new-bugs/`, `resolution/` or `blocked/`.
-  Each triage case contains CASE.md and PLAN.md. Each accepted fix request stores PROPOSAL.md, change.patch, VERIFY.md and its receipt under `events/KEY/REVISION-HASH/`, with separate patch and verification files for each proposed backport. The queue links each proposal, including multiple repositories for a single bug.
+  Each triage case contains CASE.md and PLAN.md. Each accepted fix request stores PROPOSAL.md, change.patch, VERIFY.md and its receipt under `events/KEY/REVISION-HASH/`, with separate patch and verification files for each proposed backport. Backport records carry their publication — the opened PR URL, or a hold reason — and a proposed backport without one is refused. The queue links each proposal, including multiple repositories and published backport PRs for a single bug.
 
 After follow-through, `run.json` records each current case, its exact Jira draft and its delivery status. The comment files and queues reflect those results.
 

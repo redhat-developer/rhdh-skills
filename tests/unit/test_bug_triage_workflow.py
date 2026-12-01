@@ -978,6 +978,34 @@ def test_finish_requires_consistent_evidence_for_all_selected_issues(inputs, tmp
     assert "Human classification review requested (feature)" in case["proposedComment"]
 
 
+def test_release_summary_reports_the_opened_backport_pr(tmp_path):
+    from bugtriage.finish import release_summary
+
+    receipt = tmp_path / "02-fixes/events/RHDHBUGS-1/hash/proposal.json"
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text(
+        json.dumps(
+            {
+                "branch": "main",
+                "backports": [
+                    {
+                        "branch": "release-2.1",
+                        "decision": "propose",
+                        "publication": {
+                            "status": "published",
+                            "pr": "https://github.com/redhat-developer/rhdh-operator/pull/17",
+                        },
+                    }
+                ],
+            }
+        )
+    )
+    packet = {"key": "RHDHBUGS-1", "fixVersions": ["2.1.1"]}
+    summary = release_summary(packet, "patch", tmp_path)
+    assert "Backport PR opened: release-2.1." in summary
+    assert "Proposed backport" not in summary
+
+
 def test_version_plan_requires_unambiguous_eligible_targets(tmp_path):
     from bugtriage.finish import jira_field_plan
 
