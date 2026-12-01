@@ -64,7 +64,8 @@ Successfully authenticated to redhat.atlassian.net
 
 Run this in a real terminal. It cannot run non-interactively — an agent session's `!`
 command, a background shell, or any command with redirected stdin has no terminal for the
-`read` prompt.
+`read` prompt. This piped command is the supported authentication method; `--web` browser
+OAuth fails against this site.
 
 **Do not** create a manual keychain entry for the site. acli manages its own credential
 entries and will not read one added by hand.

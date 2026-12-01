@@ -16,6 +16,9 @@ host Atlassian adapter covers relationship-heavy GraphQL reads and REST-only gap
    read -rs TOKEN && printf '%s' "$TOKEN" | acli jira auth login --site redhat.atlassian.net --email <email> --token; unset TOKEN
    ```
 
+   This is the supported path. Do not use `acli jira auth login --web` — browser OAuth
+   fails against this site.
+
 4. Smoke test with `acli jira project list --recent 1` because `acli auth status` can report a
    false negative for API-token authentication.
 5. Keep Jira credentials in the owning CLI's native credential store. Do not create a parallel
