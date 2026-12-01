@@ -66,7 +66,7 @@ already starts with `Assisted-By:` or `Generated-by:` is used verbatim.
 It resolves Yarn 4.x (`@yarnpkg/cli`; never `stable` / 5.x unless `--to`), downloads that CLI once, clones the six repos, skips open `chore/automated-yarn-bump*` PRs/MRs and denylist pins (`4.8.1` / `4.9.2` / `4.15.0`), bumps each tree with `--bin` (so the release binary is in the diff), commits as `rhdh-bot` with the `Assisted-By:` trailer, and opens PRs/MRs via sibling
 `/rhdh-pr-mr`, forwarding `--attribution` and, when set, `--issue`.
 
-GitLab weekly-maintenance clones this skill pack and runs `yarn-bump.sh` after digest/bootc and before Quay cleanup.
+GitLab weekly-maintenance clones this skill pack and runs `yarn-bump.sh` after digest/bootc and before Quay cleanup. It sets `RHDH_YARN_FAILURES_FILE` to its own path so every failed repo lands in the job's end-of-log summary and Slack report as one line with the repo link and a call to action; standalone runs write the ledger inside the work dir (`yarn-bump-failures.txt`, one line per repo (pipe-separated): slug, repo URL, open MR/PR URL, error, action).
 
 ## Manual mutator (existing checkouts)
 

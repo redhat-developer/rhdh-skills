@@ -49,7 +49,7 @@ run_case() {
     # shellcheck source=/dev/null
     source "${SH}"
     export TO=4.18.1 BRANCH=main TOPIC=chore/automated-yarn-bump DRY_RUN=0 PUSH=1
-    commit_and_pr "${repo}" 'example/repo'
+    commit_and_pr "${repo}" 'example/repo' 'https://github.com/example/repo'
   )
   git -C "${repo}" log -1 --format=%B | git interpret-trailers --parse \
     | grep -Fxq "${expected}" || {
@@ -98,5 +98,53 @@ if ! (unset JIRA_ISSUE RHDH_ATTRIBUTION RHDH_ASSISTED_BY; source "${SH}"; TO=4.1
   echo 'expected missing Jira issue to pass preflight' >&2
   exit 1
 fi
+
+# The failure ledger: one line per failed repo, pipe-separated: slug, repo URL, MR URL,
+# error, action) so the weekly-maintenance summary can name the repo, link it,
+# and state the fix instead of a bare exit code (RHIDP-18799).
+fail_recorder="${work}/create-pr-mr-fail"
+cat >"${fail_recorder}" <<'REC'
+#!/usr/bin/env bash
+echo 'simulated opener failure' >&2
+exit 1
+REC
+chmod +x "${fail_recorder}"
+
+repo="${work}/repo-opener-fail"
+ledger="${work}/ledger.tsv"
+: >"${ledger}"
+git init -q "${repo}"
+git -C "${repo}" config user.email 'bot@example.com'
+git -C "${repo}" config user.name 'bot'
+git -C "${repo}" config commit.gpgsign false
+printf 'x\n' >"${repo}/file.txt"
+(
+  export CREATE_PR_MR="${fail_recorder}"
+  unset JIRA_ISSUE RHDH_ATTRIBUTION RHDH_ASSISTED_BY
+  # shellcheck source=/dev/null
+  source "${SH}"
+  export TO=4.18.1 BRANCH=main TOPIC=chore/automated-yarn-bump DRY_RUN=0 PUSH=1
+  # shellcheck disable=SC2034 # read by record_failure in the sourced script
+  FAILURES_FILE="${ledger}"
+  commit_and_pr "${repo}" 'example/repo' 'https://github.com/example/repo'
+  [[ "${RC}" -eq 1 ]] || { echo 'opener failure must set RC=1' >&2; exit 1; }
+)
+line=$(cat "${ledger}")
+[[ "${line}" == 'example/repo|https://github.com/example/repo||create-pr-mr failed; the commit exists locally but the PR/MR may be missing|'* ]] || {
+  echo "opener failure not recorded in ledger: ${line}" >&2
+  exit 1
+}
+
+# record_failure is a no-op without a ledger (tests source the script without
+# running main, so FAILURES_FILE stays empty).
+(
+  # shellcheck source=/dev/null
+  source "${SH}"
+  unset FAILURES_FILE
+  record_failure 'a/b' 'https://github.com/a/b' '' 'x' 'y'
+) || {
+  echo 'record_failure without a ledger must not fail' >&2
+  exit 1
+}
 
 echo 'ok yarn-bump caller smoke'
