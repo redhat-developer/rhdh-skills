@@ -61,7 +61,9 @@ when --issue is given, the Jira link that opener adds.
 ATTR follows the opener's grammar: '<tool> (<agent> + <model> (<provider>), thinking: <level>)'.
 Only the parts that are known are written. Default: rhdh-yarn-bump.
 
-Env: GITHUB_TOKEN or GH_TOKEN; PRIVATE_TOKEN (GitLab CEE); CREATE_PR_MR (optional);
+Env: GITHUB_TOKEN or GH_TOKEN; PRIVATE_TOKEN (GitLab CEE git); PRIVATE_API_TOKEN
+     (GitLab CEE REST, optional: rhidp group PAT; falls back to PRIVATE_TOKEN);
+     CREATE_PR_MR (optional);
      JIRA_ISSUE (optional: standing ticket; omit for Jira-less runs);
      RHDH_ATTRIBUTION or RHDH_ASSISTED_BY (optional override);
      RHDH_YARN_FAILURES_FILE (optional: per-repo failure ledger, pipe-separated).
@@ -184,7 +186,9 @@ has_open_gl_mr() {
   # call (~5s vs ~0.6s measured); glab wraps this same endpoint and is not in
   # the preflight (node npm jq git curl), so curl it is.
   local slug="$1"
-  local tok="${PRIVATE_TOKEN:-}"
+  # API token first (rhidp group PAT); the git PAT is the fallback for local
+  # single-token runs. Neither scope alone can do both jobs (RHIDP-18799).
+  local tok="${PRIVATE_API_TOKEN:-${PRIVATE_TOKEN:-}}"
   local host="${CI_SERVER_HOST:-gitlab.cee.redhat.com}"
   [[ -n "${tok}" ]] || return 1
   local enc http body found
