@@ -44,12 +44,9 @@ def check_acli_authenticated():
         else:
             print("✗ acli authentication failed")
             print("\nAuthentication instructions:")
+            print("  --token reads the token from stdin; it does not prompt.")
             print(
-                "  --token reads the token from stdin; it does not prompt."
-            )
-            print(
-                "  Run this in a real terminal, then paste the token at the"
-                " silent `read` prompt:"
+                "  Run this in a real terminal, then paste the token at the silent `read` prompt:"
             )
             print(
                 "  read -rs TOKEN && printf '%s' \"$TOKEN\" | "
