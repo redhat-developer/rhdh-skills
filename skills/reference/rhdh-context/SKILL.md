@@ -35,9 +35,16 @@ maps each probed tool to `installed`, `missing`, or `not-probed`, and `configura
 config paths plus `targetRhdh`, `targetBackstage`, and `source`. Without an explicit target, read the checkout's `backstage.json` and leave the RHDH
 version unset. For `--target-rhdh X.Y`, read `backstage.json` from `release-X.Y` in the
 configured RHDH clone, then try the same upstream branch if needed. Use `main` for `next`.
-The source identifies the checkout, ref, or URL that supplied the pin. A null Backstage
-version means no pin was resolved. For an explicit target, report which ref could
-not be resolved. Look up package versions in the manifests and lockfile at that same ref.
+The source identifies the checkout, ref, or URL that supplied the pin. For an explicit target,
+`ref` names the branch that was tried and `errors` says why no pin resolved, so a null Backstage
+version is diagnosable rather than silent.
+
+Pass `--packages` with `--target-rhdh` to resolve the package versions at that ref instead of
+leaving them to a lookup. It adds a `packages` object holding `ref`, `backstage`, `createApp`, and
+the `@backstage/*` versions declared in `packages/app` (as `frontend`) and `packages/backend` (as
+`backend`). Each entry carries its declared `spec`, the shipping `version`, and `resolvedFrom`:
+`manifest` for an exact pin, `patch-spec` when a Yarn patch descriptor wraps one. Specs that resolve
+to neither land in `unresolved`, and unreadable refs in `errors`, never in a guessed number.
 
 Consume the whole object. Reuse it within the session unless configuration or repository state
 changes. When a required capability is missing, name that capability and tell the human to run
