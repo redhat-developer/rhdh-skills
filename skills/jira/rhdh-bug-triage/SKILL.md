@@ -102,6 +102,10 @@ Call skills by name; never reach into their files:
 - `/prose-editing` — exactly one final pass over the batch of comment drafts.
 - `/rhdh-jira-refine` — refinement hygiene; its duplicate leads are inputs,
   not proof.
+- `/rhdh-jira-update` — its routing workflow's read steps (live teams and
+  components from Jira, the team ownership match) produce the Team and
+  Components proposal for a bug missing them. Triage records the proposal
+  in its finish result; it never writes the fields.
 
 ## Commands
 

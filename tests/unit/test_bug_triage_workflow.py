@@ -1047,6 +1047,32 @@ def test_affects_version_plan_adds_the_verified_release(tmp_path):
     assert "Affects Version/s" not in jira_field_plan(snapshot, "patch", row, [], tmp_path)[0]
 
 
+def test_routing_plan_proposes_team_and_components_outside_the_fix_stage_guard(tmp_path):
+    from bugtriage.finish import jira_field_plan
+
+    packet = {"key": "RHDHBUGS-1"}
+    row = {
+        "proposedRouting": {"team": "RHDH Plugins", "components": ["Dynamic Plugins"]},
+        "releaseNote": {"decision": "internal", "reason": "Fixture only."},
+    }
+
+    fields, messages = jira_field_plan(packet, "blocked", row, [], tmp_path)
+    assert fields == {"Team": "RHDH Plugins", "Components": ["Dynamic Plugins"]}
+    assert messages == ["Proposed Team: RHDH Plugins; components: Dynamic Plugins."]
+
+    fields, messages = jira_field_plan(packet, "patch", row, [], tmp_path)
+    assert fields["Team"] == "RHDH Plugins"
+    assert fields["Components"] == ["Dynamic Plugins"]
+
+    fields, messages = jira_field_plan(packet, "blocked", {}, [], tmp_path)
+    assert fields == {} and messages == []
+
+    with pytest.raises(ValueError, match="proposedRouting"):
+        jira_field_plan(packet, "blocked", {"proposedRouting": {}}, [], tmp_path)
+    with pytest.raises(ValueError, match="proposedRouting"):
+        jira_field_plan(packet, "blocked", {"proposedRouting": {"components": []}}, [], tmp_path)
+
+
 def test_packet_carries_the_affects_versions_snapshot(inputs):
     packet = json.loads((run(inputs).output_dir / "01-triage/audit/packets.json").read_text())[
         "packets"

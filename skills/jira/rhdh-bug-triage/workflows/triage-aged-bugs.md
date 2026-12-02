@@ -213,6 +213,20 @@ The root review index contains the handoff for each issue.
 
 Investigate each remaining uncertainty, exercise the available reproduction and prepare each supported local change. Record attempted checks and external blockers. Follow [the fix event and finish workflow](review-events.md) to validate every selected outcome and rebuild the queue. Report the root `START-HERE.md`, the tested proposals, the delivery holds and the next decision per bug. Jira and remote repositories remain read-only.
 
+## Propose missing Team and Components
+
+The `fetch` export already carries the full field set. For each selected
+bug, check Team (`customfield_10001`) and Components. When either is unset,
+build the routing proposal with `/rhdh-jira-update`'s routing workflow — its
+read steps only: fetch the live RHDH teams and the project's component list
+from Jira, and match the owning team against the team ownership reference.
+Stop before its write gate; this workflow never writes these fields. Record
+the proposal in the finish row as `proposedRouting` with `team` and/or
+`components`, and `finish` renders it beside the other proposed Jira fields
+as "Proposed Team: …; components: …." for every stage. The reviewer applies
+it later through `/rhdh-jira-update`, which fills only the fields that are
+still missing.
+
 ## Scoring against known answers
 
 ```bash
