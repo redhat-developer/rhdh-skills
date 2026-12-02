@@ -19,6 +19,15 @@ WORKDIR=""
 RC=0
 GH_BIN_ROOT=""
 YARN_BIN=""
+# Per-repo failure ledger, one line each: slug, repo URL, open MR/PR
+# URL (empty when unknown), error, action. Defaults inside WORKDIR; the
+# weekly-maintenance job overrides it with RHDH_YARN_FAILURES_FILE so its
+# end-of-log summary can name the repo, link it, and state the fix instead
+# of a bare exit code (RHIDP-18799).
+FAILURES_FILE=""
+# HTTP status (or "000") of the last GitLab MR check that failed, set by
+# has_open_gl_mr for the process_gl caller that records the failure.
+GL_API_STATUS=""
 ISSUE="${JIRA_ISSUE:-}"
 # Attribution of whatever produced the bump. A scheduled script names itself and
 # claims no model; an agent run overrides it with --attribution or
@@ -52,9 +61,12 @@ when --issue is given, the Jira link that opener adds.
 ATTR follows the opener's grammar: '<tool> (<agent> + <model> (<provider>), thinking: <level>)'.
 Only the parts that are known are written. Default: rhdh-yarn-bump.
 
-Env: GITHUB_TOKEN or GH_TOKEN; PRIVATE_TOKEN (GitLab CEE); CREATE_PR_MR (optional);
+Env: GITHUB_TOKEN or GH_TOKEN; PRIVATE_TOKEN (GitLab CEE git); PRIVATE_API_TOKEN
+     (GitLab CEE REST, optional: rhidp group PAT; falls back to PRIVATE_TOKEN);
+     CREATE_PR_MR (optional);
      JIRA_ISSUE (optional: standing ticket; omit for Jira-less runs);
-     RHDH_ATTRIBUTION or RHDH_ASSISTED_BY (optional override).
+     RHDH_ATTRIBUTION or RHDH_ASSISTED_BY (optional override);
+     RHDH_YARN_FAILURES_FILE (optional: per-repo failure ledger, pipe-separated).
 EOF
 }
 
@@ -140,6 +152,12 @@ github_clone_url() {
   fi
 }
 
+record_failure() {
+  # record_failure <slug> <repo_url> <mr_url> <error> <action>
+  [[ -n "${FAILURES_FILE:-}" ]] || return 0
+  printf '%s|%s|%s|%s|%s\n' "$1" "$2" "$3" "$4" "$5" >>"${FAILURES_FILE}"
+}
+
 clone_repo() {
   local url="$1" dest="$2"
   git clone --branch "${BRANCH}" --single-branch --depth 50 "${url}" "${dest}"
@@ -168,7 +186,9 @@ has_open_gl_mr() {
   # call (~5s vs ~0.6s measured); glab wraps this same endpoint and is not in
   # the preflight (node npm jq git curl), so curl it is.
   local slug="$1"
-  local tok="${PRIVATE_TOKEN:-}"
+  # API token first (rhidp group PAT); the git PAT is the fallback for local
+  # single-token runs. Neither scope alone can do both jobs (RHIDP-18799).
+  local tok="${PRIVATE_API_TOKEN:-${PRIVATE_TOKEN:-}}"
   local host="${CI_SERVER_HOST:-gitlab.cee.redhat.com}"
   [[ -n "${tok}" ]] || return 1
   local enc http body found
@@ -178,6 +198,7 @@ has_open_gl_mr() {
     "https://${host}/api/v4/projects/${enc}/merge_requests?state=opened&target_branch=${BRANCH}") || http="000"
   if [[ "${http}" != "200" ]]; then
     echo "[ERROR] GitLab API answered ${http} for ${slug}; cannot check for open ${TOPIC}* MR" >&2
+    GL_API_STATUS="${http}"
     rm -f "${body}"
     return 2
   fi
@@ -234,7 +255,7 @@ apply_repo_formatters() {
 }
 
 commit_and_pr() {
-  local dir="$1" slug="$2"
+  local dir="$1" slug="$2" repo_url="$3"
   local title="chore(deps): bump Yarn to ${TO}"
   local body body_file
   pushd "${dir}" >/dev/null
@@ -245,6 +266,9 @@ commit_and_pr() {
   fi
   if ! apply_repo_formatters; then
     echo "[ERROR] ${slug}: formatter failed; skipping commit/PR" >&2
+    record_failure "${slug}" "${repo_url}" "" \
+      "formatter failed; no commit or PR was made" \
+      "yarn install or prettier failed for this repo; the error is above in the log"
     popd >/dev/null
     RC=1
     return 0
@@ -281,6 +305,9 @@ commit_and_pr() {
     # A failed opener must fail the run: swallowing it here once left a
     # rejected push reported as "yarn-bump done (rc=0)" (RHIDP-18799).
     echo "[ERROR] create-pr-mr failed for ${slug}" >&2
+    record_failure "${slug}" "${repo_url}" "" \
+      "create-pr-mr failed; the commit exists locally but the PR/MR may be missing" \
+      "inspect the opener output above in the log; the ${TOPIC} branch may be pushed without an open PR/MR"
     RC=1
   fi
   rm -f "${body_file}"
@@ -294,7 +321,10 @@ process_gh() {
   dest="${WORKDIR}/${name}"
   echo "=== ${slug} ==="
   if ! clone_repo "$(github_clone_url "${slug}")" "${dest}"; then
-    echo "[ERROR] clone failed ${slug}"; RC=1; return
+    echo "[ERROR] clone failed ${slug}"
+    record_failure "${slug}" "https://github.com/${slug}" "" "clone failed" \
+      "check GITHUB_TOKEN and network; the clone error is above in the log"
+    RC=1; return
   fi
   if has_open_gh_pr "${dest}"; then
     echo "[INFO] skip ${slug}: open ${TOPIC}* PR"; return
@@ -302,12 +332,15 @@ process_gh() {
   local args=()
   bump_args "${dest}" args
   if ! node "${BUMP_JS}" "${args[@]}"; then
-    echo "[ERROR] bump failed ${slug}"; RC=1; return
+    echo "[ERROR] bump failed ${slug}"
+    record_failure "${slug}" "https://github.com/${slug}" "" "bump-yarn.js failed" \
+      "the lock-refresh error is above in the log; rerun yarn-bump.sh or bump this repo manually"
+    RC=1; return
   fi
   if [[ -z "${GH_BIN_ROOT}" && -f "${dest}/.yarn/releases/yarn-${TO}.cjs" ]]; then
     GH_BIN_ROOT="${dest}"
   fi
-  commit_and_pr "${dest}" "${slug}" || RC=1
+  commit_and_pr "${dest}" "${slug}" "https://github.com/${slug}" || RC=1
 }
 
 process_gl() {
@@ -325,7 +358,10 @@ process_gl() {
   fi
   echo "=== gitlab ${slug} ==="
   if ! clone_repo "${url}" "${dest}"; then
-    echo "[ERROR] clone failed ${slug}"; RC=1; return
+    echo "[ERROR] clone failed ${slug}"
+    record_failure "${slug}" "https://${host}/${slug}" "" "clone failed" \
+      "check PRIVATE_TOKEN and network; the clone error is above in the log"
+    RC=1; return
   fi
   local gl_rc=0
   has_open_gl_mr "${slug}" || gl_rc=$?
@@ -333,6 +369,9 @@ process_gl() {
     echo "[INFO] skip ${slug}: open ${TOPIC}* MR"; return
   elif [[ "${gl_rc}" -eq 2 ]]; then
     echo "[ERROR] ${slug}: cannot check for open MRs; skipping repo so we do not push a duplicate branch" >&2
+    record_failure "${slug}" "https://${host}/${slug}" "" \
+      "cannot check for open MRs (GitLab API answered ${GL_API_STATUS:-error}); repo skipped so we do not push a duplicate branch" \
+      "the job's PRIVATE_TOKEN cannot list merge requests on this repo; fix its scopes in the weekly-maintenance CI variables, then rerun the job"
     RC=1
     return
   fi
@@ -346,9 +385,12 @@ process_gl() {
     fi
   fi
   if ! node "${BUMP_JS}" "${args[@]}"; then
-    echo "[ERROR] bump failed ${slug}"; RC=1; return
+    echo "[ERROR] bump failed ${slug}"
+    record_failure "${slug}" "https://${host}/${slug}" "" "bump-yarn.js failed" \
+      "the lock-refresh error is above in the log; rerun yarn-bump.sh or bump this repo manually"
+    RC=1; return
   fi
-  commit_and_pr "${dest}" "${slug}" || RC=1
+  commit_and_pr "${dest}" "${slug}" "https://${host}/${slug}" || RC=1
 }
 
 main() {
@@ -359,9 +401,14 @@ main() {
     trap 'rm -rf "${WORKDIR}"' EXIT
   fi
   mkdir -p "${WORKDIR}"
+  FAILURES_FILE="${RHDH_YARN_FAILURES_FILE:-${WORKDIR}/yarn-bump-failures.txt}"
+  : >"${FAILURES_FILE}"
   fetch_yarn_bin
   for slug in "${GH_REPOS[@]}"; do process_gh "${slug}"; done
   for slug in "${GL_REPOS[@]}"; do process_gl "${slug}"; done
+  if [[ -s "${FAILURES_FILE}" ]]; then
+    echo "[INFO] per-repo failures recorded in ${FAILURES_FILE}"
+  fi
   echo "[INFO] yarn-bump done (rc=${RC})"
   exit "${RC}"
 }

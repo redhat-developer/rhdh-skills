@@ -39,7 +39,7 @@ ATTR is written as-is when it already starts with Assisted-By:/Generated-by:,
 otherwise it is prefixed with "Assisted-By: ". Its payload is optional past
 the tool name: write what is known, then stop.
 
-Env: GITHUB_TOKEN|GH_TOKEN; PRIVATE_TOKEN; CI_SERVER_HOST; GITLAB_PIPELINE;
+Env: GITHUB_TOKEN|GH_TOKEN; PRIVATE_TOKEN (git)|PRIVATE_API_TOKEN (REST); CI_SERVER_HOST; GITLAB_PIPELINE;
      JIRA_ISSUE; RHDH_ATTRIBUTION (RHDH_ASSISTED_BY accepted); JIRA_API_TOKEN;
      RHDH_JIRA_LINK_SCRIPTS; PI_MODEL and PI_REASONING_LEVEL as a fallback.
 EOF
@@ -281,7 +281,9 @@ if [[ "${host}" == "github" ]]; then
 else
   # GitLab CEE
   glab_host="${CI_SERVER_HOST:-gitlab.cee.redhat.com}"
-  tok="${PRIVATE_TOKEN:-}"
+  # API token first (rhidp group PAT, MR create/read); the git PAT is the
+  # fallback for local single-token runs, then the glab keyring (RHIDP-18799).
+  tok="${PRIVATE_API_TOKEN:-${PRIVATE_TOKEN:-}}"
   if [[ -z "${tok}" ]] && command -v glab >/dev/null 2>&1; then
     # Keyring fallback: capture inside command substitution only; the token
     # never crosses stdout of this script. glab prints the token line on stderr.
@@ -290,7 +292,7 @@ else
       | head -1)
   fi
   if [[ -z "${tok}" ]]; then
-    echo "[ERROR] PRIVATE_TOKEN required for GitLab MR (or run: glab auth login --hostname ${glab_host})" >&2
+    echo "[ERROR] PRIVATE_API_TOKEN or PRIVATE_TOKEN required for GitLab MR (or run: glab auth login --hostname ${glab_host})" >&2
     exit 1
   fi
   enc=$(printf '%s' "${repo_slug}" | jq -sRr @uri)
@@ -360,16 +362,18 @@ if [[ -z "${JIRA_API_TOKEN:-}" ]]; then
   exit 0
 fi
 
-# Extract numeric id from URL for title: repo #N: title
+# Extract numeric id from URL for title: repo #N: title (PRs) / repo !N: title (MRs)
 pr_id=""
+pr_mark="#"
 if [[ "${url}" =~ /pull/([0-9]+) ]]; then
   pr_id="${BASH_REMATCH[1]}"
 elif [[ "${url}" =~ /merge_requests/([0-9]+) ]]; then
   pr_id="${BASH_REMATCH[1]}"
+  pr_mark="!"
 fi
 link_title="${repo_short}"
 if [[ -n "${pr_id}" ]]; then
-  link_title="${repo_short} #${pr_id}: ${TITLE}"
+  link_title="${repo_short} ${pr_mark}${pr_id}: ${TITLE}"
 else
   link_title="${repo_short}: ${TITLE}"
 fi

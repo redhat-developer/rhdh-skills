@@ -8,7 +8,8 @@
   Opens diffs once unless --no-open (agents: report browserOpened from stdout).
 
   Jira comment markup is owned by link-pr-mr.js:
-    <a href="{url}">{repo #id: title [base]}</a>   (PR/MR title as link text)
+    <a href="{url}">{repo #id: title [base]}</a>   (GitHub PR title as link text)
+    <a href="{url}">{repo !id: title [base]}</a>   (GitLab MR title as link text)
     PR: <a href="{url}">{url}</a>                  (fallback when no title is known)
     Adjusted fields: (only newly set; omitted if none)
 
@@ -213,7 +214,9 @@ function linkJira({ issue, url, title, host, linkArgs = {} }) {
   assertJiraAuthAvailable();
   const idMatch = url.match(/\/(?:pull|merge_requests)\/(\d+)/i);
   const id = idMatch ? idMatch[1] : '?';
-  const linkTitle = `${repoShortName()} #${id}: ${title}`;
+  // `repo #N:` for GitHub pull requests, `repo !N:` for GitLab merge requests
+  const marker = /\/merge_requests\//i.test(url) ? '!' : '#';
+  const linkTitle = `${repoShortName()} ${marker}${id}: ${title}`;
   const argv = [
     LINK_SCRIPT,
     'link',
