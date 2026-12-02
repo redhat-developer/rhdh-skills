@@ -193,7 +193,11 @@ Node headers /
 `.nvmrc` changed, name the plugin-catalog FROM old→new, confirm
 `grep konflux.additional-tags build/containerfiles/builder.Containerfile`
 contains `node-v` matching `.nvmrc`, and name the overlays `versions.json`
-`node` value (or that those checkouts were not in scope). When the catalog
+`node` value (or that those checkouts were not in scope). The
+`.nvm/releases/README.adoc` example `podman run` image tags must match the
+pinned builder FROM tag (digest stripped), in both rhdh and plugin-catalog;
+a README still pinned to an older 10.z/9.z tag is a stale update even when
+the Node version lines match. When the catalog
 builder Containerfile changed, name the `release` old→new and confirm builder
 PipelineRun `BASE_IMAGES` matches that file's `FROM` (or that the Containerfile
 did not change). When `helm_version` changed, name the pin old→new for each

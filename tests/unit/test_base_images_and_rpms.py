@@ -375,6 +375,111 @@ class TestBaseImagesAndRpmsScript:
         assert result.stdout == "v24.22.1"
         assert result.stderr == ""
 
+    def test_update_nvm_releases_readme_rewrites_example_image_tags(self, tmp_path: Path) -> None:
+        """README example podman run tags must follow the pinned builder FROM (RHIDP-18915)."""
+        function = _extract_bash_function(MAIN_SCRIPT, "update_nvm_releases_readme")
+        readme = tmp_path / "README.adoc"
+        readme.write_text(
+            "```\n"
+            "podman run -it --rm --entrypoint /bin/bash --user root "
+            "registry.access.redhat.com/ubi10/nodejs-24:10.2-1794203173 "
+            '-c "node --version"\n'  # noqa: E501
+            "v24.21.0\n"
+            "```\n"
+            "```\n"
+            "NODE_HEADERS_VERSION=$(podman run -it --rm "
+            "--entrypoint /bin/bash --user root "
+            "registry.access.redhat.com/ubi10/nodejs-24:10.2-1794203173 "
+            '-c "node --version" | tr -d "\\n\\r")\n'  # noqa: E501
+            "NODE_HEADERS_VERSION=v24.21.0\n"
+            "```\n"
+            "As of 2026/10/01, this version is `v24.21.0`\n",
+            encoding="utf-8",
+        )
+        result = subprocess.run(
+            [
+                "bash",
+                "-c",
+                f"cd {tmp_path} && {function}\n"
+                "update_nvm_releases_readme README.adoc v24.22.3 "
+                "registry.access.redhat.com/ubi10/nodejs-24:10.3-1796170904"
+                "@sha256:e350838f5a1d54d13a62bea13c1b0728b6ccb1a6d0fff2d8fcd588cd7a143691",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        updated = readme.read_text(encoding="utf-8")
+        assert "10.2-1794203173" not in updated
+        assert updated.count("registry.access.redhat.com/ubi10/nodejs-24:10.3-1796170904") == 2
+        # digest is stripped: the README examples carry tag-only refs
+        assert "@sha256" not in updated
+        assert "v24.22.3" in updated
+
+    def test_update_nvm_releases_readme_without_image_keeps_tags(self, tmp_path: Path) -> None:
+        """No image passed (legacy callers): example tags stay untouched."""
+        function = _extract_bash_function(MAIN_SCRIPT, "update_nvm_releases_readme")
+        readme = tmp_path / "README.adoc"
+        readme.write_text(
+            'podman run registry.access.redhat.com/ubi9/nodejs-22:9.6-123 -c "node --version"\n'
+            "As of 2026/10/01, this version is `v22.5.0`\n",
+            encoding="utf-8",
+        )
+        result = subprocess.run(
+            [
+                "bash",
+                "-c",
+                f"cd {tmp_path} && {function}\nupdate_nvm_releases_readme README.adoc v22.6.0",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        updated = readme.read_text(encoding="utf-8")
+        assert "ubi9/nodejs-22:9.6-123" in updated
+        assert "v22.6.0" in updated
+
+    def test_nvm_readme_documents_image_detects_stale_tag(self, tmp_path: Path) -> None:
+        """A README pinned to an old UBI tag is stale even when the node version matches."""
+        version_fn = _extract_bash_function(MAIN_SCRIPT, "nvm_readme_documents_version")
+        image_fn = _extract_bash_function(MAIN_SCRIPT, "nvm_readme_documents_image")
+        readme = tmp_path / "README.adoc"
+        readme.write_text(
+            "podman run registry.access.redhat.com/ubi10/nodejs-24:10.2-1794203173\n"
+            "As of 2026/12/02, this version is `v24.22.3`\n",
+            encoding="utf-8",
+        )
+        image = "registry.access.redhat.com/ubi10/nodejs-24:10.3-1796170904@sha256:abc"
+        for expected, ref in ((1, image), (0, "")):
+            result = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    f"cd {tmp_path} && {image_fn}\n"
+                    f"nvm_readme_documents_image README.adoc '{ref}'; exit $?",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert result.returncode == expected, result.stderr
+        result = subprocess.run(
+            [
+                "bash",
+                "-c",
+                f"cd {tmp_path} && {version_fn} && {image_fn}\n"
+                "nvm_readme_documents_version README.adoc v24.22.3 "
+                "&& nvm_readme_documents_image README.adoc "
+                "registry.access.redhat.com/ubi10/nodejs-24:10.2-1794203173; exit $?",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+
     def test_filter_rpm_lockfile_source_warnings_drops_noise(self) -> None:
         function = _extract_bash_function(MAIN_SCRIPT, "filter_rpm_lockfile_source_warnings")
         noise = (
