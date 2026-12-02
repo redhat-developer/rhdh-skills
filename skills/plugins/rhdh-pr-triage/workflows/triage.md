@@ -54,6 +54,10 @@ For each distinct `release-x.y` base branch found in the PR list, invoke
 `/rhdh-release-schedule` to determine the latest z-stream release state for
 that minor version: Code Freeze (CF), Feature Freeze (FF), GA, or EOL.
 
+Code Freeze takes effect at end of the CF date: on the CF day itself the
+branch is still open for merges, so record the state as "at CF" only from the
+day after the Code Freeze date.
+
 Cross-check EOL status: if `/rhdh-release-schedule` does not cover the version,
 invoke `/rhdh-platform-lifecycle` to confirm whether that RHDH minor is
 end-of-life.
