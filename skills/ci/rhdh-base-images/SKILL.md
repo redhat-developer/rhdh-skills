@@ -112,8 +112,13 @@ until that path is migrated.
   `tag@sha256`. Catalog headers follow the Node version that Containerfile
   will run: image `node --version`, or the newer `nodejs` RPM from
   `dnf repoquery` when the file `dnf`-installs `nodejs` before the headers
-  `RUN`. Do not copy an older rhdh `.nvm/` over that version. Rewrite
-  `konflux.additional-tags` `node-v*` to match the catalog `.nvmrc`, and set
+  `RUN`. Do not copy an older rhdh `.nvm/` over that version. Rewrite the
+  Containerfile's `NODE_VERSION=` ENV to that same version — the builder
+  fails its build early when the pin disagrees with the image's nodejs
+  ("Base image includes nodejs X but we need Y"), so leaving it stale breaks
+  every later MR that touches the file, including the weekly yarn bump's
+  `yarn_version` pin. Rewrite `konflux.additional-tags` `node-v*` to match
+  the catalog `.nvmrc`, and set
   overlays `versions.json` `node` to the rhdh `.nvmrc` value.
   Catalog maps `release-1.Y` → GitLab `rhdh-1.Y-rhel-9` and
   `release-2.Y` → GitLab `release-2.Y` (using UBI10 / RHEL10). Catalog has no
@@ -190,8 +195,9 @@ base-image bump has no matching lock or headers; pass `--status-file PATH` to
 have those failures appended as `kind|branch|component|fail|detail`, which
 `weekly-maintenance.sh` uses to autoclose incomplete PRs (RHIDP-18915). When
 Node headers /
-`.nvmrc` changed, name the plugin-catalog FROM old→new, confirm
-`grep konflux.additional-tags build/containerfiles/builder.Containerfile`
+`.nvmrc` changed, name the plugin-catalog FROM old→new, confirm the catalog
+builder Containerfile's `NODE_VERSION=` ENV equals the `.nvmrc` version,
+confirm `grep konflux.additional-tags build/containerfiles/builder.Containerfile`
 contains `node-v` matching `.nvmrc`, and name the overlays `versions.json`
 `node` value (or that those checkouts were not in scope). The
 `.nvm/releases/README.adoc` example `podman run` image tags must match the

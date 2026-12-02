@@ -254,6 +254,42 @@ apply_repo_formatters() {
   fi
 }
 
+# A catalog builder.Containerfile whose NODE_VERSION pin disagrees with the
+# .nvm/ headers fails its build early ("Base image includes nodejs X but we
+# need Y") — the state a partial base-images update leaves behind (MR 1056,
+# note 25705688). The yarn bump rewrites yarn_version in that file, which
+# rebuilds the builder, so it repairs the pin to the headers version in the
+# same MR; with no headers tarball at all it drops the Containerfile edit so
+# this MR does not rebuild a broken builder.
+repair_catalog_builder_node() {
+  local dir="$1" slug="$2" repo_url="$3"
+  pushd "${dir}" >/dev/null
+  local cf="build/containerfiles/builder.Containerfile"
+  if [[ ! -f "${cf}" ]] || git diff --quiet -- "${cf}"; then
+    popd >/dev/null
+    return 0
+  fi
+  local pin headers
+  pin=$(sed -nE 's/^[[:space:]]*NODE_VERSION="v([0-9][0-9.]*)".*/\1/p' "${cf}" | head -n1)
+  headers=$(basename "$(ls .nvm/releases/node-v*-headers.tar.gz 2>/dev/null | head -n1)" 2>/dev/null)
+  headers="${headers#node-v}"
+  headers="${headers%-headers.tar.gz}"
+  if [[ -z "${headers}" ]]; then
+    echo "[WARN] ${slug}: no node headers in .nvm/releases; keeping builder.Containerfile yarn pin unchanged" >&2
+    git checkout -- "${cf}"
+    record_failure "${slug}" "${repo_url}" "" \
+      "builder.Containerfile yarn pin not bumped: no node headers tarball in .nvm/releases" \
+      "a partial base-images update left the catalog builder without node headers; run /rhdh-base-images for rhdh-plugin-catalog, then rerun the yarn bump"
+    popd >/dev/null
+    return 0
+  fi
+  if [[ -n "${pin}" && "${pin}" != "${headers}" ]]; then
+    echo "[INFO] ${slug}: aligning builder NODE_VERSION v${pin} with node headers v${headers} (partial base-images update)" >&2
+    sed -i -E "s/(^[[:space:]]*NODE_VERSION=\")v[0-9][0-9.]*(\")/\\1v${headers}\\2/" "${cf}"
+  fi
+  popd >/dev/null
+}
+
 commit_and_pr() {
   local dir="$1" slug="$2" repo_url="$3"
   local title="chore(deps): bump Yarn to ${TO}"
@@ -389,6 +425,9 @@ process_gl() {
     record_failure "${slug}" "https://${host}/${slug}" "" "bump-yarn.js failed" \
       "the lock-refresh error is above in the log; rerun yarn-bump.sh or bump this repo manually"
     RC=1; return
+  fi
+  if [[ "${slug}" == "rhidp/rhdh-plugin-catalog" ]]; then
+    repair_catalog_builder_node "${dest}" "${slug}" "https://${host}/${slug}"
   fi
   commit_and_pr "${dest}" "${slug}" "https://${host}/${slug}" || RC=1
 }
