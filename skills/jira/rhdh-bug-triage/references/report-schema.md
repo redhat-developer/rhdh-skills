@@ -144,6 +144,25 @@ Required by `run --require-fix-plan`. Rendered in the report next to the
 draft. Guidance for separately approved fix work — never a change, proof of
 a fix, or permission to close.
 
+## Optional: a priority suggestion (`prioritySuggestion`)
+
+Only when Jira has no priority (the field reads `Undefined`) and only for a
+`still_valid` finding:
+
+```json
+"prioritySuggestion": {
+  "level": "Major",
+  "reason": "Every catalog user loses the selected filter and no workaround is recorded.",
+  "ref": "https://github.com/example/product/issues/12"
+}
+```
+
+`level` is one of Blocker, Critical, Major, Normal or Minor, and `ref` must be
+evidence the assessment already cites. A ticket that already carries a level is
+never revised, so an assessment that suggests one fails at `finish`. The
+suggestion renders in the draft comment and the review index; nothing writes it
+to Jira.
+
 ## Optional: how much of a fix is proven (`fixEvidence`)
 
 Records scoped progress separately from close recommendations. States:

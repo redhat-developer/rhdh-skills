@@ -14,7 +14,7 @@ from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import parse_qs, urlsplit
 
 from .duplicates import DUPLICATE_CLOSE_THRESHOLD, DuplicateCandidate
-from .model import JIRA_KEY_RE, Ticket, parse_datetime
+from .model import JIRA_KEY_RE, PRIORITY_LEVELS, Ticket, parse_datetime
 
 POLICY_VERSION = 5
 FIXED_CLOSE_THRESHOLD = 0.80
@@ -113,6 +113,7 @@ class Assessment:
     investigation: Dict[str, Any] = field(default_factory=dict)
     fix_plan: Dict[str, Any] = field(default_factory=dict)
     handoff: Dict[str, Any] = field(default_factory=dict)
+    priority_suggestion: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -153,6 +154,7 @@ class Packet:
     investigation: Dict[str, Any] = field(default_factory=dict)
     fix_plan: Dict[str, Any] = field(default_factory=dict)
     handoff: Dict[str, Any] = field(default_factory=dict)
+    priority_suggestion: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -160,6 +162,7 @@ class Packet:
             "summary": self.summary,
             "status": self.status,
             "priority": self.priority,
+            "prioritySuggestion": self.priority_suggestion,
             "verdict": self.verdict,
             "confidence": round(self.confidence, 3),
             "confidenceBasis": self.confidence_basis,
@@ -281,6 +284,20 @@ def parse_assessment(document: Dict[str, Any]) -> Assessment:
     repro = document.get("repro") if isinstance(document.get("repro"), dict) else {}
     review = document.get("review") if isinstance(document.get("review"), dict) else {}
     passes = review.get("independentPasses", 0)
+    priority_suggestion = document.get("prioritySuggestion")
+    if "prioritySuggestion" in document and not isinstance(priority_suggestion, dict):
+        raise ValueError("prioritySuggestion must be an object")
+    if priority_suggestion:
+        level = str(priority_suggestion.get("level") or "").strip()
+        reason = str(priority_suggestion.get("reason") or "").strip()
+        if level not in PRIORITY_LEVELS:
+            raise ValueError(
+                "prioritySuggestion.level must be one of " + ", ".join(PRIORITY_LEVELS)
+            )
+        if not reason:
+            raise ValueError("prioritySuggestion needs a reason")
+        if priority_suggestion.get("ref") not in {item.ref for item in evidence}:
+            raise ValueError("prioritySuggestion needs an assessment evidence ref")
     classification = document.get("investigation", {}).get("classification")
     if "classification" in document.get("investigation", {}) and (
         not isinstance(classification, dict)
@@ -325,6 +342,7 @@ def parse_assessment(document: Dict[str, Any]) -> Assessment:
         investigation=document.get("investigation", {}),
         fix_plan=document.get("fixPlan") if isinstance(document.get("fixPlan"), dict) else {},
         handoff=document.get("handoff") if isinstance(document.get("handoff"), dict) else {},
+        priority_suggestion=priority_suggestion or {},
     )
 
 
@@ -1281,6 +1299,7 @@ def evaluate(
         packet.investigation = assessment.investigation
         packet.fix_plan = dict(assessment.fix_plan)
         packet.handoff = dict(assessment.handoff)
+        packet.priority_suggestion = dict(assessment.priority_suggestion)
         packet.repro = {"result": assessment.repro_result, "release": assessment.repro_release}
         packet.invalid_evidence = assessment.invalid_evidence
         packet.independent_passes, packet.agreement = (

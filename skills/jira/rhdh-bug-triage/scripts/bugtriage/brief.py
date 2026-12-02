@@ -35,6 +35,11 @@ You own this one bug, read-only, end to end. Write what you find in
    and file paths), and how big it is (trivial/small/moderate/large). If the
    verdict is duplicate, already fixed or no longer valid, describe the
    resolution action instead and use complexity `none`.
+6. **A priority, only when Jira has none** — if the ticket's priority is unset,
+   record `prioritySuggestion` with `level` (Blocker, Critical, Major, Normal or
+   Minor), the `reason`, and the `ref` of the evidence that shows it. When a
+   level is already set, leave it alone: triage suggests a priority but never
+   revises one.
 
 When asking someone to reproduce an issue, supply `reproductionSteps` in the finish result. Use ordered instructions: name the reported version and setup, the trigger, the expected result and the reported symptom. Then ask for the same test on the exact current release verified for the run, under equivalent starting conditions. State what to record for each version. If the original version or steps are missing, ask the reporter for them instead of guessing.
 
@@ -62,6 +67,7 @@ def _facts(ticket: Ticket) -> List[str]:
         "| Field | Value |",
         "|---|---|",
         f"| Status | {ticket.status or 'unknown'} |",
+        f"| Priority | {ticket.priority or 'Undefined'} |",
         f"| Created | {ticket.created or 'unknown'} |",
         f"| Team | {ticket.team or 'not established'} |",
         f"| Assignee | {ticket.assignee or 'unassigned'} |",

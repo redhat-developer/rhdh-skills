@@ -1073,6 +1073,110 @@ def test_routing_plan_proposes_team_and_components_outside_the_fix_stage_guard(t
         jira_field_plan(packet, "blocked", {"proposedRouting": {"components": []}}, [], tmp_path)
 
 
+def test_priority_plan_proposes_only_when_jira_has_none():
+    from bugtriage.finish import priority_plan
+
+    suggestion = {
+        "level": "Critical",
+        "reason": "Every import loses its catalog entries and no workaround exists.",
+        "ref": "RHDHBUGS-1",
+    }
+    packet = {"key": "RHDHBUGS-1", "verdict": "still_valid", "priority": ""}
+
+    assert priority_plan({**packet, "prioritySuggestion": suggestion}) == [
+        "Priority is unset. The evidence supports Critical: Every import loses its catalog "
+        "entries and no workaround exists."
+    ]
+    assert priority_plan({**packet, "priority": "Undefined"}) == [
+        "Priority is unset and neither the report nor the discussion establishes one. "
+        "The component lead decides the level."
+    ]
+    assert priority_plan({**packet, "priority": "Normal"}) == []
+    assert priority_plan({**packet, "verdict": "needs_repro"}) == []
+    with pytest.raises(ValueError):
+        priority_plan({**packet, "verdict": "needs_repro", "prioritySuggestion": suggestion})
+    with pytest.raises(ValueError):
+        priority_plan({**packet, "priority": "Minor", "prioritySuggestion": suggestion})
+
+
+def test_priority_suggestion_needs_a_cited_level():
+    evidence = [
+        {
+            "type": "jira",
+            "ref": "RHDHBUGS-1",
+            "why": "The report shows every import losing its catalog entries.",
+            "strength": "direct",
+        }
+    ]
+    document = {
+        "key": "RHDHBUGS-1",
+        "verdict": "still_valid",
+        "evidence": evidence,
+        "prioritySuggestion": {
+            "level": "Critical",
+            "reason": "Data loss with no workaround.",
+            "ref": "RHDHBUGS-1",
+        },
+    }
+    assert parse_assessment(document).priority_suggestion["level"] == "Critical"
+
+    for change in (
+        {"level": "Urgent"},
+        {"level": "Critical", "reason": "  "},
+        {"level": "Critical", "reason": "Data loss.", "ref": "RHDHBUGS-2"},
+    ):
+        with pytest.raises(ValueError):
+            parse_assessment({**document, "prioritySuggestion": change})
+    with pytest.raises(ValueError):
+        parse_assessment({**document, "prioritySuggestion": "Critical"})
+
+
+def test_finish_suggests_a_priority_and_refuses_to_revise_one(inputs, tmp_path):
+    review = run(inputs).output_dir
+    packet_file = review / "01-triage/audit/packets.json"
+    audit = json.loads(packet_file.read_text())
+    packet = audit["packets"][0]
+    key = packet["key"]
+    packet["verdict"] = "still_valid"
+    packet["priority"] = "Undefined"
+    packet_file.write_text(json.dumps(audit))
+    log = tmp_path / "fixture.log"
+    log.write_text("Code inspection found the filter reset after refresh.\n")
+    row = {
+        "key": key,
+        "stage": "blocked",
+        "finding": "The released code resets the selected filter on refresh.",
+        "verification": "Code inspection only; no cluster was available.",
+        "next": "A component lead reviews the suggested priority.",
+        "evidence": log.name,
+        "blocker": "No cluster was available for a runtime replay.",
+    }
+    source = tmp_path / "results.json"
+    args = ["finish", "--input", str(source), "--out", str(review)]
+
+    def finish(rows):
+        source.write_text(json.dumps(rows))
+        return cli.main(args)
+
+    assert finish([row]) == 0
+    comment = (review / "01-triage/comments" / f"{key}.md").read_text()
+    assert "Priority is unset and neither the report nor the discussion establishes one." in comment
+
+    packet["prioritySuggestion"] = {
+        "level": "Major",
+        "reason": "Every catalog user loses the selected filter and no workaround exists.",
+        "ref": packet["evidence"][0]["ref"],
+    }
+    packet_file.write_text(json.dumps(audit))
+    assert finish([row]) == 0
+    comment = (review / "01-triage/comments" / f"{key}.md").read_text()
+    assert "Priority is unset. The evidence supports Major:" in comment
+
+    packet["priority"] = "Normal"
+    packet_file.write_text(json.dumps(audit))
+    assert finish([row]) == 2
+
+
 def test_packet_carries_the_affects_versions_snapshot(inputs):
     packet = json.loads((run(inputs).output_dir / "01-triage/audit/packets.json").read_text())[
         "packets"
