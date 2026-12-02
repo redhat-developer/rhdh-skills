@@ -419,20 +419,22 @@ def collect_orphan_decisions(operations: list[dict[str, Any]]) -> list[dict[str,
 def apply_release_doc_dates(
     meta: dict[str, Any],
     release_doc: dict[str, Any] | None,
+    prior_release_doc: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, str]]:
-    """Fill empty startDate/releaseDate from the RHDHPLAN release Feature table.
+    """Fill empty startDate/releaseDate from RHDHPLAN release Feature tables.
 
-    Explicit values already on meta win. Only non-TBD milestone cells apply.
+    releaseDate comes from this release's own Feature (GA Announce, then
+    Go/No-Go). startDate comes from the **prior** release's Code Freeze —
+    work on the next release starts when the previous one locks down, so the
+    release's own Feature Freeze is too late to be its start. Explicit values
+    already on meta win. Only non-TBD milestone cells apply.
     """
-    if not release_doc or not release_doc.get("milestones"):
-        return meta, {}
-
-    milestones = release_doc["milestones"]
-    issue_key = release_doc.get("issue_key", "")
     out = dict(meta)
     sources: dict[str, str] = {}
 
-    if not out.get("releaseDate"):
+    if release_doc and release_doc.get("milestones") and not out.get("releaseDate"):
+        milestones = release_doc["milestones"]
+        issue_key = release_doc.get("issue_key", "")
         for milestone in ("ga_announce", "go_no_go"):
             value = milestones.get(milestone)
             if value and value != "TBD":
@@ -440,15 +442,43 @@ def apply_release_doc_dates(
                 sources["releaseDate"] = f"{issue_key} ({milestone.replace('_', ' ')})"
                 break
 
-    if not out.get("startDate"):
-        for milestone in ("feature_freeze", "code_freeze"):
-            value = milestones.get(milestone)
-            if value and value != "TBD":
-                out["startDate"] = value
-                sources["startDate"] = f"{issue_key} ({milestone.replace('_', ' ')})"
-                break
+    if prior_release_doc and prior_release_doc.get("milestones") and not out.get("startDate"):
+        value = prior_release_doc["milestones"].get("code_freeze")
+        if value and value != "TBD":
+            out["startDate"] = value
+            issue_key = prior_release_doc.get("issue_key", "")
+            sources["startDate"] = f"{issue_key} (prior code freeze)"
 
     return out, sources
+
+
+def prior_release_name(
+    by_project: dict[str, dict[str, dict[str, Any]]],
+    version: str,
+) -> str | None:
+    """The shipped stream release immediately preceding this one.
+
+    startDate for x.y.0 comes from the prior release's code freeze, so the
+    plan needs its Feature. Only releases that actually shipped count — a
+    skipped or abandoned stream between the two is not where work started.
+    """
+    parsed = parse_z_stream(version)
+    if parsed is None or parsed[2] != 0:
+        return None
+    major, minor, _ = parsed
+    best: tuple[int, int] | None = None
+    for project in PROJECTS:
+        for name in by_project.get(project, {}):
+            other = parse_z_stream(name)
+            if other is None or other[2] != 0:
+                continue
+            key = (other[0], other[1])
+            if key < (major, minor) and stream_has_shipped(by_project, name):
+                if best is None or key > best:
+                    best = key
+    if best is None:
+        return None
+    return f"{best[0]}.{best[1]}.0"
 
 
 def recent_filter_meta(
@@ -475,6 +505,7 @@ def compute_plan(
     all_versions: bool = False,
     include_released: bool = False,
     release_docs: dict[str, dict[str, Any]] | None = None,
+    prior_release_docs: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Return ordered create/update/delete operations to align projects.
 
@@ -495,11 +526,16 @@ def compute_plan(
 
     operations: list[dict[str, Any]] = []
     docs = release_docs or {}
+    prior_docs = prior_release_docs or {}
 
     def _finalize_target(
         meta: dict[str, Any], version_name: str
     ) -> tuple[dict[str, Any], dict[str, str]]:
-        finalized, sources = apply_release_doc_dates(meta, docs.get(version_name))
+        finalized, sources = apply_release_doc_dates(
+            meta,
+            docs.get(version_name),
+            prior_docs.get(version_name),
+        )
         finalized["name"] = version_name
         return finalized, sources
 

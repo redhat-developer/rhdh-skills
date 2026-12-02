@@ -685,7 +685,7 @@ def test_recency_includes_unreleased_and_drops_old_ga(core):
 
 def test_apply_release_doc_dates_fills_empty_fields(core):
     meta = {
-        "name": "1.9.8",
+        "name": "2.2.0",
         "description": "",
         "startDate": "",
         "releaseDate": "",
@@ -693,18 +693,43 @@ def test_apply_release_doc_dates_fills_empty_fields(core):
         "archived": False,
     }
     doc = {
-        "issue_key": "RHDHPLAN-1634",
+        "issue_key": "RHDHPLAN-9999",
         "milestones": {
-            "feature_freeze": "TBD",
-            "code_freeze": "2026-08-03",
-            "ga_announce": "2026-08-10",
-            "go_no_go": "2026-08-10",
+            "feature_freeze": "2026-10-01",
+            "code_freeze": "2026-11-01",
+            "ga_announce": "2026-12-01",
         },
     }
+    prior_doc = {
+        "issue_key": "RHDHPLAN-8888",
+        "milestones": {"code_freeze": "2026-09-15"},
+    }
+    enriched, sources = core.apply_release_doc_dates(meta, doc, prior_doc)
+    assert enriched["releaseDate"] == "2026-12-01"
+    # startDate comes from the prior release's code freeze, never from this
+    # release's own feature freeze.
+    assert enriched["startDate"] == "2026-09-15"
+    assert "RHDHPLAN-9999" in sources["releaseDate"]
+    assert sources["startDate"] == "RHDHPLAN-8888 (prior code freeze)"
+
+
+def test_apply_release_doc_dates_without_prior_doc_leaves_start_empty(core):
+    meta = {
+        "name": "2.2.0",
+        "description": "",
+        "startDate": "",
+        "releaseDate": "",
+        "released": False,
+        "archived": False,
+    }
+    doc = {
+        "issue_key": "RHDHPLAN-9999",
+        "milestones": {"feature_freeze": "2026-10-01", "ga_announce": "2026-12-01"},
+    }
     enriched, sources = core.apply_release_doc_dates(meta, doc)
-    assert enriched["releaseDate"] == "2026-08-10"
-    assert enriched["startDate"] == "2026-08-03"
-    assert "RHDHPLAN-1634" in sources["releaseDate"]
+    assert enriched["releaseDate"] == "2026-12-01"
+    assert enriched["startDate"] == ""
+    assert "startDate" not in sources
 
 
 def test_apply_release_doc_respects_existing_dates(core):
@@ -771,17 +796,43 @@ def test_compute_plan_uses_release_doc_for_new_version(core):
             "milestones": {"ga_announce": "2026-12-01", "feature_freeze": "2026-10-01"},
         }
     }
+    prior_release_docs = {
+        "2.2.0": {
+            "issue_key": "RHDHPLAN-8888",
+            "milestones": {"code_freeze": "2026-09-15"},
+        }
+    }
     ops = core.compute_plan(
         by_project,
         only_names={"2.2.0"},
         release_docs=release_docs,
+        prior_release_docs=prior_release_docs,
     )
     # From scratch the stream has not shipped — three managed creates, no
     # RHDHSUPP mirror yet.
     assert len(ops) == 3
     assert ops[0]["fields"]["releaseDate"] == "2026-12-01"
-    assert ops[0]["fields"]["startDate"] == "2026-10-01"
+    assert ops[0]["fields"]["startDate"] == "2026-09-15"
     assert ops[0]["date_sources"]["releaseDate"] == "RHDHPLAN-9999 (ga announce)"
+    assert ops[0]["date_sources"]["startDate"] == "RHDHPLAN-8888 (prior code freeze)"
+
+
+def test_prior_release_name_picks_previous_shipped_stream(core):
+    by_project = {
+        "RHIDP": {
+            "2.1.0": _version("2.1.0", released=True),
+            "2.0.0": _version("2.0.0", archived=True),  # never shipped
+            "1.12.0": _version("1.12.0", archived=True),  # abandoned stream
+            "1.10.0": _version("1.10.0", released=True),
+        },
+        "RHDHPLAN": {},
+        "RHDHBUGS": {},
+    }
+    assert core.prior_release_name(by_project, "2.2.0") == "2.1.0"
+    # 2.0.0 never shipped, so the prior release of 2.1.0 is 1.10.0.
+    assert core.prior_release_name(by_project, "2.1.0") == "1.10.0"
+    assert core.prior_release_name(by_project, "1.8.0") is None
+    assert core.prior_release_name(by_project, "1.9.7") is None
 
 
 def test_close_out_report_blocks_unreleased(core):

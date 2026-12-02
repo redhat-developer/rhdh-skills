@@ -44,6 +44,7 @@ from _fixversions_core import (  # noqa: E402
     index_by_name,
     next_z_stream_follow_up,
     orphan_names_from_diff,
+    prior_release_name,
     recent_filter_meta,
     status_report,
     summarize_operations,
@@ -624,10 +625,19 @@ def cmd_plan(args: argparse.Namespace) -> int:
 
     plan_names = _plan_version_names(args, by_project, named)
     release_docs: dict[str, dict[str, Any]] = {}
+    prior_release_docs: dict[str, dict[str, Any]] = {}
     if not args.no_release_doc:
         needing_docs = versions_needing_release_docs(by_project, plan_names)
         release_docs = _lookup_release_docs(client, needing_docs)
-        filter_meta["release_doc_lookups"] = str(len(needing_docs))
+        # startDate comes from the prior release's code freeze — look up the
+        # prior release Feature for every version that still needs a start.
+        prior_names = {version: prior_release_name(by_project, version) for version in needing_docs}
+        prior_lookup_names = {name for name in prior_names.values() if name}
+        prior_docs = _lookup_release_docs(client, prior_lookup_names)
+        prior_release_docs = {
+            version: prior_docs[name] for version, name in prior_names.items() if name in prior_docs
+        }
+        filter_meta["release_doc_lookups"] = str(len(needing_docs) + len(prior_lookup_names))
         if release_docs:
             filter_meta["release_docs"] = {
                 version: {
@@ -637,6 +647,10 @@ def cmd_plan(args: argparse.Namespace) -> int:
                     "milestones": doc["milestones"],
                 }
                 for version, doc in release_docs.items()
+            }
+        if prior_release_docs:
+            filter_meta["prior_release_docs"] = {
+                version: doc["issue_key"] for version, doc in prior_release_docs.items()
             }
 
     operations = compute_plan(
@@ -648,6 +662,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
         all_versions=getattr(args, "all_versions", False) or bool(named),
         include_released=bool(getattr(args, "include_released", False)),
         release_docs=release_docs,
+        prior_release_docs=prior_release_docs,
     )
     if supp_error is not None:
         # RHDHSUPP is unreadable — its mirrors cannot be verified, so a plan
