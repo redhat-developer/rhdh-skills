@@ -3,7 +3,9 @@
 This is an **agent workflow**: the scripts gather and check, but the
 investigators (one fresh agent per bug) do the thinking. Every picked bug
 continues through local verification, a reviewable outcome and an exact draft comment. Nothing is ever written to
-Jira.
+Jira, except a missing Team or Components fill handed to `/rhdh-jira-update`
+below — and that write lands only after the mutation gate inside
+`/rhdh-jira-update` approves it.
 
 Run the commands from the installed skill directory and keep everything in
 one private run folder. In the examples, `$CURRENT_RELEASE` is the release
@@ -212,6 +214,19 @@ The root review index contains the handoff for each issue.
 ## 6. Finish the dry run
 
 Investigate each remaining uncertainty, exercise the available reproduction and prepare each supported local change. Record attempted checks and external blockers. Follow [the fix event and finish workflow](review-events.md) to validate every selected outcome and rebuild the queue. Report the root `START-HERE.md`, the tested proposals, the delivery holds and the next decision per bug. Jira and remote repositories remain read-only.
+
+## Fill missing Team and Components
+
+The `fetch` export already carries the full field set. For each selected bug,
+check Team (`customfield_10001`) and Components. When either is unset, invoke
+`/rhdh-jira-update` and follow its routing workflow: it fetches the live RHDH
+teams and the project's component list from Jira, matches the owning team
+against the team ownership reference, and fills only the missing fields —
+never overwriting a field that is already set. Its `/mutation-gate` approval
+is the authorization for that write; this workflow performs no other Jira
+write. Do this before finishing the batch, and record each fill — or the
+user's refusal — in the finish result's `nextActions` so the review index
+shows the routing change beside the verdict.
 
 ## Scoring against known answers
 
