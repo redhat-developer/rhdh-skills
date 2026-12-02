@@ -355,6 +355,16 @@ class TestPolicy:
         assert packet.recommended_step
         assert "close " not in packet.recommended_step.lower()
 
+    def test_packet_carries_the_priority_suggestion(self):
+        assessment = load_assessment(str(FIXTURES / "assessments" / "RHDHBUGS-1001.json"))
+        assessment.priority_suggestion = {
+            "level": "Major",
+            "reason": "Every catalog user loses the filter.",
+            "ref": assessment.evidence[0].ref,
+        }
+        packet = evaluate_packet(by_key()["RHDHBUGS-1001"], [], assessment, CURRENT_RELEASE)
+        assert packet.to_dict()["prioritySuggestion"]["level"] == "Major"
+
     def test_duplicate_hypothesis_without_semantic_proof_is_an_unclear_draft(self):
         assessment = load_assessment(str(FIXTURES / "assessments" / "RHDHBUGS-1002.json"))
         assert assessment.proof == {}

@@ -11,7 +11,7 @@ from .comments import comment_footer, render_adf
 from .cycle import render_cycle_index
 from .events import required
 from .layout import refresh_review
-from .model import TRIAGED_LABEL, as_text
+from .model import TRIAGED_LABEL, UNSET_PRIORITIES, as_text
 from .policy import CLOSE_ACTIONS, _linked_text, is_upstream_repository, ref_link
 
 
@@ -169,6 +169,39 @@ def routing_plan(packet, row):
         fields["Components"] = list(components)
         parts.append("components: " + ", ".join(components))
     return fields, ["Proposed " + "; ".join(parts) + "."]
+
+
+def priority_plan(packet):
+    """Suggest a priority only when Jira has none. Triage never revises one.
+
+    Priority is a planning decision, so the reviewed comment carries the
+    suggestion and a human applies it. An issue that already has a level keeps
+    it: a second opinion would overrule a person's deliberate call.
+    """
+    observed = as_text(packet.get("priority")).strip()
+    suggestion = packet.get("prioritySuggestion") or {}
+    if observed.casefold() not in UNSET_PRIORITIES:
+        if suggestion:
+            raise ValueError(
+                f"{packet.get('key')} already has priority {observed}; triage only suggests a "
+                "priority when the field is unset"
+            )
+        return []
+    if packet.get("verdict") != "still_valid":
+        if suggestion:
+            raise ValueError(
+                f"{packet.get('key')} has no still-valid finding; a priority needs an "
+                "established impact"
+            )
+        return []
+    if not suggestion:
+        return [
+            "Priority is unset and neither the report nor the discussion establishes one. "
+            "The component lead decides the level."
+        ]
+    level = as_text(suggestion.get("level")).strip()
+    reason = as_text(suggestion.get("reason")).strip()
+    return [f"Priority is unset. The evidence supports {level}: {reason}"]
 
 
 def jira_field_plan(packet, stage, row, proposals, inputs):
@@ -425,6 +458,7 @@ def command_finish(args):
         proposal_paths = list((run / "02-fixes/events" / key).glob("*/proposal.json"))
         proposals = [json.loads(path.read_bytes()) for path in proposal_paths]
         fields, messages = jira_field_plan(packet, stage, row, proposals, source.parent)
+        messages.extend(priority_plan(packet))
         for path, proposal in zip(proposal_paths, proposals):
             if not proposal.get("upstream"):
                 continue
