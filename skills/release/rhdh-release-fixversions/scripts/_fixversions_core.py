@@ -11,7 +11,12 @@ _scripts_dir = Path(__file__).resolve().parent
 if str(_scripts_dir) not in sys.path:
     sys.path.insert(0, str(_scripts_dir))
 
-from _stream_versions import expand_stream_name, is_major_release, y_stream_key  # noqa: E402
+from _stream_versions import (  # noqa: E402
+    expand_stream_name,
+    is_major_release,
+    parse_z_stream,
+    y_stream_key,
+)
 
 PROJECTS = ("RHIDP", "RHDHPLAN", "RHDHBUGS")
 SUPP_PROJECT = "RHDHSUPP"
@@ -122,6 +127,43 @@ def supp_sync_name(name: str) -> str | None:
     return y_stream_key(name) if is_major_release(name) else None
 
 
+def stream_has_shipped(
+    by_project: dict[str, dict[str, dict[str, Any]]],
+    release_name: str,
+) -> bool:
+    """True once the stream has shipped: a patch exists or the .0 is released.
+
+    Support cases only arrive after GA, so a mirror is created only then. A
+    .0 that is archived without ever being released is a stream we are not
+    doing, and an unreleased .0 with no patch is a future release — neither
+    counts.
+    """
+    stream = y_stream_key(release_name)
+    if stream is None:
+        return False
+    for project in PROJECTS:
+        for name, version in by_project.get(project, {}).items():
+            if name == release_name:
+                if version.get("released"):
+                    return True
+                continue
+            parsed = parse_z_stream(name)
+            if parsed is not None and f"{parsed[0]}.{parsed[1]}" == stream and parsed[2] >= 1:
+                return True
+    return False
+
+
+def shipped_stream_name(
+    by_project: dict[str, dict[str, dict[str, Any]]],
+    name: str,
+) -> str | None:
+    """RHDHSUPP stream version for this release, once the stream has shipped."""
+    supp_name = supp_sync_name(name)
+    if supp_name is None or not stream_has_shipped(by_project, name):
+        return None
+    return supp_name
+
+
 def sync_fields(meta: dict[str, Any]) -> dict[str, Any]:
     """Metadata compared across projects — everything except the name."""
     return {key: meta.get(key) for key in SYNC_FIELDS}
@@ -149,10 +191,12 @@ def supp_stream_operations(
     """Create/update the RHDHSUPP x.y mirror of an x.y.0 release.
 
     The mirror copies the canonical x.y.0 metadata with the name swapped to
-    the stream name. RHDHSUPP is never canonical and never pruned here.
+    the stream name, but only once the stream has shipped (a patch version
+    exists or the .0 is released). RHDHSUPP is never canonical and never
+    pruned here.
     """
     supp_name = supp_sync_name(managed_name)
-    if supp_name is None:
+    if supp_name is None or not stream_has_shipped(by_project, managed_name):
         return []
     supp_target = dict(target_meta)
     supp_target["name"] = supp_name
@@ -578,7 +622,7 @@ def diff_report(
                 in_sync = False
             if view["present"] and not view["lifecycle_matches"]:
                 lifecycle_aligned = False
-        supp_name = supp_sync_name(name)
+        supp_name = shipped_stream_name(by_project, name)
         if supp_name is not None:
             view = supp_version_view(
                 by_project.get(SUPP_PROJECT, {}).get(supp_name),
@@ -642,7 +686,7 @@ def status_report(
         project: project_version_view(by_project.get(project, {}).get(name), target)
         for project in PROJECTS
     }
-    supp_name = supp_sync_name(name)
+    supp_name = shipped_stream_name(by_project, name)
     if supp_name is not None:
         projects[SUPP_PROJECT] = supp_version_view(
             by_project.get(SUPP_PROJECT, {}).get(supp_name),
@@ -803,7 +847,7 @@ def close_out_report(
         for project in PROJECTS
     )
 
-    supp_name = supp_sync_name(version)
+    supp_name = shipped_stream_name(by_project, version)
     supp_stream: dict[str, Any] | None = None
     if supp_name is not None:
         current = by_project.get(SUPP_PROJECT, {}).get(supp_name)

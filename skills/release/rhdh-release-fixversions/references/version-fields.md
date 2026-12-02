@@ -12,22 +12,28 @@
 ## RHDHSUPP stream versions
 
 Support cases report versions without a z-stream (`1.10`, `2.1`, `1.9`), so
-RHDHSUPP holds one version per y-stream. Every `x.y.0` release in the managed
-projects is mirrored there as `x.y`:
+RHDHSUPP holds one version per y-stream. Each **shipped** `x.y.0` release in
+the managed projects is mirrored there as `x.y`. A stream has shipped when a
+patch version (`x.y.1` or later) exists or the `.0` is marked released —
+support cases never arrive before GA, so future releases get no mirror, and
+an archived-but-never-released `.0` (a stream we are not doing) gets none
+either:
 
 - The mirror copies the canonical `x.y.0` metadata (description, dates,
   `released`/`archived`) with the name swapped to `x.y`.
 - `plan`/`ensure x.y.0` emit the RHDHSUPP create or update alongside the
-  managed operations; plan rows carry `mapped_from` naming the release.
-- z-stream releases (`1.9.7`) never touch RHDHSUPP — the stream version was
-  created at `1.9.0` time.
+  managed operations once the stream has shipped; plan rows carry
+  `mapped_from` naming the release. Before that, no RHDHSUPP operation or
+  view appears.
+- z-stream releases (`1.9.7`) never touch RHDHSUPP — the mirror belongs to
+  the `x.y.0` row.
 - RHDHSUPP is never a canonical source, and prune never deletes its versions.
   `diff` reports RHDHSUPP-only names under `supp_only_versions`.
 - `status`, `ensure`, and `plan --names` accept bare stream names: `2.1`
   addresses the `2.1.0` release.
 - Backfill rides plan scope: `--include-released` (recent GA window) or
   `--all-versions` (every historical stream) adds the missing RHDHSUPP
-  creates for streams in scope.
+  creates for shipped streams in scope.
 - Missing Administer Projects on RHDHSUPP skips only its operations at
   `apply`; the managed projects still sync. `close-check` reports the stream
   version (`supp_stream`) as a warning, never a close blocker.

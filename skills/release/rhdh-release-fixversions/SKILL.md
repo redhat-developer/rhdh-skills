@@ -4,8 +4,9 @@ description: >-
   Lists and synchronizes Jira fix versions across RHIDP, RHDHPLAN, and RHDHBUGS
   using the invoker's local Jira credentials — create missing versions, align
   dates and released or archived flags, and delete or archive orphans when
-  explicitly requested. Mirrors every x.y.0 release into RHDHSUPP as an x.y
-  stream version so support-case issues can carry their reported version.
+  explicitly requested. Mirrors each shipped x.y.0 release into RHDHSUPP as an
+  x.y stream version — once a patch version exists or the release is marked
+  released — so support-case issues can carry their reported version.
   Use for "sync fix versions", "create fix version 1.11.0 in all projects",
   "list fix versions", "fix version drift", "align Jira versions for the
   release", "backfill RHDHSUPP stream versions", or preparing version fields
@@ -26,10 +27,12 @@ compatibility: >-
 # RHDH release fix versions
 
 Keep the same fix-version names and metadata on RHIDP, RHDHPLAN, and RHDHBUGS.
-Every `x.y.0` release is also mirrored into RHDHSUPP as an `x.y` stream
-version, because support cases report versions without a z-stream. Most
-engineers never need this; release managers use it when spinning up or
-closing a release stream.
+Every shipped `x.y.0` release is also mirrored into RHDHSUPP as an `x.y`
+stream version, because support cases report versions without a z-stream.
+A stream counts as shipped once a patch version (`x.y.1` or later) exists or
+the `.0` is marked released — support cases never arrive before GA, so
+future releases get no mirror. Most engineers never need this; release
+managers use it when spinning up or closing a release stream.
 
 This skill is self-contained: its CLI lives here only. Other release skills do
 not embed these commands.
@@ -145,10 +148,12 @@ support-case enrichment to work for that stream.
 - Version CRUD uses the Jira REST API directly because `acli` has no version
   subcommand. Auth follows the exception documented in `rest-api-fallback.md`.
 - In-scope projects are defined in `rhdh-jira-projects.md` under `rhdh-context`.
-  RHDHSUPP holds one derived version per y-stream: every `x.y.0` release in the
-  managed projects is mirrored there as `x.y`, because support cases report
-  versions without a z-stream. RHDHSUPP is never canonical, z-stream releases
-  never touch it, and prune never deletes its versions.
+  RHDHSUPP holds one derived version per shipped y-stream: each `x.y.0`
+  release in the managed projects is mirrored there as `x.y`, because support
+  cases report versions without a z-stream. Shipped means a patch version
+  exists or the `.0` is released; an archived-but-never-released `.0` is a
+  stream we are not doing and gets no mirror. RHDHSUPP is never canonical,
+  z-stream releases never touch it, and prune never deletes its versions.
 
 ## Completion
 

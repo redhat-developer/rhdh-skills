@@ -84,11 +84,10 @@ def test_compute_plan_creates_missing_projects(core):
     }
     ops = core.compute_plan(by_project)
     creates = [op for op in ops if op["action"] == "create"]
-    assert len(creates) == 3
-    assert {op["project"] for op in creates} == {"RHDHPLAN", "RHDHBUGS", "RHDHSUPP"}
-    supp = next(op for op in creates if op["project"] == "RHDHSUPP")
-    assert supp["name"] == "1.11"
-    assert supp["mapped_from"] == "1.11.0"
+    # 1.11.0 is unreleased with no patch — the stream has not shipped, so
+    # no RHDHSUPP mirror operation.
+    assert len(creates) == 2
+    assert {op["project"] for op in creates} == {"RHDHPLAN", "RHDHBUGS"}
 
 
 def test_compute_plan_updates_drift(core):
@@ -132,7 +131,7 @@ def test_compute_plan_defaults_to_unreleased_only(core):
         },
     }
     ops = core.compute_plan(by_project)
-    assert {op["name"] for op in ops} == {"1.11.0", "1.11"}
+    assert {op["name"] for op in ops} == {"1.11.0"}
     assert all(op["action"] == "create" for op in ops)
 
     historical = core.compute_plan(by_project, include_released=True)
@@ -197,9 +196,9 @@ def test_only_names_and_summary(core):
         only_names={"1.10.6", "2.2.0"},
         override_meta={"releaseDate": "2027-03-10"},
     )
-    assert {op["name"] for op in ops} == {"1.10.6", "2.2.0", "2.2"}
+    assert {op["name"] for op in ops} == {"1.10.6", "2.2.0"}
     summary = core.summarize_operations(ops)
-    assert summary["create"] == 3  # 1.10.6 on PLAN + BUGS, 2.2 stream on SUPP
+    assert summary["create"] == 2  # 1.10.6 on PLAN + BUGS
     assert summary["update"] >= 1
     assert "1.11.0" not in summary["versions"]
 
@@ -228,13 +227,11 @@ def test_ensure_creates_everywhere_when_absent(core):
         only_names={"2.0.0"},
         override_meta={"releaseDate": "2026-06-01"},
     )
-    assert len(ops) == 4
+    # Nothing exists anywhere, so the stream has not shipped: three managed
+    # creates, no RHDHSUPP mirror yet.
+    assert len(ops) == 3
     assert all(op["action"] == "create" for op in ops)
     assert ops[0]["fields"]["releaseDate"] == "2026-06-01"
-    supp = next(op for op in ops if op["project"] == "RHDHSUPP")
-    assert supp["name"] == "2.0"
-    assert supp["fields"]["name"] == "2.0"
-    assert supp["fields"]["releaseDate"] == "2026-06-01"
 
 
 def test_diff_report_flags_missing_and_drift(core):
@@ -303,7 +300,10 @@ def test_status_report_not_found(core):
 
 def test_compute_plan_updates_supp_drift(core):
     by_project = {
-        "RHIDP": {"2.1.0": _version("2.1.0", releaseDate="2027-03-10")},
+        "RHIDP": {
+            "2.1.0": _version("2.1.0", releaseDate="2027-03-10"),
+            "2.1.1": _version("2.1.1"),  # patch exists — stream has shipped
+        },
         "RHDHPLAN": {"2.1.0": _version("2.1.0", releaseDate="2027-03-10")},
         "RHDHBUGS": {"2.1.0": _version("2.1.0", releaseDate="2027-03-10")},
         "RHDHSUPP": {"2.1": _version("2.1")},
@@ -337,6 +337,67 @@ def test_compute_plan_no_supp_op_when_synced(core):
     }
     ops = core.compute_plan(by_project)
     assert all(op["project"] != "RHDHSUPP" for op in ops)
+
+
+def test_stream_has_shipped_variants(core):
+    unreleased = {
+        "RHIDP": {"2.2.0": _version("2.2.0")},
+        "RHDHPLAN": {},
+        "RHDHBUGS": {},
+    }
+    assert core.stream_has_shipped(unreleased, "2.2.0") is False
+
+    with_patch = {
+        "RHIDP": {"2.2.0": _version("2.2.0"), "2.2.1": _version("2.2.1")},
+        "RHDHPLAN": {},
+        "RHDHBUGS": {},
+    }
+    assert core.stream_has_shipped(with_patch, "2.2.0") is True
+
+    released = {
+        "RHIDP": {"2.2.0": _version("2.2.0", released=True)},
+        "RHDHPLAN": {},
+        "RHDHBUGS": {},
+    }
+    assert core.stream_has_shipped(released, "2.2.0") is True
+
+    # Archived without ever being released is a stream we are not doing.
+    abandoned = {
+        "RHIDP": {"1.12.0": _version("1.12.0", archived=True)},
+        "RHDHPLAN": {},
+        "RHDHBUGS": {},
+    }
+    assert core.stream_has_shipped(abandoned, "1.12.0") is False
+
+    # Released then archived did ship.
+    retired = {
+        "RHIDP": {"2.0.0": _version("2.0.0", released=True, archived=True)},
+        "RHDHPLAN": {},
+        "RHDHBUGS": {},
+    }
+    assert core.stream_has_shipped(retired, "2.0.0") is True
+
+    assert core.stream_has_shipped(unreleased, "not-a-version") is False
+
+
+def test_compute_plan_no_supp_op_before_shipping(core):
+    by_project = {
+        "RHIDP": {"2.2.0": _version("2.2.0", releaseDate="2027-03-10")},
+        "RHDHPLAN": {"2.2.0": _version("2.2.0", releaseDate="2027-03-10")},
+        "RHDHBUGS": {"2.2.0": _version("2.2.0", releaseDate="2027-03-10")},
+        "RHDHSUPP": {},
+    }
+    ops = core.compute_plan(by_project)
+    assert all(op["project"] != "RHDHSUPP" for op in ops)
+
+    # The first patch ships the stream — the mirror appears.
+    by_project["RHIDP"]["2.2.1"] = _version("2.2.1")
+    ops = core.compute_plan(by_project)
+    supp = [op for op in ops if op["project"] == "RHDHSUPP"]
+    assert len(supp) == 1
+    assert supp[0]["action"] == "create"
+    assert supp[0]["name"] == "2.2"
+    assert supp[0]["fields"]["releaseDate"] == "2027-03-10"
 
 
 def test_compute_plan_backfills_supp_with_include_released(core):
@@ -374,15 +435,28 @@ def test_status_report_includes_supp_view(core):
 
 def test_diff_report_includes_supp_view(core):
     by_project = {
-        "RHIDP": {"2.1.0": _version("2.1.0")},
-        "RHDHPLAN": {"2.1.0": _version("2.1.0")},
-        "RHDHBUGS": {"2.1.0": _version("2.1.0")},
+        "RHIDP": {"2.1.0": _version("2.1.0", released=True)},
+        "RHDHPLAN": {"2.1.0": _version("2.1.0", released=True)},
+        "RHDHBUGS": {"2.1.0": _version("2.1.0", released=True)},
         "RHDHSUPP": {},
     }
     rows = core.diff_report(by_project)
     row = next(r for r in rows if r["name"] == "2.1.0")
     assert row["projects"]["RHDHSUPP"]["sync"] == "missing"
     assert row["in_sync"] is False
+
+
+def test_diff_report_hides_supp_view_before_shipping(core):
+    by_project = {
+        "RHIDP": {"2.2.0": _version("2.2.0")},
+        "RHDHPLAN": {"2.2.0": _version("2.2.0")},
+        "RHDHBUGS": {"2.2.0": _version("2.2.0")},
+        "RHDHSUPP": {},
+    }
+    rows = core.diff_report(by_project)
+    row = next(r for r in rows if r["name"] == "2.2.0")
+    assert "RHDHSUPP" not in row["projects"]
+    assert row["in_sync"] is True
 
 
 def test_orphan_names_from_diff_ignores_supp_presence(core):
@@ -440,7 +514,12 @@ def test_filter_names_unreleased_drops_supp_only_names(core):
 
 
 def test_compute_plan_expands_bare_stream_names(core):
-    by_project = {"RHIDP": {}, "RHDHPLAN": {}, "RHDHBUGS": {}, "RHDHSUPP": {}}
+    by_project = {
+        "RHIDP": {"2.1.1": _version("2.1.1")},  # patch exists — stream shipped
+        "RHDHPLAN": {},
+        "RHDHBUGS": {},
+        "RHDHSUPP": {},
+    }
     ops = core.compute_plan(by_project, only_names={"2.1"})
     assert {op["name"] for op in ops} == {"2.1.0", "2.1"}
     assert all(op["name"] == "2.1.0" for op in ops if op["project"] != "RHDHSUPP")
@@ -627,13 +706,12 @@ def test_compute_plan_uses_release_doc_for_new_version(core):
         only_names={"2.2.0"},
         release_docs=release_docs,
     )
-    assert len(ops) == 4
+    # From scratch the stream has not shipped — three managed creates, no
+    # RHDHSUPP mirror yet.
+    assert len(ops) == 3
     assert ops[0]["fields"]["releaseDate"] == "2026-12-01"
     assert ops[0]["fields"]["startDate"] == "2026-10-01"
     assert ops[0]["date_sources"]["releaseDate"] == "RHDHPLAN-9999 (ga announce)"
-    supp = next(op for op in ops if op["project"] == "RHDHSUPP")
-    assert supp["fields"]["name"] == "2.2"
-    assert supp["fields"]["releaseDate"] == "2026-12-01"
 
 
 def test_close_out_report_blocks_unreleased(core):
