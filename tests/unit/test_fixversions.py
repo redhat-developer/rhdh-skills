@@ -84,8 +84,11 @@ def test_compute_plan_creates_missing_projects(core):
     }
     ops = core.compute_plan(by_project)
     creates = [op for op in ops if op["action"] == "create"]
-    assert len(creates) == 2
-    assert {op["project"] for op in creates} == {"RHDHPLAN", "RHDHBUGS"}
+    assert len(creates) == 3
+    assert {op["project"] for op in creates} == {"RHDHPLAN", "RHDHBUGS", "RHDHSUPP"}
+    supp = next(op for op in creates if op["project"] == "RHDHSUPP")
+    assert supp["name"] == "1.11"
+    assert supp["mapped_from"] == "1.11.0"
 
 
 def test_compute_plan_updates_drift(core):
@@ -129,7 +132,7 @@ def test_compute_plan_defaults_to_unreleased_only(core):
         },
     }
     ops = core.compute_plan(by_project)
-    assert {op["name"] for op in ops} == {"1.11.0"}
+    assert {op["name"] for op in ops} == {"1.11.0", "1.11"}
     assert all(op["action"] == "create" for op in ops)
 
     historical = core.compute_plan(by_project, include_released=True)
@@ -194,9 +197,9 @@ def test_only_names_and_summary(core):
         only_names={"1.10.6", "2.2.0"},
         override_meta={"releaseDate": "2027-03-10"},
     )
-    assert {op["name"] for op in ops} == {"1.10.6", "2.2.0"}
+    assert {op["name"] for op in ops} == {"1.10.6", "2.2.0", "2.2"}
     summary = core.summarize_operations(ops)
-    assert summary["create"] == 2  # 1.10.6 on PLAN + BUGS
+    assert summary["create"] == 3  # 1.10.6 on PLAN + BUGS, 2.2 stream on SUPP
     assert summary["update"] >= 1
     assert "1.11.0" not in summary["versions"]
 
@@ -225,9 +228,13 @@ def test_ensure_creates_everywhere_when_absent(core):
         only_names={"2.0.0"},
         override_meta={"releaseDate": "2026-06-01"},
     )
-    assert len(ops) == 3
+    assert len(ops) == 4
     assert all(op["action"] == "create" for op in ops)
     assert ops[0]["fields"]["releaseDate"] == "2026-06-01"
+    supp = next(op for op in ops if op["project"] == "RHDHSUPP")
+    assert supp["name"] == "2.0"
+    assert supp["fields"]["name"] == "2.0"
+    assert supp["fields"]["releaseDate"] == "2026-06-01"
 
 
 def test_diff_report_flags_missing_and_drift(core):
@@ -292,6 +299,218 @@ def test_status_report_cross_project(core):
 def test_status_report_not_found(core):
     report = core.status_report({"RHIDP": {}, "RHDHPLAN": {}, "RHDHBUGS": {}}, "9.9.9")
     assert report["found"] is False
+
+
+def test_compute_plan_updates_supp_drift(core):
+    by_project = {
+        "RHIDP": {"2.1.0": _version("2.1.0", releaseDate="2027-03-10")},
+        "RHDHPLAN": {"2.1.0": _version("2.1.0", releaseDate="2027-03-10")},
+        "RHDHBUGS": {"2.1.0": _version("2.1.0", releaseDate="2027-03-10")},
+        "RHDHSUPP": {"2.1": _version("2.1")},
+    }
+    ops = core.compute_plan(by_project)
+    supp = [op for op in ops if op["project"] == "RHDHSUPP"]
+    assert len(supp) == 1
+    assert supp[0]["action"] == "update"
+    assert supp[0]["name"] == "2.1"
+    assert supp[0]["to"]["releaseDate"] == "2027-03-10"
+
+
+def test_compute_plan_skips_supp_for_z_streams(core):
+    by_project = {
+        "RHIDP": {"1.9.7": _version("1.9.7")},
+        "RHDHPLAN": {},
+        "RHDHBUGS": {},
+        "RHDHSUPP": {},
+    }
+    ops = core.compute_plan(by_project)
+    assert all(op["project"] != "RHDHSUPP" for op in ops)
+
+
+def test_compute_plan_no_supp_op_when_synced(core):
+    meta = {"released": True, "releaseDate": "2027-03-10"}
+    by_project = {
+        "RHIDP": {"2.1.0": _version("2.1.0", **meta)},
+        "RHDHPLAN": {"2.1.0": _version("2.1.0", **meta)},
+        "RHDHBUGS": {"2.1.0": _version("2.1.0", **meta)},
+        "RHDHSUPP": {"2.1": _version("2.1", **meta)},
+    }
+    ops = core.compute_plan(by_project)
+    assert all(op["project"] != "RHDHSUPP" for op in ops)
+
+
+def test_compute_plan_backfills_supp_with_include_released(core):
+    from datetime import date
+
+    ga_date = date.today().isoformat()  # always inside the 365-day window
+    by_project = {
+        "RHIDP": {"1.10.0": _version("1.10.0", released=True, releaseDate=ga_date)},
+        "RHDHPLAN": {"1.10.0": _version("1.10.0", released=True, releaseDate=ga_date)},
+        "RHDHBUGS": {"1.10.0": _version("1.10.0", released=True, releaseDate=ga_date)},
+        "RHDHSUPP": {},
+    }
+    ops = core.compute_plan(by_project, include_released=True)
+    supp = [op for op in ops if op["project"] == "RHDHSUPP"]
+    assert len(supp) == 1
+    assert supp[0]["action"] == "create"
+    assert supp[0]["name"] == "1.10"
+    assert supp[0]["fields"]["releaseDate"] == ga_date
+
+
+def test_status_report_includes_supp_view(core):
+    by_project = {
+        "RHIDP": {"2.1.0": _version("2.1.0", released=True, releaseDate="2027-03-10")},
+        "RHDHPLAN": {"2.1.0": _version("2.1.0", released=True, releaseDate="2027-03-10")},
+        "RHDHBUGS": {"2.1.0": _version("2.1.0", released=True, releaseDate="2027-03-10")},
+        "RHDHSUPP": {"2.1": _version("2.1", released=False)},
+    }
+    report = core.status_report(by_project, "2.1.0")
+    supp = report["projects"]["RHDHSUPP"]
+    assert supp["present"] is True
+    assert supp["mapped_from"] == "2.1.0"
+    assert supp["lifecycle"] == "unreleased"
+    assert supp["sync"] == "drift"
+
+
+def test_diff_report_includes_supp_view(core):
+    by_project = {
+        "RHIDP": {"2.1.0": _version("2.1.0")},
+        "RHDHPLAN": {"2.1.0": _version("2.1.0")},
+        "RHDHBUGS": {"2.1.0": _version("2.1.0")},
+        "RHDHSUPP": {},
+    }
+    rows = core.diff_report(by_project)
+    row = next(r for r in rows if r["name"] == "2.1.0")
+    assert row["projects"]["RHDHSUPP"]["sync"] == "missing"
+    assert row["in_sync"] is False
+
+
+def test_orphan_names_from_diff_ignores_supp_presence(core):
+    rows = [
+        {
+            "name": "2.1.0",
+            "projects": {
+                "RHIDP": {"present": True},
+                "RHDHPLAN": {"present": False},
+                "RHDHBUGS": {"present": False},
+                "RHDHSUPP": {"present": True},
+            },
+        }
+    ]
+    assert core.orphan_names_from_diff(rows) == ["2.1.0"]
+
+
+def test_supp_only_names(core):
+    by_project = {
+        "RHIDP": {"1.9.7": _version("1.9.7"), "2.1.0": _version("2.1.0")},
+        "RHDHPLAN": {},
+        "RHDHBUGS": {},
+        "RHDHSUPP": {"1.9": _version("1.9"), "2.1": _version("2.1"), "3.0": _version("3.0")},
+    }
+    assert core.supp_only_names(by_project) == ["3.0"]
+
+
+def test_close_out_report_supp_missing_is_warning_not_blocker(core):
+    released = {"released": True, "releaseDate": "2027-03-10"}
+    by_project = {
+        "RHIDP": {"2.1.0": _version("2.1.0", **released)},
+        "RHDHPLAN": {"2.1.0": _version("2.1.0", **released)},
+        "RHDHBUGS": {"2.1.0": _version("2.1.0", **released)},
+        "RHDHSUPP": {},
+    }
+    report = core.close_out_report(
+        by_project,
+        "2.1.0",
+        {"issue_key": "RHDHPLAN-1634", "is_closed": False},
+    )
+    assert report["ok"] is True
+    assert report["supp_stream"]["present"] is False
+    assert any("RHDHSUPP" in warning for warning in report["warnings"])
+
+
+def test_filter_names_unreleased_drops_supp_only_names(core):
+    by_project = {
+        "RHIDP": {"2.1.0": _version("2.1.0")},
+        "RHDHPLAN": {},
+        "RHDHBUGS": {},
+        "RHDHSUPP": {"2.1": _version("2.1"), "3.0": _version("3.0")},
+    }
+    names = core.filter_names_unreleased(by_project, core.collect_names(by_project))
+    assert names == {"2.1.0"}
+
+
+def test_compute_plan_expands_bare_stream_names(core):
+    by_project = {"RHIDP": {}, "RHDHPLAN": {}, "RHDHBUGS": {}, "RHDHSUPP": {}}
+    ops = core.compute_plan(by_project, only_names={"2.1"})
+    assert {op["name"] for op in ops} == {"2.1.0", "2.1"}
+    assert all(op["name"] == "2.1.0" for op in ops if op["project"] != "RHDHSUPP")
+    supp = [op for op in ops if op["project"] == "RHDHSUPP"]
+    assert len(supp) == 1
+    assert supp[0]["name"] == "2.1"
+    assert supp[0]["mapped_from"] == "2.1.0"
+
+
+def test_status_report_expands_bare_stream_name(core):
+    by_project = {
+        "RHIDP": {"2.1.0": _version("2.1.0", released=True, releaseDate="2027-03-10")},
+        "RHDHPLAN": {},
+        "RHDHBUGS": {},
+        "RHDHSUPP": {},
+    }
+    report = core.status_report(by_project, "2.1")
+    assert report["found"] is True
+    assert report["name"] == "2.1.0"
+    assert report["projects"]["RHDHSUPP"]["mapped_from"] == "2.1.0"
+
+
+def test_status_report_not_found_still_reports_supp_stream(core):
+    by_project = {
+        "RHIDP": {},
+        "RHDHPLAN": {},
+        "RHDHBUGS": {},
+        "RHDHSUPP": {"2.1": _version("2.1", released=True)},
+    }
+    report = core.status_report(by_project, "2.1.0")
+    assert report["found"] is False
+    supp = report["projects"]["RHDHSUPP"]
+    assert supp["present"] is True
+    assert supp["name"] == "2.1"
+    assert supp["mapped_from"] == "2.1.0"
+    assert supp["lifecycle"] == "released"
+
+
+def test_close_out_report_warns_on_supp_drift(core):
+    released = {"released": True, "releaseDate": "2027-03-10"}
+    by_project = {
+        "RHIDP": {"2.1.0": _version("2.1.0", **released)},
+        "RHDHPLAN": {"2.1.0": _version("2.1.0", **released)},
+        "RHDHBUGS": {"2.1.0": _version("2.1.0", **released)},
+        "RHDHSUPP": {"2.1": _version("2.1", released=False)},
+    }
+    report = core.close_out_report(
+        by_project,
+        "2.1.0",
+        {"issue_key": "RHDHPLAN-1634", "is_closed": False},
+    )
+    assert report["ok"] is True
+    assert report["supp_stream"]["sync"] == "drift"
+    assert any("drifts from canonical" in warning for warning in report["warnings"])
+
+
+def test_close_out_report_z_stream_has_no_supp_block(core):
+    released = {"released": True, "releaseDate": "2026-08-10"}
+    by_project = {
+        "RHIDP": {"1.9.8": _version("1.9.8", **released)},
+        "RHDHPLAN": {"1.9.8": _version("1.9.8", **released)},
+        "RHDHBUGS": {"1.9.8": _version("1.9.8", **released)},
+        "RHDHSUPP": {"1.9": _version("1.9", **released)},
+    }
+    report = core.close_out_report(
+        by_project,
+        "1.9.8",
+        {"issue_key": "RHDHPLAN-1634", "is_closed": False},
+    )
+    assert "supp_stream" not in report
 
 
 def test_recency_includes_unreleased_and_drops_old_ga(core):
@@ -408,10 +627,13 @@ def test_compute_plan_uses_release_doc_for_new_version(core):
         only_names={"2.2.0"},
         release_docs=release_docs,
     )
-    assert len(ops) == 3
+    assert len(ops) == 4
     assert ops[0]["fields"]["releaseDate"] == "2026-12-01"
     assert ops[0]["fields"]["startDate"] == "2026-10-01"
     assert ops[0]["date_sources"]["releaseDate"] == "RHDHPLAN-9999 (ga announce)"
+    supp = next(op for op in ops if op["project"] == "RHDHSUPP")
+    assert supp["fields"]["name"] == "2.2"
+    assert supp["fields"]["releaseDate"] == "2026-12-01"
 
 
 def test_close_out_report_blocks_unreleased(core):
@@ -604,3 +826,245 @@ def test_is_permission_error_detects_admin_messages(cli):
         "Project with key 'RHIDP' either does not exist or you do not have permission to create versions in it."
     )
     assert not cli._is_permission_error("Jira HTTP 500 internal error")
+
+
+def test_build_check_supp_row_read_only_and_pass(cli):
+    read_only = cli._build_check_supp_row(
+        {
+            "status": "read_only",
+            "browse_projects": True,
+            "administer_projects": False,
+        }
+    )
+    assert read_only["status"] == "read_only"
+    assert read_only["derived"] is True
+    assert "skipped" in read_only["warning"]
+
+    passed = cli._build_check_supp_row(
+        {
+            "status": "pass",
+            "browse_projects": True,
+            "administer_projects": True,
+        }
+    )
+    assert passed["status"] == "pass"
+    assert "warning" not in passed
+
+
+def test_expand_stream_name(cli):
+    assert cli.expand_stream_name("2.1") == "2.1.0"
+    assert cli.expand_stream_name("1.10") == "1.10.0"
+    assert cli.expand_stream_name("2.1.0") == "2.1.0"
+    assert cli.expand_stream_name("1.9.7") == "1.9.7"
+    assert cli.expand_stream_name("next") == "next"
+
+
+def test_parse_named_versions_expands_stream_names(cli):
+    from types import SimpleNamespace
+
+    args = SimpleNamespace(name=None, names="2.1, 1.10.0")
+    assert cli._parse_named_versions(args) == {"2.1.0", "1.10.0"}
+
+    args = SimpleNamespace(name="2.1", names=None)
+    assert cli._parse_named_versions(args) == {"2.1.0"}
+
+
+def test_preflight_skip_reason_supp_variants(cli):
+    supp_op = {"action": "create", "project": "RHDHSUPP", "name": "2.1"}
+    managed_op = {"action": "create", "project": "RHIDP", "name": "2.1.0"}
+
+    # Missing RHDHSUPP admin skips only supp operations.
+    assert (
+        cli._preflight_skip_reason(supp_op, supp_admin=False, skip_supp=None, skip_remaining=None)
+        is not None
+    )
+    assert (
+        cli._preflight_skip_reason(
+            managed_op, supp_admin=False, skip_supp=None, skip_remaining=None
+        )
+        is None
+    )
+
+    # A managed permission failure still blocks everything.
+    assert (
+        cli._preflight_skip_reason(
+            managed_op, supp_admin=True, skip_supp=None, skip_remaining="blocked"
+        )
+        == "blocked"
+    )
+
+    # A supp permission failure blocks only supp operations.
+    assert (
+        cli._preflight_skip_reason(
+            supp_op, supp_admin=True, skip_supp="supp blocked", skip_remaining=None
+        )
+        == "supp blocked"
+    )
+
+
+def test_permission_skip_scope(cli):
+    assert cli._permission_skip_scope({"project": "RHDHSUPP"}) == "supp"
+    assert cli._permission_skip_scope({"project": "RHIDP"}) == "all"
+
+
+def test_load_by_project_degrades_on_supp_failure(cli):
+    class FakeClient:
+        def list_versions(self, project):
+            if project == "RHDHSUPP":
+                raise RuntimeError("Jira HTTP 403 GET /project/RHDHSUPP/versions")
+            return [{"name": "2.1.0", "id": "id-1"}]
+
+    by_project, supp_error = cli.load_by_project(FakeClient())
+    assert by_project["RHIDP"]["2.1.0"]["id"] == "id-1"
+    assert by_project["RHDHSUPP"] == {}
+    assert supp_error is not None
+    assert "403" in supp_error
+
+
+def test_load_by_project_raises_on_managed_failure(cli):
+    class FakeClient:
+        def list_versions(self, project):
+            if project == "RHIDP":
+                raise RuntimeError("Jira HTTP 500 GET /project/RHIDP/versions")
+            return []
+
+    with pytest.raises(RuntimeError):
+        cli.load_by_project(FakeClient())
+
+
+def test_recency_names_all_versions_excludes_supp_only_names(cli):
+    from types import SimpleNamespace
+
+    by_project = {
+        "RHIDP": {"2.1.0": _version("2.1.0")},
+        "RHDHPLAN": {},
+        "RHDHBUGS": {},
+        "RHDHSUPP": {"2.1": _version("2.1"), "3.0": _version("3.0")},
+    }
+    args = SimpleNamespace(all_versions=True)
+    names, meta = cli._recency_names(args, by_project)
+    assert names == {"2.1.0"}
+    assert meta["scope"] == "all"
+
+
+def test_close_out_report_expands_bare_stream_name(core):
+    released = {"released": True, "releaseDate": "2027-03-10"}
+    by_project = {
+        "RHIDP": {"2.1.0": _version("2.1.0", **released)},
+        "RHDHPLAN": {"2.1.0": _version("2.1.0", **released)},
+        "RHDHBUGS": {"2.1.0": _version("2.1.0", **released)},
+        "RHDHSUPP": {"2.1": _version("2.1", **released)},
+    }
+    report = core.close_out_report(
+        by_project,
+        "2.1",
+        {"issue_key": "RHDHPLAN-1634", "is_closed": False},
+    )
+    assert report["version"] == "2.1.0"
+    assert report["supp_stream"]["present"] is True
+
+
+def test_prune_never_touches_supp_versions(core):
+    by_project = {
+        "RHIDP": {},
+        "RHDHPLAN": {},
+        "RHDHBUGS": {"2.1.0": _version("2.1.0")},
+        "RHDHSUPP": {"2.1": _version("2.1"), "9.9": _version("9.9")},
+    }
+    ops = core.compute_plan(by_project, prune=True)
+    assert all(op["project"] != "RHDHSUPP" for op in ops)
+    assert [op["action"] for op in ops] == ["delete"]
+    assert ops[0]["project"] == "RHDHBUGS"
+
+
+class _FakeAuth:
+    server = "https://jira.example"
+    deployment = "production"
+    auth_source = "test"
+
+
+def _install_fake_client(cli, monkeypatch, client_cls):
+    monkeypatch.setattr(cli, "resolve_jira_auth", lambda staging=False: _FakeAuth())
+    monkeypatch.setattr(cli, "JiraVersionClient", client_cls)
+
+
+def test_cmd_apply_skips_supp_ops_without_supp_admin(cli, monkeypatch, tmp_path, capsys):
+    import json
+    from types import SimpleNamespace
+
+    created: list[tuple[str, str]] = []
+
+    class FakeClient:
+        def __init__(self, auth):
+            pass
+
+        def my_permissions(self, project, *, permissions=""):
+            return {
+                "BROWSE_PROJECTS": True,
+                "ADMINISTER_PROJECTS": project != "RHDHSUPP",
+            }
+
+        def list_versions(self, project):
+            return []
+
+        def create_version(self, project, fields):
+            created.append((project, fields["name"]))
+            return {"id": f"new-{len(created)}"}
+
+    _install_fake_client(cli, monkeypatch, FakeClient)
+    plan = {
+        "operations": [
+            {"action": "create", "project": "RHIDP", "name": "2.1.0", "fields": {"name": "2.1.0"}},
+            {"action": "create", "project": "RHDHSUPP", "name": "2.1", "fields": {"name": "2.1"}},
+        ]
+    }
+    plan_path = tmp_path / "plan.json"
+    plan_path.write_text(json.dumps(plan), encoding="utf-8")
+
+    args = SimpleNamespace(plan=str(plan_path), staging=False, move_issues_to=None)
+    rc = cli.cmd_apply(args)
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert created == [("RHIDP", "2.1.0")]
+    statuses = {o["name"]: o["status"] for o in out["outcomes"]}
+    assert statuses["2.1.0"] == "ok"
+    assert statuses["2.1"] == "skipped"
+
+
+def test_cmd_diff_reports_supp_only_and_orphans_exclude_supp(cli, monkeypatch, capsys):
+    import json
+    from types import SimpleNamespace
+
+    def _v(name):
+        return {
+            "id": f"id-{name}",
+            "name": name,
+            "description": "",
+            "startDate": "",
+            "releaseDate": "",
+            "released": False,
+            "archived": False,
+        }
+
+    class FakeClient:
+        def __init__(self, auth):
+            pass
+
+        def list_versions(self, project):
+            data = {
+                "RHIDP": [_v("2.1.0")],
+                "RHDHPLAN": [],
+                "RHDHBUGS": [],
+                "RHDHSUPP": [_v("2.1"), _v("3.0")],
+            }
+            return data.get(project, [])
+
+    _install_fake_client(cli, monkeypatch, FakeClient)
+    args = SimpleNamespace(staging=False, prune=True)
+    rc = cli.cmd_diff(args)
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert out["supp_only_versions"] == ["3.0"]
+    # 2.1.0 lives only in RHIDP among managed projects — still an orphan even
+    # though RHDHSUPP holds the 2.1 mirror.
+    assert out["orphans"] == ["2.1.0"]

@@ -43,9 +43,15 @@ Present a table: version name, each project's lifecycle (`unreleased`,
 `released`, `archived`), sync state (`ok`, `drift`, `missing`), and canonical
 source. On `drift`, read `changed_fields` plus `from` / `to` (includes
 `startDate`, `releaseDate`, and `description`). Use `status VERSION` when the
-user names one release (no date window).
+user names one release (no date window); a bare stream name (`status 2.1`,
+`close-check 2.1`) addresses the `2.1.0` release.
 Prefer discovery as `list` → `diff` → focused `plan --names …` rather than a
 wide historical `plan --include-released`.
+
+For `x.y.0` releases, `diff` and `status` also show the **RHDHSUPP** `x.y`
+stream version (labeled `mapped_from`). `diff` reports `supp_only_versions`:
+RHDHSUPP versions whose stream has no managed fix version — investigate those
+by hand; this skill never deletes them.
 
 Run `check` before planning writes. When `can_write` is false, projects show
 `status: read_only` (list still works) — stop until Administer Projects is
@@ -105,6 +111,20 @@ when still empty) **only for versions whose canonical dates are still empty**.
 The plan JSON lists `release_docs` under `filter` and `date_sources` on each
 operation when dates were filled from that issue.
 
+Every `x.y.0` operation set includes a fourth operation: create or update the
+**RHDHSUPP** `x.y` stream version, copying the canonical `x.y.0` metadata with
+the name swapped (`mapped_from` names the release it mirrors) — except under
+`--prune`, where an orphan `x.y.0` being deleted gets no mirror operation.
+Bare stream names expand to the release — `ensure 2.1` plans `2.1.0`.
+
+To **backfill** RHDHSUPP stream versions for releases that already GA'd, widen
+the plan scope: `plan --include-released` covers the recent GA window (365
+days), `plan --all-versions` every historical stream. The added operations are
+RHDHSUPP creates/updates only for streams already in scope; gate and apply as
+usual. Naming a version explicitly (`plan --names 2.1`, `ensure 2.1`) still
+creates or fills the managed `2.1.0` version as usual — the bare-name
+expansion addresses the release, not just the RHDHSUPP mirror.
+
 Pass the plan through `/mutation-gate`. Scan the plan JSON with the gate's
 credential scanner before showing it.
 
@@ -120,7 +140,9 @@ uv run scripts/fixversions.py apply --plan /tmp/fixversions-plan.json --json \
 
 `apply` re-checks Administer Projects before the first mutation. When `can_write`
 is false, every operation is reported `skipped` and nothing is written. After a
-permission failure mid-batch, remaining operations are skipped.
+permission failure mid-batch, remaining operations are skipped. RHDHSUPP is
+softer: when Administer Projects is missing there, only the RHDHSUPP operations
+are skipped (reported with the reason) and the managed projects still apply.
 
 ## 5. Verify
 

@@ -4,22 +4,31 @@ description: >-
   Lists and synchronizes Jira fix versions across RHIDP, RHDHPLAN, and RHDHBUGS
   using the invoker's local Jira credentials — create missing versions, align
   dates and released or archived flags, and delete or archive orphans when
-  explicitly requested. Use for "sync fix versions", "create fix version 1.11.0
-  in all projects", "list fix versions", "fix version drift", "align Jira
-  versions for the release", or preparing version fields before a release
-  starts. Release-manager scope only — requires Administer Projects on all three
-  keys; ordinary Jira issue work is a different skill.
+  explicitly requested. Mirrors every x.y.0 release into RHDHSUPP as an x.y
+  stream version so support-case issues can carry their reported version.
+  Use for "sync fix versions", "create fix version 1.11.0 in all projects",
+  "list fix versions", "fix version drift", "align Jira versions for the
+  release", "backfill RHDHSUPP stream versions", or preparing version fields
+  before a release starts. Release-manager scope only — requires Administer
+  Projects on the three managed keys (RHDHSUPP write access is optional; its
+  operations are skipped without it); ordinary Jira issue work is a different
+  skill.
 compatibility: >-
   Python 3.9+ and uv; Jira REST via the invoker's API token (JIRA_API_TOKEN,
   JIRA_EMAIL, or .jira-token next to acli). Staging: --staging with
   JIRA_STAGING_URL (same JIRA_API_TOKEN as production; JIRA_USE_STAGING=true).
-  Administer Projects on RHIDP, RHDHPLAN, and RHDHBUGS.
+  Administer Projects on RHIDP, RHDHPLAN, and RHDHBUGS. RHDHSUPP access is
+  optional — an unreadable RHDHSUPP degrades commands to managed-project sync
+  (`supp_access_error` on the payload; `plan` omits its operations), and
+  missing Administer Projects there skips its operations at `apply`.
 ---
 
 # RHDH release fix versions
 
 Keep the same fix-version names and metadata on RHIDP, RHDHPLAN, and RHDHBUGS.
-Most engineers never need this; release managers use it when spinning up or
+Every `x.y.0` release is also mirrored into RHDHSUPP as an `x.y` stream
+version, because support cases report versions without a z-stream. Most
+engineers never need this; release managers use it when spinning up or
 closing a release stream.
 
 This skill is self-contained: its CLI lives here only. Other release skills do
@@ -54,6 +63,7 @@ Load `references/staging-jira.md` when the human wants staging credentials or
 | Plan creates and updates for unreleased | `uv run scripts/fixversions.py plan --json` |
 | Plan specific versions (with optional date overrides) | `uv run scripts/fixversions.py plan --names 1.10.6,2.2.0 --release-date 2027-03-10 --json` |
 | Ensure one version everywhere | `uv run scripts/fixversions.py ensure VERSION --json` |
+| Backfill RHDHSUPP stream versions | widen the plan: `--include-released` (recent GA) or `--all-versions` (every stream) |
 | Apply an approved plan | `uv run scripts/fixversions.py apply --plan FILE --json` |
 
 `list`, `diff`, and bulk `plan` default to **unreleased** versions — the set the
@@ -65,7 +75,11 @@ always target the version(s) you name.
 `check` verifies **Administer Projects** on RHIDP, RHDHPLAN, and RHDHBUGS (not
 only browse). Projects that can be listed but not written report
 `status: read_only` with `can_write: false` on the payload — stop and fix
-credentials before `apply`. `ensure` is a read-only plan alias for one version;
+credentials before `apply`. RHDHSUPP appears in `check` output as a derived
+project: `read_only` there does **not** fail the check — its stream mirror
+operations are simply skipped at `apply` (`supp_can_write` on the payload).
+`ok` and `can_write` cover the managed projects only.
+`ensure` is a read-only plan alias for one version;
 only `apply` mutates Jira.
 
 ## Prerequisites
@@ -97,7 +111,8 @@ Deleting a version that still has issues requires `--move-issues-to VERSION` on
 `apply`. Prefer archiving via `ensure --archived` over delete when issues remain.
 
 Before transitioning the RHDHPLAN release Feature to **Closed**, run
-`close-check VERSION`. Every in-scope project must have the fix version marked
+`close-check VERSION`. Every managed project (RHIDP, RHDHPLAN, RHDHBUGS) must
+have the fix version marked
 **released** (`--released` on `ensure`, then `plan`/`apply` through
 `/mutation-gate`). Do not close the release Feature while fix versions are still
 unreleased.
@@ -112,6 +127,11 @@ fix versions; invoke `/rhdh-jira-create` for the RHDHPLAN release Feature
 (`component = Release`, summary `RHDH VERSION Release`). Cross-check lifecycle
 with `/rhdh-platform-lifecycle` when the API lookup fails or is ambiguous.
 
+When closing an **x.y.0** release, `close-check` also reports `supp_stream`:
+whether RHDHSUPP holds the `x.y` stream version. A missing stream version is a
+warning, never a close blocker — create it with `ensure VERSION` when you want
+support-case enrichment to work for that stream.
+
 ## Boundary with the neighbouring skills
 
 - ADF milestone date extraction uses the shared `adf_milestones` module from
@@ -125,8 +145,10 @@ with `/rhdh-platform-lifecycle` when the API lookup fails or is ambiguous.
 - Version CRUD uses the Jira REST API directly because `acli` has no version
   subcommand. Auth follows the exception documented in `rest-api-fallback.md`.
 - In-scope projects are defined in `rhdh-jira-projects.md` under `rhdh-context`.
-  RHDHSUPP is excluded from fix-version sync — only RHIDP, RHDHPLAN, and
-  RHDHBUGS stay in sync.
+  RHDHSUPP holds one derived version per y-stream: every `x.y.0` release in the
+  managed projects is mirrored there as `x.y`, because support cases report
+  versions without a z-stream. RHDHSUPP is never canonical, z-stream releases
+  never touch it, and prune never deletes its versions.
 
 ## Completion
 
@@ -134,7 +156,8 @@ Complete when every project named in the answer was read after the change (or
 after a read-only list, status, or diff), the CLI subcommand is cited, and each
 approved operation has a reported outcome. For every version discussed, report
 each in-scope project's lifecycle (`unreleased`, `released`, or `archived`), not
-merely whether the name exists. A drift report names the canonical source
+merely whether the name exists — for an `x.y.0` release that includes the
+RHDHSUPP `x.y` stream version. A drift report names the canonical source
 project per version (RHIDP, else RHDHPLAN, else RHDHBUGS). A version the user
 named that appears in no project is reported absent unless `ensure` created it.
 Partial apply is a partial result, not success.
