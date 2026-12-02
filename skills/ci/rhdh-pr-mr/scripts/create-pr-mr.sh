@@ -362,16 +362,18 @@ if [[ -z "${JIRA_API_TOKEN:-}" ]]; then
   exit 0
 fi
 
-# Extract numeric id from URL for title: repo #N: title
+# Extract numeric id from URL for title: repo #N: title (PRs) / repo !N: title (MRs)
 pr_id=""
+pr_mark="#"
 if [[ "${url}" =~ /pull/([0-9]+) ]]; then
   pr_id="${BASH_REMATCH[1]}"
 elif [[ "${url}" =~ /merge_requests/([0-9]+) ]]; then
   pr_id="${BASH_REMATCH[1]}"
+  pr_mark="!"
 fi
 link_title="${repo_short}"
 if [[ -n "${pr_id}" ]]; then
-  link_title="${repo_short} #${pr_id}: ${TITLE}"
+  link_title="${repo_short} ${pr_mark}${pr_id}: ${TITLE}"
 else
   link_title="${repo_short}: ${TITLE}"
 fi
