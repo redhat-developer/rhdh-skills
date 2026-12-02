@@ -55,8 +55,9 @@ material. Neither an empty result nor an incomplete search proves no fix exists.
 ## Actual release and exact ancestry
 
 Invoke `/rhdh-context` to resolve the actual released product, its release source,
-repository tags and stream context. Its cached compatibility matrix is a lead,
-not an authoritative current-release lookup. If it conflicts with a newer repo
+repository tags and stream context. Pass `--target-rhdh X.Y` so the pin comes from
+that release's own `backstage.json`; the resolved pin is a lead, not an
+authoritative current-release lookup. If it conflicts with a newer repo
 tag, resolve the actual shipped release against official product release/lifecycle
 documentation; a tag alone does not prove product shipment. Inspect the matching
 product docs and repository/dependency state. Read the authoritative HTTPS

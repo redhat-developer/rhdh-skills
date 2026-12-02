@@ -1112,6 +1112,18 @@ rewrite_catalog_additional_tags() {
     sed -i -E "s/node-v[0-9]+\\.[0-9]+\\.[0-9]+/node-v${node_plain}/" "${catalog_cf}"
 }
 
+# Align the builder.Containerfile NODE_VERSION ENV with the headers version.
+# The build fails early when the pin disagrees with the image's nodejs
+# ("Base image includes nodejs X but we need Y"), so a catalog node update
+# that bumps FROM, .nvmrc, and the headers tarball but leaves this ENV stale
+# breaks every later MR that touches builder.Containerfile — including the
+# weekly yarn bump's yarn_version pin (MR 1056, note 25705688).
+rewrite_catalog_node_version_env() {
+    local catalog_cf="$1"
+    local node_plain="$2"
+    sed -i -E "s/(^[[:space:]]*NODE_VERSION=\")v[0-9]+\\.[0-9]+\\.[0-9]+(\")/\\1v${node_plain}\\2/" "${catalog_cf}"
+}
+
 # Increment LABEL release="N" and the matching X.Y-N token in konflux.additional-tags.
 # Leaves version=, rhdh.version=, and node-v* alone. Call once per catalog run.
 bump_catalog_builder_release() {
@@ -1342,6 +1354,7 @@ update_plugin_catalog_node() {
 
     ensure_node_headers_files "${node_plain}" "${catalog_image}"
     rewrite_catalog_additional_tags "${catalog_cf}" "${node_plain}"
+    rewrite_catalog_node_version_env "${catalog_cf}" "${node_plain}"
     headers_file=".nvm/releases/node-v${node_plain}-headers.tar.gz"
     commit_catalog_builder_paths "${git_branch}" "chore: pin catalog builder to Node v${node_plain}" \
         "${catalog_cf}" .nvmrc "${headers_file}" .nvm/releases/README.adoc
@@ -1531,7 +1544,10 @@ go_mod_tidy() {
     else
         user_args=(--user "$(id -u):$(id -g)")
     fi
-    "${runner}" run --rm --network=host "${user_args[@]}" \
+    # --cgroups=disabled: the same read-only cgroup fs that breaks the
+    # probes (RHIDP-18915) breaks tidy's crun sandbox; tidy needs no cgroups.
+    # --network=host avoids netns creation the same way (RHIDP-18915).
+    "${runner}" run --rm --network=host --cgroups=disabled "${user_args[@]}" \
         -e HOME=/tmp -e GOCACHE=/tmp/go-cache -e GOPATH=/tmp/go \
         -v "${repo_dir}:/src:Z" -w /src \
         --entrypoint go "${image}" mod tidy

@@ -147,4 +147,64 @@ line=$(cat "${ledger}")
   exit 1
 }
 
+# repair_catalog_builder_node: a partial base-images update leaves the catalog
+# builder NODE_VERSION pin stale against the .nvm/ headers (MR 1056). The yarn
+# bump aligns the pin when headers exist and drops the Containerfile edit when
+# they do not, so its MR never rebuilds a broken builder.
+cat_repo="${work}/repo-catalog-repair"
+git init -q "${cat_repo}"
+git -C "${cat_repo}" config user.email 'bot@example.com'
+git -C "${cat_repo}" config user.name 'bot'
+git -C "${cat_repo}" config commit.gpgsign false
+mkdir -p "${cat_repo}/build/containerfiles" "${cat_repo}/.nvm/releases"
+printf 'ENV yarn_version="4.18.1" \\\n    NODE_VERSION="v24.22.1" \\\n' >"${cat_repo}/build/containerfiles/builder.Containerfile"
+touch "${cat_repo}/.nvm/releases/node-v24.22.3-headers.tar.gz"
+git -C "${cat_repo}" add -A
+git -C "${cat_repo}" commit -qm base
+(
+  # shellcheck source=/dev/null
+  source "${SH}"
+  unset FAILURES_FILE
+  # Simulate the yarn bump's edit of the builder yarn pin.
+  sed -i 's/yarn_version="4.18.1"/yarn_version="4.18.2"/' \
+    "${cat_repo}/build/containerfiles/builder.Containerfile"
+  repair_catalog_builder_node "${cat_repo}" 'rhidp/rhdh-plugin-catalog' 'https://example.com/cat'
+) || {
+  echo 'catalog repair must not fail' >&2
+  exit 1
+}
+grep -Fq 'NODE_VERSION="v24.22.3"' "${cat_repo}/build/containerfiles/builder.Containerfile" || {
+  echo 'catalog repair did not align NODE_VERSION with the headers' >&2
+  exit 1
+}
+grep -Fq 'yarn_version="4.18.2"' "${cat_repo}/build/containerfiles/builder.Containerfile" || {
+  echo 'catalog repair must keep the yarn pin edit' >&2
+  exit 1
+}
+
+# No headers tarball at all: the Containerfile edit is reverted and the repo
+# lands in the failure ledger instead of a broken builder rebuild.
+cat_ledger="${work}/ledger-catalog"
+: >"${cat_ledger}"
+rm "${cat_repo}/.nvm/releases/node-v24.22.3-headers.tar.gz"
+sed -i 's/yarn_version="4.18.2"/yarn_version="4.18.3"/' \
+  "${cat_repo}/build/containerfiles/builder.Containerfile"
+(
+  # shellcheck source=/dev/null
+  source "${SH}"
+  export FAILURES_FILE="${cat_ledger}"
+  repair_catalog_builder_node "${cat_repo}" 'rhidp/rhdh-plugin-catalog' 'https://example.com/cat'
+) || {
+  echo 'catalog repair without headers must not fail' >&2
+  exit 1
+}
+grep -Fq 'yarn_version="4.18.1"' "${cat_repo}/build/containerfiles/builder.Containerfile" || {
+  echo 'catalog repair without headers must revert the yarn pin edit' >&2
+  exit 1
+}
+grep -Fq 'rhidp/rhdh-plugin-catalog|' "${cat_ledger}" || {
+  echo 'catalog repair without headers must record a ledger line' >&2
+  exit 1
+}
+
 echo 'ok yarn-bump caller smoke'
