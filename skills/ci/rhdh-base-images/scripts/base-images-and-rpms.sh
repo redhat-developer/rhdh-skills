@@ -949,6 +949,7 @@ catalog_headers_plain_version() {
 
 ensure_node_headers_files() {
     local node_plain="$1"
+    local image="${2:-}"
     local headers_file=".nvm/releases/node-v${node_plain}-headers.tar.gz"
     local readme_file=".nvm/releases/README.adoc"
     local current_nvmrc=""
@@ -959,9 +960,10 @@ ensure_node_headers_files() {
             -o "${headers_file}"
     fi
     if [[ "${current_nvmrc}" != "${node_plain}" ]] \
-        || ! nvm_readme_documents_version "${readme_file}" "v${node_plain}"; then
+        || ! nvm_readme_documents_version "${readme_file}" "v${node_plain}" \
+        || ! nvm_readme_documents_image "${readme_file}" "${image}"; then
         echo "${node_plain}" > .nvmrc
-        update_nvm_releases_readme "${readme_file}" "v${node_plain}"
+        update_nvm_releases_readme "${readme_file}" "v${node_plain}" "${image}"
     fi
     remove_stale_header_tarballs "${headers_file}"
 }
@@ -969,6 +971,7 @@ ensure_node_headers_files() {
 update_nvm_releases_readme() {
     local readme="$1"
     local node_version="$2"
+    local image="${3:-}"
     local today
     today=$(date +%Y/%m/%d)
 
@@ -981,6 +984,11 @@ update_nvm_releases_readme() {
         "${readme}"
     # Example `node --version` output in the first code block.
     sed -i -E "s/^v[0-9]+\\.[0-9]+\\.[0-9]+$/$(printf '%s' "${node_version}")/" "${readme}"
+    # Example podman run image tags follow the pinned builder FROM tag
+    # (digest stripped) so the README matches builder.Containerfile.
+    if [[ -n "${image}" ]]; then
+        sed -i -E "s|registry[.]access[.]redhat[.]com/ubi[0-9]+/nodejs-[0-9]+:[^ ]+|${image%%@*}|g" "${readme}"
+    fi
 }
 
 nvm_readme_documents_version() {
@@ -988,6 +996,14 @@ nvm_readme_documents_version() {
     local node_version="$2"
     [[ -f "${readme}" ]] || return 1
     grep -q "this version is \`${node_version}\`" "${readme}" 2>/dev/null
+}
+
+nvm_readme_documents_image() {
+    local readme="$1"
+    local image="${2:-}"
+    [[ -n "${image}" ]] || return 0
+    [[ -f "${readme}" ]] || return 1
+    grep -qF "${image%%@*}" "${readme}" 2>/dev/null
 }
 
 update_rhdh_node_headers() {
@@ -1037,7 +1053,8 @@ update_rhdh_node_headers() {
     [[ -f .nvmrc ]] && current_nvmrc=$(tr -d '\n\r' < .nvmrc)
 
     if [[ -f "${headers_file}" && "${current_nvmrc}" == "${node_version_plain}" ]] \
-        && nvm_readme_documents_version "${readme_file}" "${node_version}"; then
+        && nvm_readme_documents_version "${readme_file}" "${node_version}" \
+        && nvm_readme_documents_image "${readme_file}" "${image}"; then
         log "Node headers: already up to date (${node_version})"
         popd >/dev/null
         return 0
@@ -1048,7 +1065,7 @@ update_rhdh_node_headers() {
     curl -fsSL "https://nodejs.org/dist/${node_version}/node-${node_version}-headers.tar.gz" \
         -o "${headers_file}"
     echo "${node_version_plain}" > .nvmrc
-    update_nvm_releases_readme "${readme_file}" "${node_version}"
+    update_nvm_releases_readme "${readme_file}" "${node_version}" "${image}"
 
     for old in .nvm/releases/node-v*-headers.tar.gz; do
         [[ -e "${old}" && "${old}" != "${headers_file}" ]] || continue
@@ -1323,7 +1340,7 @@ update_plugin_catalog_node() {
         fi
     fi
 
-    ensure_node_headers_files "${node_plain}"
+    ensure_node_headers_files "${node_plain}" "${catalog_image}"
     rewrite_catalog_additional_tags "${catalog_cf}" "${node_plain}"
     headers_file=".nvm/releases/node-v${node_plain}-headers.tar.gz"
     commit_catalog_builder_paths "${git_branch}" "chore: pin catalog builder to Node v${node_plain}" \
