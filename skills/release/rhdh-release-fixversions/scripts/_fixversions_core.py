@@ -192,11 +192,15 @@ def supp_stream_operations(
 
     The mirror copies the canonical x.y.0 metadata with the name swapped to
     the stream name, but only once the stream has shipped (a patch version
-    exists or the .0 is released). RHDHSUPP is never canonical and never
-    pruned here.
+    exists or the .0 is released). A plan that itself marks the .0 released
+    (``ensure --released``) ships the mirror in the same plan. RHDHSUPP is
+    never canonical and never pruned here.
     """
     supp_name = supp_sync_name(managed_name)
-    if supp_name is None or not stream_has_shipped(by_project, managed_name):
+    if supp_name is None:
+        return []
+    shipped = stream_has_shipped(by_project, managed_name) or bool(target_meta.get("released"))
+    if not shipped:
         return []
     supp_target = dict(target_meta)
     supp_target["name"] = supp_name

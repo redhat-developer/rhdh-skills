@@ -118,9 +118,10 @@ update the **RHDHSUPP** `x.y` stream version, copying the canonical `x.y.0`
 metadata with the name swapped (`mapped_from` names the release it mirrors).
 Shipped means a patch version exists or the `.0` is marked released — support
 cases never arrive before GA, so an in-flight `x.y.0` with no patch gets no
-mirror. Two exceptions: under `--prune`, an orphan `x.y.0` being deleted gets
-no mirror operation, and an archived-but-never-released `.0` never gets one.
-Bare stream names expand to the release — `ensure 2.1` plans `2.1.0`.
+mirror. Under `--prune`, an orphan `x.y.0` being deleted gets no mirror
+operation. An archived-but-never-released `.0` never ships, so it never gets
+a mirror either. Bare stream names expand to the release — `ensure 2.1` plans
+`2.1.0`.
 
 To **backfill** RHDHSUPP stream versions for releases that already GA'd, widen
 the plan scope: `plan --include-released` covers the recent GA window (365

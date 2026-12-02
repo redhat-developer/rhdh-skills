@@ -379,6 +379,56 @@ def test_stream_has_shipped_variants(core):
 
     assert core.stream_has_shipped(unreleased, "not-a-version") is False
 
+    # A patch in any managed project ships the stream — not only RHIDP.
+    bugs_only_patch = {
+        "RHIDP": {},
+        "RHDHPLAN": {},
+        "RHDHBUGS": {"2.2.1": _version("2.2.1")},
+    }
+    assert core.stream_has_shipped(bugs_only_patch, "2.2.0") is True
+
+    # An archived patch still counts — patch existence is the evidence.
+    archived_patch = {
+        "RHIDP": {"2.2.1": _version("2.2.1", archived=True)},
+        "RHDHPLAN": {},
+        "RHDHBUGS": {},
+    }
+    assert core.stream_has_shipped(archived_patch, "2.2.0") is True
+
+
+def test_views_hide_supp_before_shipping_even_when_present(core):
+    by_project = {
+        "RHIDP": {"2.2.0": _version("2.2.0", releaseDate="2027-03-10")},
+        "RHDHPLAN": {"2.2.0": _version("2.2.0", releaseDate="2027-03-10")},
+        "RHDHBUGS": {"2.2.0": _version("2.2.0", releaseDate="2027-03-10")},
+        # A stray or hand-created mirror exists, but the stream has not
+        # shipped — no view expects it, and its drift cannot mask in_sync.
+        "RHDHSUPP": {"2.2": _version("2.2", released=True)},
+    }
+    report = core.status_report(by_project, "2.2.0")
+    assert report["found"] is True
+    assert "RHDHSUPP" not in report["projects"]
+
+    row = next(r for r in core.diff_report(by_project) if r["name"] == "2.2.0")
+    assert "RHDHSUPP" not in row["projects"]
+    assert row["in_sync"] is True
+
+    close = core.close_out_report(
+        by_project,
+        "2.2.0",
+        {"issue_key": "RHDHPLAN-1634", "is_closed": False},
+    )
+    assert "supp_stream" not in close
+    assert not any("RHDHSUPP" in w for w in close["warnings"])
+
+
+def test_bare_stream_name_unshipped_creates_no_mirror(core):
+    by_project = {"RHIDP": {}, "RHDHPLAN": {}, "RHDHBUGS": {}, "RHDHSUPP": {}}
+    ops = core.compute_plan(by_project, only_names={"2.2"})
+    assert {op["name"] for op in ops} == {"2.2.0"}
+    assert len(ops) == 3
+    assert all(op["project"] != "RHDHSUPP" for op in ops)
+
 
 def test_compute_plan_no_supp_op_before_shipping(core):
     by_project = {
@@ -397,6 +447,26 @@ def test_compute_plan_no_supp_op_before_shipping(core):
     assert len(supp) == 1
     assert supp[0]["action"] == "create"
     assert supp[0]["name"] == "2.2"
+    assert supp[0]["fields"]["releaseDate"] == "2027-03-10"
+
+
+def test_ensure_released_ships_mirror_in_same_plan(core):
+    by_project = {
+        "RHIDP": {"2.2.0": _version("2.2.0", releaseDate="2027-03-10")},
+        "RHDHPLAN": {"2.2.0": _version("2.2.0", releaseDate="2027-03-10")},
+        "RHDHBUGS": {"2.2.0": _version("2.2.0", releaseDate="2027-03-10")},
+        "RHDHSUPP": {},
+    }
+    ops = core.compute_plan(
+        by_project,
+        only_names={"2.2.0"},
+        override_meta={"released": True},
+    )
+    supp = [op for op in ops if op["project"] == "RHDHSUPP"]
+    assert len(supp) == 1
+    assert supp[0]["action"] == "create"
+    assert supp[0]["name"] == "2.2"
+    assert supp[0]["fields"]["released"] is True
     assert supp[0]["fields"]["releaseDate"] == "2027-03-10"
 
 

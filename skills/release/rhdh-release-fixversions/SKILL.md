@@ -130,10 +130,12 @@ fix versions; invoke `/rhdh-jira-create` for the RHDHPLAN release Feature
 (`component = Release`, summary `RHDH VERSION Release`). Cross-check lifecycle
 with `/rhdh-platform-lifecycle` when the API lookup fails or is ambiguous.
 
-When closing an **x.y.0** release, `close-check` also reports `supp_stream`:
-whether RHDHSUPP holds the `x.y` stream version. A missing stream version is a
-warning, never a close blocker — create it with `ensure VERSION` when you want
-support-case enrichment to work for that stream.
+When closing an **x.y.0** release that has shipped, `close-check` also reports
+`supp_stream`: whether RHDHSUPP holds the `x.y` stream version. A missing
+stream version is a warning, never a close blocker — create it with
+`ensure VERSION --released` (the close-out itself ships the mirror in the same
+plan) when you want support-case enrichment to work for that stream. Before
+the stream ships, `close-check` shows no `supp_stream`.
 
 ## Boundary with the neighbouring skills
 
@@ -161,8 +163,8 @@ Complete when every project named in the answer was read after the change (or
 after a read-only list, status, or diff), the CLI subcommand is cited, and each
 approved operation has a reported outcome. For every version discussed, report
 each in-scope project's lifecycle (`unreleased`, `released`, or `archived`), not
-merely whether the name exists — for an `x.y.0` release that includes the
-RHDHSUPP `x.y` stream version. A drift report names the canonical source
+merely whether the name exists — for a shipped `x.y.0` release that includes
+the RHDHSUPP `x.y` stream version. A drift report names the canonical source
 project per version (RHIDP, else RHDHPLAN, else RHDHBUGS). A version the user
 named that appears in no project is reported absent unless `ensure` created it.
 Partial apply is a partial result, not success.

@@ -568,7 +568,9 @@ def _parse_named_versions(args: argparse.Namespace) -> set[str] | None:
     """Collect explicit version names from --name, --names, or ensure VERSION.
 
     Bare stream names ("2.1") expand to the stream release ("2.1.0") so a
-    named plan covers the managed projects and the RHDHSUPP mirror together.
+    named plan covers the managed projects and the RHDHSUPP mirror together
+    (the mirror operation appears once the stream has shipped, or when the
+    plan itself marks the release released).
     """
     names: set[str] = set()
     single = getattr(args, "name", None)

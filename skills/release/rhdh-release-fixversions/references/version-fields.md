@@ -7,7 +7,7 @@
 | RHIDP | Canonical metadata when the version exists here |
 | RHDHPLAN | Planning Features; second canonical source |
 | RHDHBUGS | Defects and CVEs; third canonical source |
-| RHDHSUPP | Derived stream mirror: one `x.y` version per `x.y.0` release; never canonical, never pruned |
+| RHDHSUPP | Derived stream mirror: one `x.y` version per shipped `x.y.0` release; never canonical, never pruned |
 
 ## RHDHSUPP stream versions
 
@@ -23,8 +23,9 @@ either:
   `released`/`archived`) with the name swapped to `x.y`.
 - `plan`/`ensure x.y.0` emit the RHDHSUPP create or update alongside the
   managed operations once the stream has shipped; plan rows carry
-  `mapped_from` naming the release. Before that, no RHDHSUPP operation or
-  view appears.
+  `mapped_from` naming the release. A plan that itself marks the `.0`
+  released (`ensure --released`) ships the mirror in the same plan. Before
+  that, no RHDHSUPP operation or view appears.
 - z-stream releases (`1.9.7`) never touch RHDHSUPP — the mirror belongs to
   the `x.y.0` row.
 - RHDHSUPP is never a canonical source, and prune never deletes its versions.
@@ -36,7 +37,8 @@ either:
   creates for shipped streams in scope.
 - Missing Administer Projects on RHDHSUPP skips only its operations at
   `apply`; the managed projects still sync. `close-check` reports the stream
-  version (`supp_stream`) as a warning, never a close blocker.
+  version (`supp_stream`) as a warning for shipped streams, never a close
+  blocker.
 
 ## Canonical metadata
 
