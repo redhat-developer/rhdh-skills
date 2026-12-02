@@ -97,7 +97,7 @@ Stdout includes `url: …`. Exit 0 if a PR/MR already exists for `--head`.
 
 | Condition | Behavior |
 | --- | --- |
-| `--issue KEY` or `JIRA_ISSUE` set + `JIRA_API_TOKEN` | Add the linked issue to the description, then invoke `/rhdh-jira-link` (`link-pr-mr.js link`). The Jira comment links the PR/MR title (`repo #id: title [base]`) to the URL (plus optional Adjusted fields). |
+| `--issue KEY` or `JIRA_ISSUE` set + `JIRA_API_TOKEN` | Add the linked issue to the description, then invoke `/rhdh-jira-link` (`link-pr-mr.js link`). The Jira comment links the PR/MR title (`repo #id: title [base]` for GitHub PRs, `repo !id: title [base]` for GitLab MRs) to the URL (plus optional Adjusted fields). |
 | Issue set but no token / missing link script | The linked description remains; warn that the Jira backlink was skipped. |
 | No issue given | Open with attribution only; skip the `Related Jira:` line and backlink (Jira-less automation, e.g. the GitLab weekly-maintenance yarn bump). |
 
