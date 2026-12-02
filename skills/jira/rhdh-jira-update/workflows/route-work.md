@@ -69,6 +69,13 @@ list from Step 2. Validate every proposed name against **that project's**
 list; when it does not exist there, propose the closest live match and say
 what it replaces. Never create a component.
 
+Documentation work keeps `Documentation` as the primary component and may
+add **one** clarifying component when the summary and description name a
+clear technical domain the docs describe (`Dynamic Plugins`, `Operator`,
+`Helm Chart`, …), validated against the live list. The clarifying component
+routes the technical review of the content; it never replaces
+`Documentation`, and it is skipped when the domain is mixed or unclear.
+
 ## Step 5 — Confirm, then write through the gate
 
 Show one proposal block per issue: current values, proposed Team (display
