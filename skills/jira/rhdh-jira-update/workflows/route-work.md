@@ -20,6 +20,7 @@ view. Record the current Team and Components for every issue.
 
 - Both set — nothing to do; report the observed values and stop.
 - One missing — propose a fill for that field only.
+- Both missing — route both in one pass; untriaged bugs usually arrive this way.
 
 ## Step 2 — Fetch the live catalogs from Jira
 

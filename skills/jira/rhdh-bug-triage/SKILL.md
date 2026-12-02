@@ -74,7 +74,7 @@ the single step-by-step guide, with every command.
   draft a pull request there. Attach the tested `.patch` to the RHDHBUGS issue
   and mention in the comment that the fix must land upstream first and be
   picked up once it is released.
-- **Keep Jira and shared repositories read-only.** Record proposed Jira actions, fixes and backports locally. A fix request may use a disposable checkout for implementation and tests, and may publish pull requests when the run is authorized for it. The single exception is a missing Team or Components fill on a picked bug: hand that to `/rhdh-jira-update`, whose routing workflow confirms the proposal and writes only after its mutation gate approves. It never overwrites a field that is already set.
+- **Keep Jira and shared repositories read-only.** Record proposed Jira actions, fixes and backports locally. A fix request may use a disposable checkout for implementation and tests, and may publish pull requests when the run is authorized for it.
 - **Blocker and Critical fixes ship their backports.** In a write-enabled fix
   run, when the primary pull request is opened for a Blocker or Critical bug,
   open the backport pull request for every supported affected maintenance
@@ -102,10 +102,10 @@ Call skills by name; never reach into their files:
 - `/prose-editing` — exactly one final pass over the batch of comment drafts.
 - `/rhdh-jira-refine` — refinement hygiene; its duplicate leads are inputs,
   not proof.
-- `/rhdh-jira-update` — set the missing Team and Components on an RHDHBUGS
-  bug through its routing workflow; it fetches the live teams and components
-  from Jira, matches the owning team, and writes only after its own
-  mutation gate approves.
+- `/rhdh-jira-update` — its routing workflow's read steps (live teams and
+  components from Jira, the team ownership match) produce the Team and
+  Components proposal for a bug missing them. Triage records the proposal
+  in its finish result; it never writes the fields.
 
 ## Commands
 
