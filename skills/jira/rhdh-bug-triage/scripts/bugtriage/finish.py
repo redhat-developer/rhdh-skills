@@ -140,9 +140,42 @@ def affects_version_plan(packet, row, inputs):
     return fields, messages
 
 
+def routing_plan(packet, row):
+    """Preview the proposed Team and Components without writing them."""
+    routing = row.get("proposedRouting")
+    if routing is None:
+        return {}, []
+    key = packet.get("key", "fix outcome")
+    if not isinstance(routing, dict):
+        raise ValueError(f"{key} proposedRouting must be an object")
+    team = routing.get("team")
+    components = routing.get("components")
+    if team is not None and (not isinstance(team, str) or not team.strip()):
+        raise ValueError(f"{key} proposedRouting team must be a team name")
+    if components is not None and (
+        not isinstance(components, list)
+        or not components
+        or any(not isinstance(name, str) or not name.strip() for name in components)
+    ):
+        raise ValueError(f"{key} proposedRouting components must be a list of component names")
+    if not team and not components:
+        raise ValueError(f"{key} proposedRouting needs a team or components")
+    fields = {}
+    parts = []
+    if team:
+        fields["Team"] = team
+        parts.append(f"Team: {team}")
+    if components:
+        fields["Components"] = list(components)
+        parts.append("components: " + ", ".join(components))
+    return fields, ["Proposed " + "; ".join(parts) + "."]
+
+
 def jira_field_plan(packet, stage, row, proposals, inputs):
     """Build a local field preview from the issue snapshot and verified fix targets."""
-    fields, messages = {}, []
+    # The routing proposal is stage-independent: an untriaged bug missing its
+    # Team or Components gets the proposal recorded whatever its outcome.
+    fields, messages = routing_plan(packet, row)
     if stage not in {"patch", "existing_fix"}:
         return fields, messages
     if (

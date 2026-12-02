@@ -38,7 +38,8 @@
       "optionalSkills": [
         "mutation-gate",
         "rhdh-plugin-bug-fix",
-        "rhdh-jira-refine"
+        "rhdh-jira-refine",
+        "rhdh-jira-update"
       ]
     },
     {
