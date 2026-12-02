@@ -360,6 +360,19 @@ def versions_needing_release_docs(
     return needing
 
 
+def versions_needing_start_dates(
+    by_project: dict[str, dict[str, dict[str, Any]]],
+    names: set[str],
+) -> set[str]:
+    """Versions whose startDate a prior-release lookup could fill."""
+    needing: set[str] = set()
+    for name in names:
+        ref, _ = find_canonical(by_project, name)
+        if ref is None or not version_meta(ref).get("startDate"):
+            needing.add(name)
+    return needing
+
+
 def summarize_operations(operations: list[dict[str, Any]]) -> dict[str, Any]:
     """Machine-readable plan counts for mutation-gate tables."""
     counts = {"create": 0, "update": 0, "delete": 0}
@@ -424,10 +437,8 @@ def apply_release_doc_dates(
     """Fill empty startDate/releaseDate from RHDHPLAN release Feature tables.
 
     releaseDate comes from this release's own Feature (GA Announce, then
-    Go/No-Go). startDate comes from the **prior** release's Code Freeze —
-    work on the next release starts when the previous one locks down, so the
-    release's own Feature Freeze is too late to be its start. Explicit values
-    already on meta win. Only non-TBD milestone cells apply.
+    Go/No-Go). startDate comes from the prior release's Code Freeze.
+    Explicit values already on meta win. Only non-TBD milestone cells apply.
     """
     out = dict(meta)
     sources: dict[str, str] = {}
@@ -456,28 +467,43 @@ def prior_release_name(
     by_project: dict[str, dict[str, dict[str, Any]]],
     version: str,
 ) -> str | None:
-    """The shipped stream release immediately preceding this one.
+    """The release immediately preceding this one.
 
-    startDate for x.y.0 comes from the prior release's code freeze, so the
-    plan needs its Feature. Only releases that actually shipped count — a
-    skipped or abandoned stream between the two is not where work started.
+    startDate comes from the prior release's code freeze. For a patch
+    (x.y.z, z >= 1) the prior is the previous patch in the same stream, or
+    the .0 for the first patch. For a stream release (x.y.0) the prior is
+    the nearest preceding stream that is not abandoned — in flight or
+    shipped, with or without its .0 present.
     """
     parsed = parse_z_stream(version)
-    if parsed is None or parsed[2] != 0:
+    if parsed is None:
         return None
-    major, minor, _ = parsed
-    best: tuple[int, int] | None = None
+    major, minor, patch = parsed
+    if patch > 0:
+        best_patch = 0
+        for project in PROJECTS:
+            for name in by_project.get(project, {}):
+                other = parse_z_stream(name)
+                if other is None or other[0] != major or other[1] != minor:
+                    continue
+                if 0 < other[2] < patch and other[2] > best_patch:
+                    best_patch = other[2]
+        return f"{major}.{minor}.{best_patch}"
+    live: set[tuple[int, int]] = set()
     for project in PROJECTS:
-        for name in by_project.get(project, {}):
+        for name, version_meta in by_project.get(project, {}).items():
             other = parse_z_stream(name)
-            if other is None or other[2] != 0:
+            if other is None:
                 continue
             key = (other[0], other[1])
-            if key < (major, minor) and stream_has_shipped(by_project, name):
-                if best is None or key > best:
-                    best = key
-    if best is None:
+            if key >= (major, minor):
+                continue
+            if version_meta.get("archived") and not version_meta.get("released"):
+                continue  # abandoned version; the stream counts only via live versions
+            live.add(key)
+    if not live:
         return None
+    best = max(live)
     return f"{best[0]}.{best[1]}.0"
 
 

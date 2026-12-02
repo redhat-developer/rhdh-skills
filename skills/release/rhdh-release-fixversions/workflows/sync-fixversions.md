@@ -109,12 +109,10 @@ instead.
 
 `plan` and `ensure` automatically read milestone dates from the RHDHPLAN release
 Feature descriptions **only for versions whose canonical dates are still
-empty**: GA Announce → `releaseDate` from the version's own Feature, and Code
-Freeze of the **prior release** → `startDate` (work on the next release starts
-when the previous one locks down; the version's own Feature Freeze is too late
-to be its start). The plan JSON lists `release_docs` and `prior_release_docs`
-under `filter` and `date_sources` on each operation when dates were filled
-from those issues.
+empty**: GA Announce → `releaseDate` from the version's own Feature; the prior
+release's Code Freeze → `startDate`. The plan JSON lists `release_docs` and
+`prior_release_docs` under `filter` and `date_sources` on each operation when
+dates were filled from those issues.
 
 Every **shipped** `x.y.0` operation set includes a fourth operation: create or
 update the **RHDHSUPP** `x.y` stream version, copying the canonical `x.y.0`

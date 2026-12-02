@@ -120,19 +120,19 @@ When `startDate` or `releaseDate` on the target metadata is still empty:
 | `releaseDate` | GA Announce, then Go/No Go & Push, from the version's own Feature |
 | `startDate` | Code Freeze of the **prior release's** Feature |
 
-A release starts when the prior release locks down, so `startDate` comes from
-the previous shipped stream release's Code Freeze — never from the version's
-own Feature Freeze, which lands after work has already begun. The prior
-release is the shipped `x.y.0` immediately preceding this one; skipped or
-abandoned streams in between do not count. When no prior release exists or
-its Code Freeze is TBD, `startDate` stays empty.
+`startDate` comes from the prior release's Code Freeze. The prior release of
+a patch (`x.y.z`, z ≥ 1) is the previous patch in the same stream, or the
+`.0` for the first patch. The prior release of a stream release (`x.y.0`) is
+the nearest preceding stream that is not abandoned; a stream whose every
+version is archived without release does not count. When the prior release
+or its Code Freeze is missing or TBD, `startDate` stays empty.
 
 CLI flags (`--release-date`, `--start-date`) and values already on the canonical
 fix version win. TBD cells are skipped. The plan records `date_sources` on each
 operation when a field came from a release Feature (for example
 `RHDHPLAN-1634 (GA Announce)` or `RHDHPLAN-8888 (prior code freeze)`).
 
-Pass `--no-release-doc` to skip the lookup.
+Pass `--no-release-doc` to skip the lookups.
 
 ## Closing the release Feature
 

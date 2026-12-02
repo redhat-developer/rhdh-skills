@@ -51,6 +51,7 @@ from _fixversions_core import (  # noqa: E402
     supp_only_names,
     version_summary,
     versions_needing_release_docs,
+    versions_needing_start_dates,
 )
 from _release_dates import lookup_release_doc, lookup_release_feature  # noqa: E402
 from _stream_lifecycle import lookup_rhdh_stream_support  # noqa: E402
@@ -630,12 +631,24 @@ def cmd_plan(args: argparse.Namespace) -> int:
         needing_docs = versions_needing_release_docs(by_project, plan_names)
         release_docs = _lookup_release_docs(client, needing_docs)
         # startDate comes from the prior release's code freeze — look up the
-        # prior release Feature for every version that still needs a start.
-        prior_names = {version: prior_release_name(by_project, version) for version in needing_docs}
-        prior_lookup_names = {name for name in prior_names.values() if name}
-        prior_docs = _lookup_release_docs(client, prior_lookup_names)
+        # prior release Feature only for versions whose startDate is still
+        # empty. A prior that is also planned (2.1.0 prior to 2.2.0) reuses
+        # the doc already fetched instead of searching for it twice.
+        needing_start = versions_needing_start_dates(by_project, needing_docs)
+        prior_names = {
+            version: prior_release_name(by_project, version) for version in needing_start
+        }
+        prior_lookup_names = {
+            name for name in prior_names.values() if name and name not in release_docs
+        }
+        prior_docs_by_name = {
+            **release_docs,
+            **_lookup_release_docs(client, prior_lookup_names),
+        }
         prior_release_docs = {
-            version: prior_docs[name] for version, name in prior_names.items() if name in prior_docs
+            version: prior_docs_by_name[name]
+            for version, name in prior_names.items()
+            if name in prior_docs_by_name
         }
         filter_meta["release_doc_lookups"] = str(len(needing_docs) + len(prior_lookup_names))
         if release_docs:
@@ -650,7 +663,13 @@ def cmd_plan(args: argparse.Namespace) -> int:
             }
         if prior_release_docs:
             filter_meta["prior_release_docs"] = {
-                version: doc["issue_key"] for version, doc in prior_release_docs.items()
+                version: {
+                    "issue_key": doc["issue_key"],
+                    "issue_url": doc["issue_url"],
+                    "has_usable_dates": doc["has_usable_dates"],
+                    "milestones": doc["milestones"],
+                }
+                for version, doc in prior_release_docs.items()
             }
 
     operations = compute_plan(

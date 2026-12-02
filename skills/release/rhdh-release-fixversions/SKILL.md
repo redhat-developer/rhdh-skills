@@ -107,10 +107,10 @@ never in the conversation, a plan preview, or a committed file.
 Invoke `/mutation-gate` and follow it. Build the plan first with `plan` or
 `ensure`. Before creating fix versions, `plan` and `ensure` read the RHDHPLAN
 release Features and fill empty date fields: `releaseDate` from that
-version's GA Announce, `startDate` from the **prior release's Code Freeze**
-(work on the next release starts when the previous one locks down). Present
-the operations table (including any `date_sources`), then run `apply` only
-after approval.
+version's GA Announce (or Go/No-Go), `startDate` from the prior release's
+Code Freeze.
+Present the operations table (including any `date_sources`), then run
+`apply` only after approval.
 
 Deleting a version that still has issues requires `--move-issues-to VERSION` on
 `apply`. Prefer archiving via `ensure --archived` over delete when issues remain.

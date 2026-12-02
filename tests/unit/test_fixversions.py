@@ -732,6 +732,75 @@ def test_apply_release_doc_dates_without_prior_doc_leaves_start_empty(core):
     assert "startDate" not in sources
 
 
+def test_apply_release_doc_dates_prior_tbd_leaves_start_empty(core):
+    meta = {
+        "name": "1.9.7",
+        "description": "",
+        "startDate": "",
+        "releaseDate": "",
+        "released": False,
+        "archived": False,
+    }
+    doc = {"issue_key": "RHDHPLAN-1634", "milestones": {"ga_announce": "2026-09-01"}}
+    prior_doc = {
+        "issue_key": "RHDHPLAN-1600",
+        "milestones": {"code_freeze": "TBD", "feature_freeze": "2026-08-01"},
+    }
+    enriched, sources = core.apply_release_doc_dates(meta, doc, prior_doc)
+    assert enriched["releaseDate"] == "2026-09-01"
+    assert enriched["startDate"] == ""
+    assert "startDate" not in sources
+
+
+def test_apply_release_doc_dates_existing_start_wins_over_prior(core):
+    meta = {
+        "name": "2.2.0",
+        "description": "",
+        "startDate": "2026-09-01",
+        "releaseDate": "",
+        "released": False,
+        "archived": False,
+    }
+    doc = {"issue_key": "RHDHPLAN-9999", "milestones": {"ga_announce": "2026-12-01"}}
+    prior_doc = {
+        "issue_key": "RHDHPLAN-8888",
+        "milestones": {"code_freeze": "2026-09-15"},
+    }
+    enriched, sources = core.apply_release_doc_dates(meta, doc, prior_doc)
+    assert enriched["startDate"] == "2026-09-01"
+    assert "startDate" not in sources
+
+
+def test_compute_plan_fills_z_stream_start_from_prior_patch(core):
+    by_project = {
+        "RHIDP": {"1.9.6": _version("1.9.6", released=True, releaseDate="2026-07-01")},
+        "RHDHPLAN": {},
+        "RHDHBUGS": {},
+    }
+    release_docs = {
+        "1.9.7": {
+            "issue_key": "RHDHPLAN-1700",
+            "milestones": {"ga_announce": "2026-09-01", "feature_freeze": "2026-08-01"},
+        }
+    }
+    prior_release_docs = {
+        "1.9.7": {
+            "issue_key": "RHDHPLAN-1699",
+            "milestones": {"code_freeze": "2026-07-15"},
+        }
+    }
+    ops = core.compute_plan(
+        by_project,
+        only_names={"1.9.7"},
+        release_docs=release_docs,
+        prior_release_docs=prior_release_docs,
+    )
+    create = next(op for op in ops if op["action"] == "create")
+    assert create["fields"]["startDate"] == "2026-07-15"
+    assert create["fields"]["releaseDate"] == "2026-09-01"
+    assert create["date_sources"]["startDate"] == "RHDHPLAN-1699 (prior code freeze)"
+
+
 def test_apply_release_doc_respects_existing_dates(core):
     meta = {
         "name": "1.9.8",
@@ -817,10 +886,10 @@ def test_compute_plan_uses_release_doc_for_new_version(core):
     assert ops[0]["date_sources"]["startDate"] == "RHDHPLAN-8888 (prior code freeze)"
 
 
-def test_prior_release_name_picks_previous_shipped_stream(core):
+def test_prior_release_name_picks_previous_live_stream(core):
     by_project = {
         "RHIDP": {
-            "2.1.0": _version("2.1.0", released=True),
+            "2.1.0": _version("2.1.0"),  # in flight — still the prior of 2.2.0
             "2.0.0": _version("2.0.0", archived=True),  # never shipped
             "1.12.0": _version("1.12.0", archived=True),  # abandoned stream
             "1.10.0": _version("1.10.0", released=True),
@@ -829,10 +898,42 @@ def test_prior_release_name_picks_previous_shipped_stream(core):
         "RHDHBUGS": {},
     }
     assert core.prior_release_name(by_project, "2.2.0") == "2.1.0"
-    # 2.0.0 never shipped, so the prior release of 2.1.0 is 1.10.0.
+    # 2.0.0 and 1.12.0 are abandoned, so the prior release of 2.1.0 is 1.10.0.
     assert core.prior_release_name(by_project, "2.1.0") == "1.10.0"
     assert core.prior_release_name(by_project, "1.8.0") is None
-    assert core.prior_release_name(by_project, "1.9.7") is None
+    assert core.prior_release_name(by_project, "not-a-version") is None
+
+
+def test_prior_release_name_counts_patch_only_stream(core):
+    by_project = {
+        "RHIDP": {
+            "1.9.1": _version("1.9.1", released=True),
+            "1.9.2": _version("1.9.2", released=True),
+            "1.8.0": _version("1.8.0", released=True),
+        },
+        "RHDHPLAN": {},
+        "RHDHBUGS": {},
+    }
+    # No 1.9.0 anywhere, but the stream is alive through its patches.
+    assert core.prior_release_name(by_project, "2.0.0") == "1.9.0"
+
+
+def test_prior_release_name_for_patch_releases(core):
+    by_project = {
+        "RHIDP": {
+            "1.9.0": _version("1.9.0", released=True),
+            "1.9.5": _version("1.9.5", released=True),
+            "1.9.6": _version("1.9.6", released=True),
+        },
+        "RHDHPLAN": {},
+        "RHDHBUGS": {},
+    }
+    # A patch starts when the previous patch locks down.
+    assert core.prior_release_name(by_project, "1.9.7") == "1.9.6"
+    # The first patch follows the stream release.
+    assert core.prior_release_name(by_project, "1.9.1") == "1.9.0"
+    # A gap falls back to the closest earlier patch.
+    assert core.prior_release_name(by_project, "1.9.9") == "1.9.6"
 
 
 def test_close_out_report_blocks_unreleased(core):
