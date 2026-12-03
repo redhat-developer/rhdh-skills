@@ -109,6 +109,25 @@ Use the branch `chore/automated-bump-gitlab-runner-<X.Y>-<N>`: the
 the MR is submitted by a bot account. A session submitting with a human
 token gets no auto-merge — merge it in the same session instead.
 
+**Both repos, same session, no exceptions.** Every stream you rebuild must
+end the session with rhdh *and* rhdh-plugin-catalog pinned to the same dated
+tag — pass both checkouts to `--bump-ci` (the script now refuses a single-repo
+re-pin unless you pass `--bump-ci-single-repo`) and open both MRs before doing
+anything else. The 2.2 stream once landed only the rhdh side and the catalog
+ran a stale runner for a day before anyone noticed. Before ending the turn,
+verify per stream:
+
+```bash
+for b in main release-2.1 rhdh-1.10-rhel-9; do
+  r=$(git -C /path/to/rhdh show origin/$b:.gitlab-ci.yml | grep -m1 -oP 'gitlab-runner:\K[0-9.]+-\d{8}-\d{4}')
+  c=$(git -C /path/to/rhdh-plugin-catalog show origin/$b:.gitlab-ci.yml | grep -m1 -oP 'gitlab-runner:\K[0-9.]+-\d{8}-\d{4}')
+  echo "$b: rhdh=$r catalog=$c"
+done
+```
+
+Every pair must match (after both MRs merge; a just-opened counterpart MR
+counts only once merged).
+
 After CI passes, merge both MRs in the same session so the two repos never
 disagree on the runner tag. The merge-push itself triggers a pipeline that runs
 on the new image.
