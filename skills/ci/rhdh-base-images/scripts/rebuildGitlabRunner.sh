@@ -17,9 +17,10 @@
 
 set -euo pipefail
 
-RHDH_CHECKOUT=""
+RHDH_CHECKOUT="${RHDH_CHECKOUT:-}"
 BUILDER_REPO="quay.io/rhdh/plugin-catalog-builder-rhel10"
 RUNNER_REPO="quay.io/rhdh/gitlab-runner"
+CATALOG_CHECKOUT="${RHDH_PLUGIN_CATALOG_CHECKOUT:-}"
 STREAM=""
 BUILDER_TAG=""
 BUILDER_DIGEST=""
@@ -30,6 +31,10 @@ EXPIRES="150d"
 usage() {
   cat <<EOF
 Usage: $0 --rhdh /path/to/rhdh --catalog /path/to/rhdh-plugin-catalog -b main|release-2.Y [OPTIONS]
+
+Both paths can be omitted when discoverable: RHDH_CHECKOUT / RHDH_PLUGIN_CATALOG_CHECKOUT
+env vars, running from inside an rhdh checkout, or a rhdh-plugin-catalog* sibling
+of the rhdh checkout. Explicit flags always win.
 
 Rebuild the gitlab-runner image for one RHDH stream and re-pin the dated
 runner tag in BOTH repos' .gitlab-ci.yml (both repos pin the runner, so
@@ -101,8 +106,26 @@ while [[ $# -gt 0 ]]; do
   shift 1
 done
 
-[[ -n "$RHDH_CHECKOUT" ]] || { usage; die "--rhdh is required"; }
-[[ -n "$CATALOG_CHECKOUT" ]] || { usage; die "--catalog /path/to/rhdh-plugin-catalog is required (both repos pin the runner and are re-pinned together)"; }
+# Defaults so a habitual run needs no paths: the RHDH_CHECKOUT and
+# RHDH_PLUGIN_CATALOG_CHECKOUT env vars, then $PWD when it is an rhdh
+# checkout, then a rhdh-plugin-catalog* sibling of the rhdh checkout.
+# Explicit flags always win.
+if [[ -z "${RHDH_CHECKOUT:-}" ]] && [[ -f "$PWD/build/containerfiles/gitlab-runner.Containerfile" ]]; then
+  RHDH_CHECKOUT="$PWD"
+fi
+if [[ -z "${CATALOG_CHECKOUT:-}" ]]; then
+  if [[ -n "${RHDH_CHECKOUT:-}" ]]; then
+    for sibling in "$(dirname "$RHDH_CHECKOUT")"/rhdh-plugin-catalog*; do
+      if [[ -f "$sibling/build/containerfiles/builder.Containerfile" ]]; then
+        CATALOG_CHECKOUT="$sibling"
+        break
+      fi
+    done
+  fi
+fi
+
+[[ -n "$RHDH_CHECKOUT" ]] || { usage; die "--rhdh is required (or run from an rhdh checkout, or set RHDH_CHECKOUT)"; }
+[[ -n "$CATALOG_CHECKOUT" ]] || { usage; die "--catalog /path/to/rhdh-plugin-catalog is required (both repos pin the runner and are re-pinned together; or set RHDH_PLUGIN_CATALOG_CHECKOUT, or place the checkout next to the rhdh one)"; }
 [[ -n "$STREAM" ]] || { usage; die "-b main|release-2.Y is required"; }
 [[ -d "$RHDH_CHECKOUT/build/containerfiles" ]] || die "not an rhdh checkout: $RHDH_CHECKOUT"
 CONTAINERFILE="$RHDH_CHECKOUT/build/containerfiles/gitlab-runner.Containerfile"
