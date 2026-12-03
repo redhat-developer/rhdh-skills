@@ -44,8 +44,14 @@ An example search:
 ```jql
 project = RHDHBUGS AND issuetype = Bug AND statusCategory != Done
 AND (labels IS EMPTY OR labels NOT IN ("rhdh-bug-triaged"))
-ORDER BY created ASC, key ASC
 ```
+
+The query keeps every eligible bug; the selection applies the priority order
+locally, so the fetch needs no particular ordering:
+
+- `RHDH-Customer`-labelled bugs first, oldest first;
+- then non-customer bugs with a Blocker, Critical or Major priority, newest first;
+- then the rest, oldest first. Ties break by Jira key.
 
 Include customer-related issues in this query.
 
@@ -54,7 +60,7 @@ python3 scripts/triage.py select --input export.json \
   --current-release "$CURRENT_RELEASE" --scope all-open --out sample.json
 ```
 
-- Select the five oldest eligible bugs, including assigned and customer-related bugs. Skip Done and previously labelled bugs. An offline export with an unreadable creation date sorts after dated bugs.
+- Select the five bugs first in the priority order: `RHDH-Customer`-labelled bugs oldest first, then non-customer Blocker/Critical/Major bugs newest first, then everything else oldest first — including assigned bugs. Skip Done and previously labelled bugs. An offline export with an unreadable creation date sorts after dated bugs within its tier.
 - Use `--all` for every eligible issue in a supplied batch export.
 
 Then build the comparison list — the open **and closed** bugs we will search
@@ -211,7 +217,7 @@ The root review index contains the handoff for each issue.
 
 ## 6. Finish the dry run
 
-Investigate each remaining uncertainty, exercise the available reproduction and prepare each supported local change. Record attempted checks and external blockers. Follow [the fix event and finish workflow](review-events.md) to validate every selected outcome and rebuild the queue. Report the root `START-HERE.md`, the tested proposals, the delivery holds and the next decision per bug. Jira and remote repositories remain read-only.
+Investigate each remaining uncertainty, exercise the available reproduction and prepare each supported local change — for bugs on the `RHDH Documentation` team, the supported local change is a suggested-fix Markdown or text file for the ticket, not a patch against a repository. Record attempted checks and external blockers. Follow [the fix event and finish workflow](review-events.md) to validate every selected outcome and rebuild the queue. Report the root `START-HERE.md`, the tested proposals, the delivery holds and the next decision per bug. Jira and remote repositories remain read-only.
 
 ## Propose missing Team and Components
 

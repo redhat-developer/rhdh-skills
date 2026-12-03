@@ -20,6 +20,7 @@ from .model import (
     normalize_issue,
     validate_issue_key,
 )
+from .selection import bug_priority_jqls, priority_tier
 
 
 class JiraAdapterError(RuntimeError):
@@ -106,6 +107,33 @@ def search_acli(
             raise JiraAdapterError("search limit must be positive")
         args.extend(["--limit", str(limit)])
     return parse_acli_json(_run_acli(args, timeout=timeout), allow_partial=limit is not None)
+
+
+def search_priority_ordered_bug_keys(*, timeout: int = 180) -> List[str]:
+    """Return the eligible RHDHBUGS keys in the triage priority order.
+
+    The ordering comes from three server-side-ordered partition queries (this
+    deployment refuses ``created`` in search output). Every returned row is
+    checked against its partition, and duplicates fail loudly, so a drift
+    between Jira's label/priority matching and the local classification can
+    never silently scramble the queue.
+    """
+    keys: List[str] = []
+    for jql, tier in bug_priority_jqls():
+        rows = search_acli(jql, timeout=timeout, fields="key,status,priority,labels")
+        for row in rows:
+            ticket = normalize_issue(row)
+            actual = priority_tier(ticket)
+            if actual != tier:
+                raise JiraAdapterError(
+                    f"{ticket.key} was returned by the tier-{tier} query but the "
+                    f"local classification reads it as tier {actual}; refusing to "
+                    "freeze a mis-ordered inventory"
+                )
+        keys.extend(row["key"] for row in rows)
+    if len(set(keys)) != len(keys):
+        raise JiraAdapterError("the tier queries returned duplicate keys")
+    return keys
 
 
 def view_acli(key: str, timeout: int = 60) -> Dict[str, Any]:

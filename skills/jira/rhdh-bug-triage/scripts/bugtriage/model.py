@@ -18,6 +18,10 @@ from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import urlsplit
 
 TRIAGED_LABEL = "rhdh-bug-triaged"
+# Bugs on this team ship fixes as a suggested-fix file attached to the Jira
+# ticket (the docs team works in AEM, not in GitHub repositories) and never
+# move Jira status.
+DOCS_TEAM = "RHDH Documentation"
 # The RHDH Jira priority scheme, plus the "Undefined" name Jira gives an unset
 # field. Triage suggests a level; it never edits one.
 PRIORITY_LEVELS = ("Blocker", "Critical", "Major", "Normal", "Minor")
@@ -53,6 +57,11 @@ JIRA_KEY_RE = re.compile(r"\b([A-Z][A-Z0-9_]*-\d+)\b")
 
 DONE_CATEGORIES = {"done", "closed", "complete", "completed"}
 DONE_STATUSES = {"closed", "done", "resolved", "released"}
+
+
+def is_docs_team(team: str) -> bool:
+    """True for bugs assigned to the RHDH Documentation team."""
+    return (team or "").strip().casefold() == DOCS_TEAM.casefold()
 
 
 def as_text(value: Any) -> str:

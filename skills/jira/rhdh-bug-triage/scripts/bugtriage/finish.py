@@ -11,7 +11,7 @@ from .comments import comment_footer, render_adf
 from .cycle import render_cycle_index
 from .events import required
 from .layout import refresh_review
-from .model import TRIAGED_LABEL, UNSET_PRIORITIES, as_text
+from .model import TRIAGED_LABEL, UNSET_PRIORITIES, as_text, is_docs_team
 from .policy import CLOSE_ACTIONS, _linked_text, is_upstream_repository, ref_link
 
 
@@ -335,6 +335,7 @@ def command_finish(args):
         if key not in findings or key in cases:
             raise ValueError("unexpected or duplicate issue: " + key)
         packet = findings[key]
+        docs_issue = is_docs_team(packet.get("team", ""))
         case = {
             field: required(row, field) for field in ("stage", "finding", "verification", "next")
         }
@@ -347,7 +348,33 @@ def command_finish(args):
             raise ValueError(f"{key} requires human classification review")
         fix_link = ""
         if stage == "patch":
-            if not any(
+            if docs_issue:
+                # The docs team works in AEM; the fix ships as a suggested-fix
+                # file attached to the ticket, never a pull request.
+                suggested = row.get("suggestedFix")
+                if not isinstance(suggested, str) or not suggested.strip():
+                    raise ValueError(
+                        f"{key} is on the RHDH Documentation team; the fix is suggested in "
+                        "a file attached to the Jira ticket, not a pull request. Supply "
+                        "suggestedFix with the path to the Markdown or text file inside "
+                        "the review directory instead of a patch receipt."
+                    )
+                target = (run / suggested).resolve()
+                if (
+                    Path(suggested).is_absolute()
+                    or not target.is_relative_to(run.resolve())
+                    or not target.is_file()
+                    or target.suffix.lower() not in {".md", ".txt"}
+                ):
+                    raise ValueError(
+                        f"{key} suggestedFix must name a Markdown or text file inside "
+                        "the review directory"
+                    )
+                case["proposedAttachment"] = {
+                    "path": target.relative_to(run.resolve()).as_posix(),
+                    "fileName": target.name,
+                }
+            elif not any(
                 (path.parent / "change.patch").is_file()
                 and json.loads(path.read_bytes()).get("outcome") == "review_patch"
                 for path in (run / "02-fixes/events" / key).glob("*/receipt.json")
@@ -673,7 +700,12 @@ def command_finish(args):
             )
         observed = packet.get("status") or "Unknown"
         transition = {"observed": observed, "applied": False}
-        if observed.casefold() == "in review":
+        if docs_issue:
+            transition["state"] = "no_action"
+            transition["reason"] = (
+                "on the RHDH Documentation team; status stays untouched and the fix ships as an attached file"
+            )
+        elif observed.casefold() == "in review":
             transition["state"] = "already_in_review"
         elif (
             case.get("proposedComment")

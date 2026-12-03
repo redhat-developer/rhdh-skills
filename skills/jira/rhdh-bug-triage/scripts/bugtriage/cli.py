@@ -30,6 +30,7 @@ from .jira import (
     export_from_acli,
     load_tickets_from_acli,
     search_acli,
+    search_priority_ordered_bug_keys,
     write_acli_probe,
 )
 from .layout import fix_outcome
@@ -48,7 +49,7 @@ from .run import (
     parse_as_of,
     run,
 )
-from .selection import Control, SelectionConfig
+from .selection import Control, SelectionConfig, bug_priority_jqls
 from .verification import collect_verification
 
 
@@ -166,13 +167,17 @@ def command_progress(args):
 
 def command_inventory(args):
     path = Path(args.out)
-    jql = (
-        default_jql()
-        if args.project == "RHDHBUGS"
-        else "project = RHDHSUPP AND statusCategory != Done ORDER BY updated ASC, key ASC"
-    )
-    rows = search_acli(jql, fields="key,status")
-    keys = [row["key"] for row in rows]
+    if args.project == "RHDHBUGS":
+        # The inventory orders keys across three server-side partitions;
+        # record them so the frozen order is reproducible from the file.
+        jql = "priority-ordered partitions: " + " ; ".join(
+            partition for partition, _ in bug_priority_jqls()
+        )
+        keys = search_priority_ordered_bug_keys()
+    else:
+        jql = "project = RHDHSUPP AND statusCategory != Done ORDER BY updated ASC, key ASC"
+        rows = search_acli(jql, fields="key,status")
+        keys = [row["key"] for row in rows]
     if len(set(keys)) != len(keys) or any(
         not re.fullmatch(args.project + r"-\d+", key) for key in keys
     ):
@@ -572,7 +577,7 @@ def command_check(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="triage",
-        description="Read-only oldest-first RHDHBUGS triage: select, collect, assess, report.",
+        description="Read-only priority-ordered RHDHBUGS triage: select, collect, assess, report.",
     )
     parser.add_argument("--version", action="version", version="rhdh-bug-triage policy 5")
     subparsers = parser.add_subparsers(dest="command", required=True)
