@@ -151,7 +151,7 @@ def reviewed_comments(event, key, inputs):
 
 
 def reviewed_publication(record, repository):
-    """A proposed Blocker/Critical backport ships with the primary PR.
+    """A proposed fix-versioned backport ships with the primary PR.
 
     The caller opens the backport PR; this records its URL, or the reason the
     branch cannot take it yet. A bare proposal is no longer a valid outcome.
@@ -174,24 +174,32 @@ def reviewed_publication(record, repository):
     raise ValueError("publication.status must be published or hold")
 
 
-def evidenced_backport(record, comments, docs, inputs, priority=""):
+def evidenced_backport(record, comments, docs, inputs, fix_versions=()):
     gate = required(record, "decision")
     if gate in {"skip", "undetermined"}:
         action, reason = backport_decision(record)
         return ("human_review" if action == "undetermined" else action), reason
     if gate not in {"assess", "propose"}:
         raise ValueError("invalid backport decision")
-    if str(priority or "").strip().casefold() not in {"blocker", "critical"}:
-        stated = str(priority or "").strip() or "not established"
+    versions = [str(v).strip() for v in fix_versions or () if str(v).strip()]
+    if not versions:
         return (
-            "human_review",
-            "Backports are proposed only for Blocker and Critical bugs; "
-            f"this bug's priority is {stated}. A release owner decides any exception.",
+            "skip",
+            "Backports are created only when the bug has Fix Versions set; "
+            "this bug has none. The fix lands on the repository's main branch.",
         )
     if record.get("supportStatus") == "unsupported":
-        return "skip", "Branch is outside the support window."
+        return (
+            "skip",
+            "The fix version points at a stream outside the support window; no backport PR. "
+            "Push back in the Jira draft with this reason.",
+        )
     if record.get("compatibility") == "breaking":
-        return "skip", "The proposed change would break compatibility on this branch."
+        return (
+            "skip",
+            "The backport would risk breaking compatibility on this branch; no backport PR. "
+            "Push back in the Jira draft with this reason.",
+        )
     if record.get("supportStatus") != "supported" or not str(
         record.get("supportSource") or ""
     ).startswith("https://"):
@@ -379,7 +387,11 @@ def dispatch(event, key, dest, inputs):
     run = inputs / required(event, "triageRun")
     packets = json.loads((run / "01-triage/audit/packets.json").read_bytes())
     finding = next((row for row in packets["packets"] if row["key"] == key), {})
-    bug_priority = str(finding.get("priority") or "").strip()
+    bug_fix_versions = [
+        str(v).strip()
+        for v in (finding.get("fixVersions") or [])
+        if isinstance(v, str) and v.strip()
+    ]
     if finding.get("investigation", {}).get("classification", {}).get("kind") in {
         "feature",
         "task",
@@ -444,7 +456,7 @@ def dispatch(event, key, dest, inputs):
     for number, decision in enumerate(decisions):
         branch = required(decision, "branch")
         action, reason = evidenced_backport(
-            decision, comments, docs_only, inputs, priority=bug_priority
+            decision, comments, docs_only, inputs, fix_versions=bug_fix_versions
         )
         publication = (
             reviewed_publication(decision, event["repository"]) if action == "propose" else None
