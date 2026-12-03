@@ -13,6 +13,14 @@ printf '%s\n' "${out}" | grep -q 'create-pr-mr.sh' || {
   echo "help missing usage" >&2
   exit 1
 }
+printf '%s\n' "${out}" | grep -q -- '--auto-merge' || {
+  echo "help missing --auto-merge" >&2
+  exit 1
+}
+printf '%s\n' "${out}" | grep -q -- '--no-auto-merge' || {
+  echo "help missing --no-auto-merge" >&2
+  exit 1
+}
 
 tmpdir=$(mktemp -d)
 trap 'rm -rf "${tmpdir}"' EXIT
