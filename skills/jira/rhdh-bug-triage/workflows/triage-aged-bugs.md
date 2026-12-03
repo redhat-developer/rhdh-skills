@@ -217,7 +217,7 @@ The root review index contains the handoff for each issue.
 
 ## 6. Finish the dry run
 
-Investigate each remaining uncertainty, exercise the available reproduction and prepare each supported local change. Record attempted checks and external blockers. Follow [the fix event and finish workflow](review-events.md) to validate every selected outcome and rebuild the queue. Report the root `START-HERE.md`, the tested proposals, the delivery holds and the next decision per bug. Jira and remote repositories remain read-only.
+Investigate each remaining uncertainty, exercise the available reproduction and prepare each supported local change — for bugs on the `RHDH Documentation` team, the supported local change is a suggested-fix Markdown or text file for the ticket, not a patch against a repository. Record attempted checks and external blockers. Follow [the fix event and finish workflow](review-events.md) to validate every selected outcome and rebuild the queue. Report the root `START-HERE.md`, the tested proposals, the delivery holds and the next decision per bug. Jira and remote repositories remain read-only.
 
 ## Propose missing Team and Components
 

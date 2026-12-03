@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from .model import load_export
+from .model import is_docs_team, load_export
 from .policy import is_upstream_repository
 from .report import now_iso, write_json
 from .run import build_sample_manifest, parse_as_of
@@ -387,6 +387,14 @@ def dispatch(event, key, dest, inputs):
     run = inputs / required(event, "triageRun")
     packets = json.loads((run / "01-triage/audit/packets.json").read_bytes())
     finding = next((row for row in packets["packets"] if row["key"] == key), {})
+    if is_docs_team(finding.get("team", "")):
+        raise ValueError(
+            f"{key} is on the RHDH Documentation team; the fix is delivered as a "
+            "Markdown or text file attached to the Jira ticket (the docs team works "
+            "in AEM, not in GitHub repositories), not as a pull request. Prepare "
+            "SUGGESTED-FIX.md in the case folder and record its path as "
+            "suggestedFix in the finish row instead."
+        )
     bug_fix_versions = [
         str(v).strip()
         for v in (finding.get("fixVersions") or [])

@@ -824,6 +824,7 @@ def write_phased_output(
             "packets": [
                 {
                     **packet.to_dict(),
+                    "team": tickets[packet.key].team,
                     "labels": tickets[packet.key].labels,
                     "fixVersions": tickets[packet.key].fix_versions,
                     "fixVersionsEmpty": tickets[packet.key].fix_versions_empty,

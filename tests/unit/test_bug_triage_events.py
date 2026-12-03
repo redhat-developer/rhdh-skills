@@ -682,3 +682,29 @@ def test_upstream_fix_is_attached_to_jira_not_proposed_as_pr(tmp_path, monkeypat
     assert not list((tmp_path / "run").rglob("BACKPORT*"))
     # RHDH release backports do not apply to an upstream patch.
     assert consume(tmp_path, {**event, "revision": "2", "backports": [{"branch": "master"}]}) == 2
+
+
+def test_fix_requested_is_refused_for_the_docs_team(tmp_path, capsys):
+    audit = tmp_path / "review/01-triage/audit"
+    audit.mkdir(parents=True)
+    (audit / "packets.json").write_text(
+        json.dumps(
+            {
+                "packets": [
+                    {
+                        "key": "RHDHBUGS-1",
+                        "team": "RHDH Documentation",
+                        "verdict": "still_valid",
+                    }
+                ]
+            }
+        )
+    )
+    event = dict(
+        type="fix.requested",
+        key="RHDHBUGS-1",
+        revision="1",
+        triageRun="review",
+    )
+    assert consume(tmp_path, event) == 2
+    assert "RHDH Documentation team" in capsys.readouterr().err
