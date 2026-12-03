@@ -44,14 +44,12 @@ SKILL=/path/to/installed/rhdh-base-images
 "${SKILL}/scripts/rebuildGitlabRunner.sh" \
   --rhdh /path/to/rhdh -b release-2.1 \
   --catalog /path/to/rhdh-plugin-catalog \
-  --bump-ci /path/to/rhdh --bump-ci /path/to/rhdh-plugin-catalog \
   --dry-run
 
 # real run: pin + build + push + re-pin both .gitlab-ci.yml files
 "${SKILL}/scripts/rebuildGitlabRunner.sh" \
   --rhdh /path/to/rhdh -b release-2.1 \
   --catalog /path/to/rhdh-plugin-catalog \
-  --bump-ci /path/to/rhdh --bump-ci /path/to/rhdh-plugin-catalog \
   --push
 ```
 
@@ -79,7 +77,6 @@ thin wrapper over the main script that pins the rhel9 builder repo, the
 "${SKILL}/scripts/rebuildGitlabRunner110.sh" \
   --rhdh /path/to/rhdh \   # checked out on rhdh-1.10-rhel-9
   --catalog /path/to/rhdh-plugin-catalog \   # same branch
-  --bump-ci /path/to/rhdh --bump-ci /path/to/rhdh-plugin-catalog \
   --push
 ```
 
@@ -111,8 +108,8 @@ token gets no auto-merge — merge it in the same session instead.
 
 **Both repos, same session, no exceptions.** Every stream you rebuild must
 end the session with rhdh *and* rhdh-plugin-catalog pinned to the same dated
-tag — pass both checkouts to `--bump-ci` (the script refuses a single-repo
-re-pin; there is no override) and open both MRs before doing
+tag — the script takes `--rhdh` and `--catalog` (both required) and re-pins
+both `.gitlab-ci.yml` files unconditionally; open both MRs before doing
 anything else. The 2.2 stream once landed only the rhdh side and the catalog
 ran a stale runner for a day before anyone noticed. Before ending the turn,
 verify per stream:

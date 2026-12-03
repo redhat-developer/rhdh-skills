@@ -26,19 +26,21 @@ BUILDER_DIGEST=""
 DATED_TAG=""
 DO_PUSH=0
 EXPIRES="150d"
-declare -a CI_CHECKOUTS=()
 
 usage() {
   cat <<EOF
-Usage: $0 --rhdh /path/to/rhdh -b main|release-2.Y [OPTIONS]
+Usage: $0 --rhdh /path/to/rhdh --catalog /path/to/rhdh-plugin-catalog -b main|release-2.Y [OPTIONS]
 
-Rebuild the gitlab-runner image for one RHDH stream and optionally re-pin
-.gitlab-ci.yml files to the new dated tag.
+Rebuild the gitlab-runner image for one RHDH stream and re-pin the dated
+runner tag in BOTH repos' .gitlab-ci.yml (both repos pin the runner, so
+they are always re-pinned together).
 
 Required:
   --rhdh PATH       rhdh checkout (holds build/containerfiles/gitlab-runner.Containerfile)
-  -b, --branch SEL  stream branch: main or release-2.Y (rhdh and rhdh-plugin-catalog
-                    must both have this branch checked out when --bump-ci is used)
+  --catalog PATH    rhdh-plugin-catalog checkout (build/containerfiles/builder.Containerfile
+                    is used for version auto-detect; its .gitlab-ci.yml is re-pinned)
+  -b, --branch SEL  stream branch: main or release-2.Y (both checkouts must
+                    have this branch checked out)
 
 Options:
   --builder-tag TAG  published builder tag to build from, e.g. 2.1-10;
@@ -50,10 +52,6 @@ Options:
                      default: read version="X.Y" from the plugin-catalog
                      builder.Containerfile on the branch, when --catalog is given
   --catalog PATH     rhdh-plugin-catalog checkout, used to auto-detect --version
-  --bump-ci PATH     rhdh-plugin-catalog and/or rhdh checkout(s) whose .gitlab-ci.yml
-                     image: line should be re-pinned to the new dated tag; repeatable.
-                     One checkout of EACH repo is required - both repos pin the
-                     runner, so a single-repo re-pin is always wrong
   --push             push the built tags (default: build locally only)
   --expires D        quay.expires-after label (default: ${EXPIRES})
   --no-open          do not open the quay tag pages in a browser when done
@@ -93,7 +91,6 @@ while [[ $# -gt 0 ]]; do
     '--builder-repo') BUILDER_REPO="$2"; shift 1;;
     '--version') STREAM_VERSION="$2"; shift 1;;
     '--catalog') CATALOG_CHECKOUT="$2"; shift 1;;
-    '--bump-ci') CI_CHECKOUTS+=("$2"); shift 1;;
     '--push') DO_PUSH=1;;
     '--expires') EXPIRES="$2"; shift 1;;
     '--no-open') NO_OPEN=1;;
@@ -105,10 +102,13 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ -n "$RHDH_CHECKOUT" ]] || { usage; die "--rhdh is required"; }
+[[ -n "$CATALOG_CHECKOUT" ]] || { usage; die "--catalog /path/to/rhdh-plugin-catalog is required (both repos pin the runner and are re-pinned together)"; }
 [[ -n "$STREAM" ]] || { usage; die "-b main|release-2.Y is required"; }
 [[ -d "$RHDH_CHECKOUT/build/containerfiles" ]] || die "not an rhdh checkout: $RHDH_CHECKOUT"
 CONTAINERFILE="$RHDH_CHECKOUT/build/containerfiles/gitlab-runner.Containerfile"
 [[ -f "$CONTAINERFILE" ]] || die "missing $CONTAINERFILE"
+[[ -f "$CATALOG_CHECKOUT/build/containerfiles/builder.Containerfile" ]] \
+  || die "not an rhdh-plugin-catalog checkout: $CATALOG_CHECKOUT (missing build/containerfiles/builder.Containerfile)"
 
 command -v skopeo >/dev/null 2>&1 || die "skopeo is required"
 command -v podman >/dev/null 2>&1 || die "podman is required"
@@ -130,27 +130,6 @@ for co in "$RHDH_CHECKOUT" "${CATALOG_CHECKOUT:-}"; do
   branch=$(git -C "$co" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "?")
   [[ "$branch" == "$STREAM" ]] || die "$co is on branch '$branch', not '$STREAM'; check out the stream branch first"
 done
-for co in "${CI_CHECKOUTS[@]}"; do
-  [[ -d "$co" ]] || continue
-  branch=$(git -C "$co" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "?")
-  [[ "$branch" == "$STREAM" ]] || die "$co is on branch '$branch', not '$STREAM'; check out the stream branch first"
-done
-
-# Guard: the runner is pinned by BOTH rhdh and rhdh-plugin-catalog on every
-# stream, so a rebuild must re-pin both in the same run; a single-repo re-pin
-# leaves the other repo's pipelines on the stale image (the 2.2 stream missed
-# its catalog pin this way). Classify each --bump-ci checkout and require one
-# of each repo; there is no override because both repos always pin it.
-bump_rhdh=0
-bump_catalog=0
-for co in "${CI_CHECKOUTS[@]}"; do
-  [[ -f "$co/build/containerfiles/gitlab-runner.Containerfile" ]] && bump_rhdh=1
-  { [[ -f "$co/build/containerfiles/builder.Containerfile" ]] || [[ -d "$co/overlay-repo" ]]; } && bump_catalog=1
-done
-if [[ ${#CI_CHECKOUTS[@]} -gt 0 ]]; then
-  [[ $bump_rhdh -eq 1 ]] || die "no rhdh checkout in --bump-ci (expected build/containerfiles/gitlab-runner.Containerfile); both repos pin the runner and must be re-pinned together"
-  [[ $bump_catalog -eq 1 ]] || die "no rhdh-plugin-catalog checkout in --bump-ci (expected build/containerfiles/builder.Containerfile or overlay-repo/); both repos pin the runner and must be re-pinned together"
-fi
 
 # Resolve the builder tag and digest.
 if [[ -z "$BUILDER_TAG" ]]; then
@@ -202,8 +181,8 @@ else
   log "not pushing (pass --push to publish)"
 fi
 
-# Re-pin .gitlab-ci.yml in the named checkouts.
-for co in "${CI_CHECKOUTS[@]}"; do
+# Re-pin .gitlab-ci.yml in both repos' checkouts.
+for co in "$RHDH_CHECKOUT" "$CATALOG_CHECKOUT"; do
   ci="$co/.gitlab-ci.yml"
   [[ -f "$ci" ]] || die "no .gitlab-ci.yml in $co"
   # Match the bare stream tag and any per-build derivative of it (dated
@@ -226,7 +205,7 @@ done
 # Guard: a SKIPPED checkout above means its pin did not advance; refuse to
 # end the run with rhdh and rhdh-plugin-catalog disagreeing on the runner tag.
 if [[ -z "${DRYRUN:-}" ]]; then
-  for co in "${CI_CHECKOUTS[@]}"; do
+  for co in "$RHDH_CHECKOUT" "$CATALOG_CHECKOUT"; do
     grep -q "image: ${RUNNER_REPO}:${DATED_TAG}" "$co/.gitlab-ci.yml" \
       || die "$co was not re-pinned to ${DATED_TAG}; fix its image: line so both repos agree on the runner tag"
   done
