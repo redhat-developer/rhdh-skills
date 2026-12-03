@@ -19,14 +19,12 @@ from .model import (
     TRIAGED_LABEL,
     Ticket,
     age_days,
-    normalize_issue,
     parse_datetime,
     validate_issue_key,
 )
 
 HIGH_PRIORITIES = {"blocker", "critical", "major"}
 _CUSTOMER_LABELS_FOLDED = {label.casefold() for label in CUSTOMER_LABELS}
-_PRIORITY_FIELDS = ("created", "priority", "labels")
 
 
 @dataclass
@@ -98,29 +96,33 @@ def selection_sort_key(ticket: Ticket):
     return (tier, created, int(ticket.key.split("-")[1]))
 
 
-def prioritize_issue_keys(issues: Iterable[Dict[str, object]]) -> List[str]:
-    """Order raw search rows (keys-only inventory path) into the priority order.
+def bug_priority_jqls():
+    """The eligible bug set as three disjoint, server-side-ordered partitions.
 
-    Fails loudly when a row cannot see the fields the ordering depends on, so a
-    deployment that cannot search priority, labels and created never silently
-    falls back to an arbitrary order.
+    Some Jira deployments refuse ``created`` in search output while honoring
+    ``ORDER BY created``, so the ordering for the keys-only inventory comes
+    from the query, one partition per tier. Concatenated in order, the keys
+    are in the triage priority sequence.
     """
-    records = list(issues)
-    missing = []
-    for record in records:
-        if not isinstance(record, dict):
-            raise ValueError("prioritization needs issue objects")
-        payload = record.get("fields") if isinstance(record.get("fields"), dict) else record
-        gaps = [name for name in _PRIORITY_FIELDS if name not in payload]
-        if gaps:
-            missing.append(str(record.get("key") or "<unknown>") + " (" + ", ".join(gaps) + ")")
-    if missing:
-        raise ValueError(
-            "the Jira search did not return the fields the priority order needs "
-            "(created, priority, labels); missing on: " + "; ".join(missing)
-        )
-    tickets = [normalize_issue(record) for record in records]
-    return [ticket.key for ticket in sorted(tickets, key=selection_sort_key)]
+    base = (
+        "project = RHDHBUGS AND issuetype = Bug AND statusCategory != Done "
+        'AND (labels IS EMPTY OR labels NOT IN ("rhdh-bug-triaged"))'
+    )
+    return [
+        (f'{base} AND labels = "RHDH-Customer" ORDER BY created ASC, key ASC', 0),
+        (
+            f'{base} AND (labels IS EMPTY OR labels NOT IN ("RHDH-Customer")) '
+            "AND priority in (Blocker, Critical, Major) "
+            "ORDER BY created DESC, key DESC",
+            1,
+        ),
+        (
+            f'{base} AND (labels IS EMPTY OR labels NOT IN ("RHDH-Customer")) '
+            "AND (priority IS EMPTY OR priority NOT IN (Blocker, Critical, Major)) "
+            "ORDER BY created ASC, key ASC",
+            2,
+        ),
+    ]
 
 
 def exclusion_reason(ticket: Ticket, *legacy_selection_args) -> str:

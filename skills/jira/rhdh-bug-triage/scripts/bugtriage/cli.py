@@ -30,6 +30,7 @@ from .jira import (
     export_from_acli,
     load_tickets_from_acli,
     search_acli,
+    search_priority_ordered_bug_keys,
     write_acli_probe,
 )
 from .layout import fix_outcome
@@ -41,7 +42,6 @@ from .model import (
 )
 from .report import now_iso, write_json
 from .run import (
-    BUG_INVENTORY_FIELDS,
     RunConfig,
     RunError,
     build_sample_manifest,
@@ -49,7 +49,7 @@ from .run import (
     parse_as_of,
     run,
 )
-from .selection import Control, SelectionConfig, prioritize_issue_keys
+from .selection import Control, SelectionConfig, bug_priority_jqls
 from .verification import collect_verification
 
 
@@ -168,9 +168,12 @@ def command_progress(args):
 def command_inventory(args):
     path = Path(args.out)
     if args.project == "RHDHBUGS":
-        jql = default_jql()
-        rows = search_acli(jql, fields=BUG_INVENTORY_FIELDS)
-        keys = prioritize_issue_keys(rows)
+        # The inventory orders keys across three server-side partitions;
+        # record them so the frozen order is reproducible from the file.
+        jql = "priority-ordered partitions: " + " ; ".join(
+            partition for partition, _ in bug_priority_jqls()
+        )
+        keys = search_priority_ordered_bug_keys()
     else:
         jql = "project = RHDHSUPP AND statusCategory != Done ORDER BY updated ASC, key ASC"
         rows = search_acli(jql, fields="key,status")

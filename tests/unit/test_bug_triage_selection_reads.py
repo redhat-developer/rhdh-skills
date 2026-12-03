@@ -64,32 +64,80 @@ def select(records, **config):
     )
 
 
-def test_prioritize_issue_keys_orders_rows_and_fails_loudly_on_missing_fields():
-    from bugtriage.selection import prioritize_issue_keys
+def test_search_priority_ordered_bug_keys_partitions_and_fails_loudly(monkeypatch):
+    from bugtriage import jira
 
-    recent = AS_OF.isoformat()
-    old = (AS_OF - timedelta(days=30)).isoformat()
-    rows = [
-        {
-            "key": "RHDHBUGS-4",
-            "fields": {"created": recent, "priority": {"name": "Normal"}, "labels": []},
-        },
-        {
-            "key": "RHDHBUGS-1",
-            "fields": {"created": old, "priority": {"name": "Normal"}, "labels": ["RHDH-Customer"]},
-        },
-        {
-            "key": "RHDHBUGS-3",
-            "fields": {"created": recent, "priority": {"name": "Blocker"}, "labels": []},
-        },
-        {
-            "key": "RHDHBUGS-2",
-            "fields": {"created": recent, "priority": {"name": "Normal"}, "labels": []},
-        },
+    rows = {
+        "tier0": [
+            {
+                "key": "RHDHBUGS-5",
+                "fields": {
+                    "labels": ["RHDH-Customer"],
+                    "priority": {"name": "Minor"},
+                    "status": {"name": "Backlog", "statusCategory": {"name": "To Do"}},
+                },
+            },
+        ],
+        "tier1": [
+            {
+                "key": "RHDHBUGS-8",
+                "fields": {
+                    "labels": [],
+                    "priority": {"name": "Blocker"},
+                    "status": {"name": "Backlog", "statusCategory": {"name": "To Do"}},
+                },
+            },
+            {
+                "key": "RHDHBUGS-6",
+                "fields": {
+                    "labels": [],
+                    "priority": {"name": "Major"},
+                    "status": {"name": "Backlog", "statusCategory": {"name": "To Do"}},
+                },
+            },
+        ],
+        "tier2": [
+            {
+                "key": "RHDHBUGS-2",
+                "fields": {
+                    "labels": [],
+                    "priority": {"name": "Normal"},
+                    "status": {"name": "Backlog", "statusCategory": {"name": "To Do"}},
+                },
+            },
+        ],
+    }
+    partitions = [("tier0", 0), ("tier1", 1), ("tier2", 2)]
+    monkeypatch.setattr(
+        "bugtriage.jira.bug_priority_jqls",
+        lambda: list(partitions),
+    )
+    monkeypatch.setattr(jira, "search_acli", lambda jql, **kwargs: [dict(r) for r in rows[jql]])
+    assert jira.search_priority_ordered_bug_keys() == [
+        "RHDHBUGS-5",
+        "RHDHBUGS-8",
+        "RHDHBUGS-6",
+        "RHDHBUGS-2",
     ]
-    assert prioritize_issue_keys(rows) == ["RHDHBUGS-1", "RHDHBUGS-3", "RHDHBUGS-2", "RHDHBUGS-4"]
-    with pytest.raises(ValueError, match="priority order"):
-        prioritize_issue_keys([{"key": "RHDHBUGS-9"}])
+
+    def mismatch(jql, **kwargs):
+        if jql == "tier1":
+            # Classifies as tier 0 but is returned by the tier1 query.
+            return [
+                {
+                    "key": "RHDHBUGS-9",
+                    "fields": {
+                        "labels": ["RHDH-Customer"],
+                        "priority": {"name": "Blocker"},
+                        "status": {"name": "Backlog", "statusCategory": {"name": "To Do"}},
+                    },
+                }
+            ]
+        return []
+
+    monkeypatch.setattr(jira, "search_acli", mismatch)
+    with pytest.raises(jira.JiraAdapterError, match="mis-ordered"):
+        jira.search_priority_ordered_bug_keys()
 
 
 @pytest.mark.parametrize("versions", [[], None, [{"name": "2.1.0"}], [{"name": "1.x"}]])

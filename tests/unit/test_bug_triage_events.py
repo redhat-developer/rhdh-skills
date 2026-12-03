@@ -245,21 +245,7 @@ def test_inventory_batches_and_progress(tmp_path, monkeypatch, capsys):
     from bugtriage import cli
 
     keys = [f"RHDHBUGS-{number}" for number in range(1, 8)]
-    monkeypatch.setattr(
-        cli,
-        "search_acli",
-        lambda jql, fields: [
-            {
-                "key": k,
-                "fields": {
-                    "created": "2023-01-01T00:00:00Z",
-                    "priority": {"name": "Normal"},
-                    "labels": [],
-                },
-            }
-            for k in keys
-        ],
-    )
+    monkeypatch.setattr(cli, "search_priority_ordered_bug_keys", lambda: keys)
     fetched = []
 
     def fetch(jql, field_names):
@@ -479,21 +465,7 @@ def test_next_resumes_until_finish_then_advances(tmp_path, monkeypatch, capsys, 
 
     keys = [f"RHDHBUGS-{i}" for i in range(1, 11)]
     live = list(keys)
-    monkeypatch.setattr(
-        cycle,
-        "search_acli",
-        lambda *a, **kw: [
-            {
-                "key": k,
-                "fields": {
-                    "created": "2023-01-01T00:00:00Z",
-                    "priority": {"name": "Normal"},
-                    "labels": [],
-                },
-            }
-            for k in live
-        ],
-    )
+    monkeypatch.setattr(cycle, "search_priority_ordered_bug_keys", lambda: live)
     fetched = []
 
     def fetch(jql, **kwargs):

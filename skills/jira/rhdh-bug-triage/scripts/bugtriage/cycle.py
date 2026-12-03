@@ -8,18 +8,12 @@ import re
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
-from .jira import export_from_acli, search_acli
+from .jira import export_from_acli, search_priority_ordered_bug_keys
 from .model import DEFAULT_SAMPLE_SIZE, normalize_export
 from .report import now_iso
 from .review_queue import batch_counts, exclusion_lines
-from .run import (
-    BUG_INVENTORY_FIELDS,
-    RunError,
-    build_sample_manifest,
-    default_jql,
-    parse_as_of,
-)
-from .selection import SelectionConfig, prioritize_issue_keys
+from .run import RunError, build_sample_manifest, parse_as_of
+from .selection import SelectionConfig, bug_priority_jqls
 
 
 def _publish(path, data):
@@ -191,11 +185,13 @@ def _resume(root, private, release, source, field_names):
     else:
         if first.exists():
             raise RunError("supply the original --inventory when adopting an existing review")
-        jql = default_jql()
+        jql = "priority-ordered partitions: " + " ; ".join(
+            partition for partition, _ in bug_priority_jqls()
+        )
         data = json.dumps(
             {
                 "project": "RHDHBUGS",
-                "keys": prioritize_issue_keys(search_acli(jql, fields=BUG_INVENTORY_FIELDS)),
+                "keys": search_priority_ordered_bug_keys(),
                 "jql": jql,
                 "observedAt": now_iso(),
             },
@@ -251,7 +247,7 @@ def _resume(root, private, release, source, field_names):
         if new_inventory and not queue["batches"]:
             live = keys
         else:
-            live = prioritize_issue_keys(search_acli(default_jql(), fields=BUG_INVENTORY_FIELDS))
+            live = search_priority_ordered_bug_keys()
         if len(set(live)) != len(live) or not all(re.fullmatch(r"RHDHBUGS-\d+", k) for k in live):
             raise RunError("invalid live queue")
         held = set(queue["held"]).intersection(live)
