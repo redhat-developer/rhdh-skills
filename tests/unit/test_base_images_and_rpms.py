@@ -1344,13 +1344,13 @@ class TestGoDirectiveReleaseBranchScope:
         """A proxy hiccup on the first attempts must not cost the bump."""
         script = (
             "calls=0\n"
-            "log() { echo \"log: $*\"; }\n"
+            'log() { echo "log: $*"; }\n'
             "sleep() { :; }\n"
             "go_mod_tidy_once() { calls=$((calls + 1)); "
             "if [ \"$calls\" -lt 3 ]; then echo 'stream error' >&2; return 1; fi; }\n"
             + _extract_bash_function(MAIN_SCRIPT, "go_mod_tidy")
             + "\ngo_mod_tidy img /repo; rc=$?; "
-            + "[ \"$calls\" -eq 3 ] && [ \"$rc\" -eq 0 ]\n"
+            + '[ "$calls" -eq 3 ] && [ "$rc" -eq 0 ]\n'
         )
         result = subprocess.run(
             ["bash", "-c", script],
@@ -1365,11 +1365,11 @@ class TestGoDirectiveReleaseBranchScope:
     def test_go_mod_tidy_reports_last_failure(self) -> None:
         """Every attempt failing logs the output instead of swallowing it."""
         script = (
-            "log() { echo \"log: $*\"; }\n"
+            'log() { echo "log: $*"; }\n'
             "sleep() { :; }\n"
             "go_mod_tidy_once() { echo 'stream error: x/net zip' >&2; return 1; }\n"
             + _extract_bash_function(MAIN_SCRIPT, "go_mod_tidy")
-            + "\ngo_mod_tidy img /repo; rc=$?; [ \"$rc\" -eq 1 ]\n"
+            + '\ngo_mod_tidy img /repo; rc=$?; [ "$rc" -eq 1 ]\n'
         )
         result = subprocess.run(
             ["bash", "-c", script],
