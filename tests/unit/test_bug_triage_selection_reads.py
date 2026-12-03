@@ -64,13 +64,85 @@ def select(records, **config):
     )
 
 
+def test_prioritize_issue_keys_orders_rows_and_fails_loudly_on_missing_fields():
+    from bugtriage.selection import prioritize_issue_keys
+
+    recent = AS_OF.isoformat()
+    old = (AS_OF - timedelta(days=30)).isoformat()
+    rows = [
+        {
+            "key": "RHDHBUGS-4",
+            "fields": {"created": recent, "priority": {"name": "Normal"}, "labels": []},
+        },
+        {
+            "key": "RHDHBUGS-1",
+            "fields": {"created": old, "priority": {"name": "Normal"}, "labels": ["RHDH-Customer"]},
+        },
+        {
+            "key": "RHDHBUGS-3",
+            "fields": {"created": recent, "priority": {"name": "Blocker"}, "labels": []},
+        },
+        {
+            "key": "RHDHBUGS-2",
+            "fields": {"created": recent, "priority": {"name": "Normal"}, "labels": []},
+        },
+    ]
+    assert prioritize_issue_keys(rows) == ["RHDHBUGS-1", "RHDHBUGS-3", "RHDHBUGS-2", "RHDHBUGS-4"]
+    with pytest.raises(ValueError, match="priority order"):
+        prioritize_issue_keys([{"key": "RHDHBUGS-9"}])
+
+
 @pytest.mark.parametrize("versions", [[], None, [{"name": "2.1.0"}], [{"name": "1.x"}]])
 def test_affected_version_does_not_filter_the_queue(versions):
     selected, excluded, _ = select([issue(versions=versions, created=AS_OF.isoformat())])
     assert len(selected) == 1 and not excluded
 
 
-def test_oldest_first_skips_triaged_and_non_bug_records():
+def test_customer_label_outranks_priority_and_high_priority_newest_first():
+    old = (AS_OF - timedelta(days=30)).isoformat()
+    recent = AS_OF.isoformat()
+    rows = [
+        issue("RHDHBUGS-8", created=recent, priority="Blocker"),
+        issue("RHDHBUGS-5", created=old, labels=["RHDH-Customer"], priority="Minor"),
+        issue("RHDHBUGS-6", created=recent, priority="Major"),
+        issue("RHDHBUGS-7", created=old, priority="Major"),
+        issue("RHDHBUGS-9", created=recent, labels=["rhdh-customer"], priority="Minor"),
+        issue("RHDHBUGS-2", created=old, priority="Normal"),
+        issue("RHDHBUGS-3", created=old, priority="Undefined"),
+    ]
+    selected, _, eligible = select(rows, size=7)
+    assert eligible == 7
+    assert [s.ticket.key for s in selected] == [
+        # Customer-labelled first, oldest first (label match is case-insensitive).
+        "RHDHBUGS-5",
+        "RHDHBUGS-9",
+        # Non-customer Blocker/Critical/Major next, newest first, ties by key.
+        "RHDHBUGS-6",
+        "RHDHBUGS-8",
+        "RHDHBUGS-7",
+        # The rest last, oldest first, ties by key.
+        "RHDHBUGS-2",
+        "RHDHBUGS-3",
+    ]
+
+
+def test_unreadable_creation_date_sorts_last_within_its_tier():
+    rows = [
+        issue("RHDHBUGS-1", created="unreadable", labels=["RHDH-Customer"]),
+        issue("RHDHBUGS-2", created=AS_OF.isoformat(), labels=["RHDH-Customer"]),
+        issue("RHDHBUGS-3", created="unreadable", priority="Critical"),
+        issue("RHDHBUGS-4", created=AS_OF.isoformat(), priority="Critical"),
+    ]
+    selected, _, _ = select(rows, size=4)
+    assert [s.ticket.key for s in selected] == [
+        "RHDHBUGS-2",
+        "RHDHBUGS-1",
+        "RHDHBUGS-4",
+        "RHDHBUGS-3",
+    ]
+
+
+def test_priority_order_skips_triaged_and_non_bug_records():
     rows = [
         issue("RHDHBUGS-10", created=AS_OF.isoformat(), assignee=None, priority="Critical"),
         issue("RHDHBUGS-2", created=AS_OF.isoformat(), assignee="someone", priority="Minor"),
@@ -79,7 +151,9 @@ def test_oldest_first_skips_triaged_and_non_bug_records():
         issue("RHDHBUGS-3", issuetype={"name": "Task"}),
     ]
     selected, excluded, _ = select(rows)
-    assert [s.ticket.key for s in selected] == ["RHDHBUGS-4", "RHDHBUGS-2", "RHDHBUGS-10"]
+    # Non-customer Blocker/Critical bugs come first, newest first; the Minor
+    # bug follows in the rest tier, oldest first.
+    assert [s.ticket.key for s in selected] == ["RHDHBUGS-10", "RHDHBUGS-4", "RHDHBUGS-2"]
     assert {s["key"] for s in excluded} == {"RHDHBUGS-1", "RHDHBUGS-3"}
 
 

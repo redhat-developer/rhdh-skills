@@ -1,4 +1,4 @@
-"""Resume unfinished work or reserve the oldest eligible bugs from Jira."""
+"""Resume unfinished work or reserve the next eligible bugs from Jira."""
 
 import fcntl
 import hashlib
@@ -12,8 +12,14 @@ from .jira import export_from_acli, search_acli
 from .model import DEFAULT_SAMPLE_SIZE, normalize_export
 from .report import now_iso
 from .review_queue import batch_counts, exclusion_lines
-from .run import RunError, build_sample_manifest, default_jql, parse_as_of
-from .selection import SelectionConfig
+from .run import (
+    BUG_INVENTORY_FIELDS,
+    RunError,
+    build_sample_manifest,
+    default_jql,
+    parse_as_of,
+)
+from .selection import SelectionConfig, prioritize_issue_keys
 
 
 def _publish(path, data):
@@ -189,7 +195,7 @@ def _resume(root, private, release, source, field_names):
         data = json.dumps(
             {
                 "project": "RHDHBUGS",
-                "keys": [row["key"] for row in search_acli(jql, fields="key,status")],
+                "keys": prioritize_issue_keys(search_acli(jql, fields=BUG_INVENTORY_FIELDS)),
                 "jql": jql,
                 "observedAt": now_iso(),
             },
@@ -238,13 +244,14 @@ def _resume(root, private, release, source, field_names):
         if not _finished(review, batch, digest, bool(source)):
             break
     else:
-        # Jira orders the full eligible list, so a newly eligible older issue
-        # goes ahead of newer work. A ticket leaving this query releases the
-        # local hold; if it later returns it can be reviewed again.
+        # The live list carries the priority order, so a newly eligible
+        # high-priority or customer-labelled issue takes its tier's place.
+        # A ticket leaving this query releases the local hold; if it later
+        # returns it can be reviewed again.
         if new_inventory and not queue["batches"]:
             live = keys
         else:
-            live = [row["key"] for row in search_acli(default_jql(), fields="key,status")]
+            live = prioritize_issue_keys(search_acli(default_jql(), fields=BUG_INVENTORY_FIELDS))
         if len(set(live)) != len(live) or not all(re.fullmatch(r"RHDHBUGS-\d+", k) for k in live):
             raise RunError("invalid live queue")
         held = set(queue["held"]).intersection(live)

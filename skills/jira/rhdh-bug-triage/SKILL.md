@@ -3,7 +3,7 @@ name: rhdh-bug-triage
 description: >-
   Investigates picked RHDHBUGS bugs and drafts the verdict, cited evidence,
   current-release validation or honest uncertainty, a fix plan, and the exact
-  local Jira comment for each bug. Use for "triage aged bugs". Reviews open, untriaged RHDHBUGS issues oldest first, five per batch. Prepares local fix and backport proposals; a write-enabled fix run publishes Blocker and Critical backports with the primary PR. Jira and shared repositories stay read-only unless a fix run is explicitly authorized.
+  local Jira comment for each bug. Use for "triage aged bugs". Reviews open, untriaged RHDHBUGS issues five per batch: RHDH-Customer-labelled bugs oldest first, then non-customer Blocker/Critical/Major bugs newest first, then the rest oldest first. Prepares local fix and backport proposals; a write-enabled fix run publishes Blocker and Critical backports with the primary PR. Jira and shared repositories stay read-only unless a fix run is explicitly authorized.
 ---
 
 # Triage open RHDH bugs
@@ -126,7 +126,7 @@ Run `python3 scripts/triage.py` from the installed skill directory. The
   Pass `--require-investigation --require-fix-plan` on a full run. Continue
   through local verification and `finish` for every selected bug.
 
-Review open RHDHBUGS bugs in creation order, breaking ties by Jira key. There is no minimum age. Include bugs across all affected versions, priorities, assignees and teams. Skip bugs carrying `rhdh-bug-triaged`. Finish the current five before refreshing the eligible Jira list. A completed investigation, including a blocked one with an evidenced handoff, proposes adding this label. Preserve other labels, including `rhdh-bug-needs-cluster`. Both label operations are local previews. For authorized posting after labels have been applied, follow the `appliedLabels` instructions in [review events](workflows/review-events.md) to render the verified label state in the comment.
+Review open RHDHBUGS bugs in the priority order: bugs carrying the `RHDH-Customer` label first, oldest first; then non-customer bugs with a Blocker, Critical or Major priority, newest first; then everything else, oldest first. Break ties by Jira key. There is no minimum age. Include bugs across all affected versions, priorities, assignees and teams. Skip bugs carrying `rhdh-bug-triaged`. Finish the current five before refreshing the eligible Jira list. A completed investigation, including a blocked one with an evidenced handoff, proposes adding this label. Preserve other labels, including `rhdh-bug-needs-cluster`. Both label operations are local previews. For authorized posting after labels have been applied, follow the `appliedLabels` instructions in [review events](workflows/review-events.md) to render the verified label state in the comment.
 
 When asking someone to reproduce an issue, supply `reproductionSteps` in the finish result. Use ordered instructions: name the reported version and setup, the trigger, the expected result and the reported symptom. Then ask for the same test on the exact current release verified for the run, under equivalent starting conditions. State what to record for each version. If the original version or steps are missing, ask the reporter for them instead of guessing.
 

@@ -93,6 +93,13 @@ def default_jql(aged_days=None, scope="all-open") -> str:
     )
 
 
+# Fields the keys-only inventory must see to order bugs into the triage
+# priority sequence (customer-labelled oldest first, then high-priority
+# non-customer newest first). Selection re-orders full reads itself; this
+# keeps the frozen queue order identical.
+BUG_INVENTORY_FIELDS = "key,status,priority,labels,created"
+
+
 def parse_as_of(value: str) -> datetime:
     if not value:
         return datetime.now(timezone.utc)

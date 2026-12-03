@@ -1,21 +1,32 @@
-"""Select open, untriaged bugs in creation order."""
+"""Select open, untriaged bugs in the triage priority order.
+
+RHDH-Customer-labelled bugs come first, oldest first. Non-customer bugs with a
+Blocker, Critical or Major priority come next, newest first. Everything else
+follows, oldest first. Ties break by Jira key.
+"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Dict, Iterable, List, Optional
 
 from .model import (
+    CUSTOMER_LABELS,
     DEFAULT_AGED_DAYS,
     DEFAULT_SAMPLE_SIZE,
     DEFAULT_SEED,
     TRIAGED_LABEL,
     Ticket,
     age_days,
+    normalize_issue,
     parse_datetime,
     validate_issue_key,
 )
+
+HIGH_PRIORITIES = {"blocker", "critical", "major"}
+_CUSTOMER_LABELS_FOLDED = {label.casefold() for label in CUSTOMER_LABELS}
+_PRIORITY_FIELDS = ("created", "priority", "labels")
 
 
 @dataclass
@@ -62,6 +73,54 @@ def stratum_of(ticket: Ticket) -> str:
     if ticket.components:
         return ticket.components[0]
     return "Unowned"
+
+
+def priority_tier(ticket: Ticket) -> int:
+    """0 = customer-labelled, 1 = non-customer high priority, 2 = the rest."""
+    labels = {label.casefold() for label in ticket.labels}
+    if labels & _CUSTOMER_LABELS_FOLDED:
+        return 0
+    if ticket.priority.strip().casefold() in HIGH_PRIORITIES:
+        return 1
+    return 2
+
+
+def selection_sort_key(ticket: Ticket):
+    """Order the eligible population; unreadable dates sort last in every tier."""
+    tier = priority_tier(ticket)
+    parsed = parse_datetime(ticket.created)
+    if parsed is None:
+        created = float("inf")
+    elif tier == 1:
+        created = -parsed.timestamp()
+    else:
+        created = parsed.timestamp()
+    return (tier, created, int(ticket.key.split("-")[1]))
+
+
+def prioritize_issue_keys(issues: Iterable[Dict[str, object]]) -> List[str]:
+    """Order raw search rows (keys-only inventory path) into the priority order.
+
+    Fails loudly when a row cannot see the fields the ordering depends on, so a
+    deployment that cannot search priority, labels and created never silently
+    falls back to an arbitrary order.
+    """
+    records = list(issues)
+    missing = []
+    for record in records:
+        if not isinstance(record, dict):
+            raise ValueError("prioritization needs issue objects")
+        payload = record.get("fields") if isinstance(record.get("fields"), dict) else record
+        gaps = [name for name in _PRIORITY_FIELDS if name not in payload]
+        if gaps:
+            missing.append(str(record.get("key") or "<unknown>") + " (" + ", ".join(gaps) + ")")
+    if missing:
+        raise ValueError(
+            "the Jira search did not return the fields the priority order needs "
+            "(created, priority, labels); missing on: " + "; ".join(missing)
+        )
+    tickets = [normalize_issue(record) for record in records]
+    return [ticket.key for ticket in sorted(tickets, key=selection_sort_key)]
 
 
 def exclusion_reason(ticket: Ticket, *legacy_selection_args) -> str:
@@ -111,12 +170,7 @@ def select_sample(
             continue
         eligible.append(ticket)
 
-    eligible.sort(
-        key=lambda t: (
-            parse_datetime(t.created) or datetime.max.replace(tzinfo=timezone.utc),
-            int(t.key.split("-")[1]),
-        )
-    )
+    eligible.sort(key=selection_sort_key)
     candidates = [t for t in eligible if t.key not in control_keys]
     if not config.all_tickets:
         candidates = candidates[: config.size]
