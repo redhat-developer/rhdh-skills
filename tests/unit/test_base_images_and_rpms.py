@@ -1127,7 +1127,11 @@ class TestGoModTidyContainerFree:
         return layer
 
     def test_go_toolchain_root_from_image_extracts_goroot(self, tmp_path: Path) -> None:
-        function = _extract_bash_function(MAIN_SCRIPT, "go_toolchain_root_from_image")
+        function = (
+            _extract_bash_function(MAIN_SCRIPT, "image_extract_paths")
+            + "\n"
+            + (_extract_bash_function(MAIN_SCRIPT, "go_toolchain_root_from_image"))
+        )
         bin_dir = tmp_path / "bin"
         bin_dir.mkdir()
         layer = self._make_golang_layer(tmp_path / "layer-root")
@@ -1150,7 +1154,11 @@ class TestGoModTidyContainerFree:
     def test_go_toolchain_root_from_image_rejects_image_without_golang(
         self, tmp_path: Path
     ) -> None:
-        function = _extract_bash_function(MAIN_SCRIPT, "go_toolchain_root_from_image")
+        function = (
+            _extract_bash_function(MAIN_SCRIPT, "image_extract_paths")
+            + "\n"
+            + (_extract_bash_function(MAIN_SCRIPT, "go_toolchain_root_from_image"))
+        )
         bin_dir = tmp_path / "bin"
         bin_dir.mkdir()
         empty_layer = tmp_path / "layer.tar"
@@ -1171,7 +1179,11 @@ class TestGoModTidyContainerFree:
 
     def test_go_mod_tidy_runs_native_extracted_go_first(self, tmp_path: Path) -> None:
         """The extracted toolset go runs natively, before any runtime fallback."""
-        extract_fn = _extract_bash_function(MAIN_SCRIPT, "go_toolchain_root_from_image")
+        extract_fn = (
+            _extract_bash_function(MAIN_SCRIPT, "image_extract_paths")
+            + "\n"
+            + (_extract_bash_function(MAIN_SCRIPT, "go_toolchain_root_from_image"))
+        )
         tidy_fn = _extract_bash_function(MAIN_SCRIPT, "go_mod_tidy")
         bin_dir = tmp_path / "bin"
         bin_dir.mkdir()

@@ -784,16 +784,22 @@ rhdh_nodejs_builder_image() {
         | grep -v minimal | head -1 | awk '{print $2}'
 }
 
-# Container-free node version: extract the image's rpmdb the same way
-# rpm-lockfile-prototype does (skopeo copy to a dir: layout, untar the known
-# rpmdb locations from every layer in manifest order) and query it with the
-# local rpm. CI runner pods cannot start any container (crun: mount proc:
-# Permission denied, RHIDP-18915), so this is the primary source and the
-# podman path below stays only as a fallback for runtime-capable hosts.
-node_version_from_image_rpmdb() {
-    local image="$1" inspect_ref tmp dest dbdir version digest candidate
+# Copy an image to a dir: layout with skopeo and untar the given --wildcards
+# patterns from every layer in manifest order, so later layers overwrite
+# earlier ones, matching how the container filesystem is assembled. Prints the
+# extraction root on success (the caller owns cleanup); returns 1 when the
+# copy or the manifest read fails, cleaning up after itself.
+# CI runner pods cannot start any container (crun: mount proc: Permission
+# denied, RHIDP-18915), so image contents — the node rpmdb, the go-toolset
+# GOROOT — are read this way instead of running a container.
+image_extract_paths() {
+    local image="$1"
+    shift
+    local -a wildcards=("$@")
+    local inspect_ref tmp dest digest
     command -v skopeo >/dev/null 2>&1 || return 1
-    command -v rpm >/dev/null 2>&1 || return 1
+    command -v jq >/dev/null 2>&1 || return 1
+    command -v tar >/dev/null 2>&1 || return 1
     # skopeo rejects tag@digest refs; FROM lines carry digests
     inspect_ref=$(printf '%s' "${image}" | sed -E 's/:[^:@/]+(@sha256:[0-9a-f]+)$/\1/')
     tmp=$(mktemp -d)
@@ -802,14 +808,23 @@ node_version_from_image_rpmdb() {
         rm -rf "${tmp}" "${dest}"
         return 1
     fi
-    # extract in manifest order so later layers overwrite earlier ones,
-    # matching how the container filesystem is assembled
     while IFS= read -r digest; do
         [[ -f "${tmp}/${digest}" ]] || continue
-        tar -xf "${tmp}/${digest}" -C "${dest}" \
-            --wildcards '*var/lib/rpm*' '*usr/lib/sysimage/rpm*' 2>/dev/null || true
+        tar -xf "${tmp}/${digest}" -C "${dest}" --wildcards "${wildcards[@]}" 2>/dev/null || true
     done < <(jq -r '.layers[].digest | split(":")[1]' "${tmp}/manifest.json" 2>/dev/null)
     rm -rf "${tmp}"
+    printf '%s\n' "${dest}"
+}
+
+# Container-free node version: extract the image's rpmdb (see
+# image_extract_paths) and query it with the local rpm. This is the primary
+# source and the podman path below stays only as a fallback for
+# runtime-capable hosts.
+node_version_from_image_rpmdb() {
+    local image="$1" dest dbdir version candidate
+    command -v rpm >/dev/null 2>&1 || return 1
+    dest=$(image_extract_paths "${image}" '*var/lib/rpm*' '*usr/lib/sysimage/rpm*') || return 1
+    [[ -n "${dest}" ]] || return 1
     # ubi10 keeps the rpmdb under usr/lib/sysimage/rpm; ubi9 under var/lib/rpm
     dbdir=""
     for candidate in "${dest}/var/lib/rpm" "${dest}/usr/lib/sysimage/rpm"; do
@@ -1525,35 +1540,16 @@ go_version_gte() {
     [[ "$(printf '%s\n%s\n' "${left}" "${right}" | sort -V | tail -n1)" == "${left}" ]]
 }
 
-# Extract the go-toolset image's GOROOT without a container runtime: skopeo
-# copy to a dir: layout, untar usr/lib/golang from every layer in manifest
-# order — the same approach that made the node version probe runtime-free.
-# CI runner pods cannot start any container (crun: mount `proc` to `proc`:
-# Permission denied, RHIDP-18915), so go mod tidy runs this tree natively
-# and the podman path below stays only as a fallback for runtime-capable
-# hosts. Prints the extracted root directory on success; the caller owns
-# cleanup.
+# Extract the go-toolset image's GOROOT without a container runtime (see
+# image_extract_paths): untar usr/lib/golang and hand the tree to go mod tidy,
+# which runs it natively because CI runner pods cannot start any container
+# (crun: mount `proc` to `proc`: Permission denied, RHIDP-18915). Prints the
+# extracted root directory on success; the caller owns cleanup.
 go_toolchain_root_from_image() {
-    local image="$1" inspect_ref tmp dest digest
-    command -v skopeo >/dev/null 2>&1 || return 1
-    command -v jq >/dev/null 2>&1 || return 1
-    # skopeo rejects tag@digest refs; FROM lines carry digests
-    inspect_ref=$(printf '%s' "${image}" | sed -E 's/:[^:@/]+(@sha256:[0-9a-f]+)$/\1/')
-    tmp=$(mktemp -d)
-    dest=$(mktemp -d)
-    if ! skopeo copy --override-arch=amd64 "docker://${inspect_ref}" "dir:${tmp}" >/dev/null 2>&1; then
-        rm -rf "${tmp}" "${dest}"
-        return 1
-    fi
-    # extract in manifest order so later layers overwrite earlier ones,
-    # matching how the container filesystem is assembled
-    while IFS= read -r digest; do
-        [[ -f "${tmp}/${digest}" ]] || continue
-        # RHEL go-toolset installs the toolchain under /usr/lib/golang
-        tar -xf "${tmp}/${digest}" -C "${dest}" \
-            --wildcards '*usr/lib/golang*' 2>/dev/null || true
-    done < <(jq -r '.layers[].digest | split(":")[1]' "${tmp}/manifest.json" 2>/dev/null)
-    rm -rf "${tmp}"
+    local image="$1" dest
+    # RHEL go-toolset installs the toolchain under /usr/lib/golang
+    dest=$(image_extract_paths "${image}" '*usr/lib/golang*') || return 1
+    [[ -n "${dest}" ]] || return 1
     if [[ ! -x "${dest}/usr/lib/golang/bin/go" ]]; then
         rm -rf "${dest}"
         return 1
