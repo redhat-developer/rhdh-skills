@@ -20,7 +20,7 @@ ATTRIBUTION="${RHDH_ATTRIBUTION:-${RHDH_ASSISTED_BY:-}}"
 LABEL=""
 NO_OPEN=1
 DRY_RUN=0
-AUTO_MERGE=0
+AUTO_MERGE=""
 
 usage() {
   cat <<'EOF'
@@ -28,7 +28,7 @@ Usage:
   create-pr-mr.sh --cwd DIR --base BRANCH --head BRANCH --title TITLE
                   [--body TEXT | --body-file FILE]
                   [--issue KEY] --attribution ATTR
-                  [--label LABEL] [--open] [--dry-run] [--auto-merge]
+                  [--label LABEL] [--open] [--dry-run] [--auto-merge | --no-auto-merge]
 
 Caller owns the commit. This script pushes --head and opens a GitHub PR or
 GitLab CEE MR. It verifies the latest commit carries an Assisted-By trailer,
@@ -47,7 +47,10 @@ Env: GITHUB_TOKEN|GH_TOKEN; PRIVATE_TOKEN; CI_SERVER_HOST; GITLAB_PIPELINE;
 --auto-merge requests a merge as soon as checks allow: GitHub auto-merge
 (squash + delete branch, held until required checks pass), GitLab
 merge-when-pipeline-succeeds (merges immediately when the MR carries no
-pipeline). Use it only for trusted automation chores the opener owns.
+pipeline). By default it applies only to chore branches that bump pinned
+digests and tags (chore/automated-bump-*, chore/rebuild-*); --auto-merge
+forces it on for any branch, --no-auto-merge forces it off. Use it only
+for trusted automation chores the opener owns.
 EOF
 }
 
@@ -66,6 +69,7 @@ while [[ $# -gt 0 ]]; do
     --no-open) NO_OPEN=1; shift ;;
     --open) NO_OPEN=0; shift ;;
     --auto-merge) AUTO_MERGE=1; shift ;;
+    --no-auto-merge) AUTO_MERGE=0; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     *) echo "Unknown: $1" >&2; exit 1 ;;
   esac
@@ -327,7 +331,12 @@ fi
 
 # Auto-merge runs before the Jira-link section's early exits, and before the
 # link itself: a merged MR can still be linked and marked merged afterwards,
-# but a skipped auto-merge would never run again.
+# but a skipped auto-merge would never run again. Default scope: only the
+# chore branches that bump pinned digests and tags; everything else waits
+# for review unless the caller forces it with --auto-merge.
+if [[ -z "${AUTO_MERGE}" ]]; then
+  [[ "${HEAD}" =~ ^chore/(automated-bump|rebuild)- ]] && AUTO_MERGE=1
+fi
 if [[ "${AUTO_MERGE}" -eq 1 ]]; then
   if [[ "${host}" == "github" ]]; then
     if gh pr merge "${url}" --squash --delete-branch --auto 2>/dev/null; then
