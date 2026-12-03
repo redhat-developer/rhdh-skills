@@ -69,10 +69,38 @@ jobs:
           exit $rc
 
       - name: Post findings as a PR review
-        if: always() && steps.changed.outputs.changed != 'none'
+        if: always()
         uses: actions/github-script@v8
         with:
           script: |
+            const dismissStale = async () => {
+              const { data: reviews } = await github.rest.pulls.listReviews({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                pull_number: context.issue.number,
+                per_page: 100,
+              });
+              for (const r of reviews.filter(r =>
+                r.user.type === 'Bot' && r.user.login === 'github-actions[bot]' &&
+                r.state === 'CHANGES_REQUESTED')) {
+                await github.rest.pulls.dismissReview({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  pull_number: context.issue.number,
+                  review_id: r.id,
+                  message: 'Superseded by a newer SkillEvaluator run.',
+                });
+              }
+            };
+
+            // No changed skills: reports were never written; just clear any
+            // stale review an earlier (buggy or broader) run left behind.
+            if ('${{ steps.changed.outputs.changed }}' === 'none') {
+              await dismissStale();
+              core.info('No changed skills; no review posted.');
+              return;
+            }
+
             const fs = require('fs');
             const path = require('path');
 
@@ -267,23 +295,7 @@ jobs:
               `*SkillEvaluator ${cliVersion ? `v${cliVersion} · ` : ''}[workflow run](${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId})*`);
 
             // Dismiss any stale review from a previous run of this workflow.
-            const { data: reviews } = await github.rest.pulls.listReviews({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              pull_number: context.issue.number,
-              per_page: 100,
-            });
-            for (const r of reviews.filter(r =>
-              r.user.type === 'Bot' && r.user.login === 'github-actions[bot]' &&
-              r.state === 'CHANGES_REQUESTED')) {
-              await github.rest.pulls.dismissReview({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                pull_number: context.issue.number,
-                review_id: r.id,
-                message: 'Superseded by a newer SkillEvaluator run.',
-              });
-            }
+            await dismissStale();
 
             // Gate: any non-INFO finding fails the job, regardless of the
             // CLI's own severity threshold.
