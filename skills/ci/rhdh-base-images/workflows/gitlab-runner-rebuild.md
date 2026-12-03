@@ -111,8 +111,8 @@ token gets no auto-merge — merge it in the same session instead.
 
 **Both repos, same session, no exceptions.** Every stream you rebuild must
 end the session with rhdh *and* rhdh-plugin-catalog pinned to the same dated
-tag — pass both checkouts to `--bump-ci` (the script now refuses a single-repo
-re-pin unless you pass `--bump-ci-single-repo`) and open both MRs before doing
+tag — pass both checkouts to `--bump-ci` (the script refuses a single-repo
+re-pin; there is no override) and open both MRs before doing
 anything else. The 2.2 stream once landed only the rhdh side and the catalog
 ran a stale runner for a day before anyone noticed. Before ending the turn,
 verify per stream:
