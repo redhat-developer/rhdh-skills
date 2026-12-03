@@ -109,11 +109,16 @@ Before `plan` or `ensure` builds create/update operations, the CLI looks up the
 matching **RHDHPLAN release Feature** (`component = Release`, summary exactly
 `RHDH VERSION Release`, for example `RHDH 1.9.8 Release`) **only when the
 canonical startDate or releaseDate is still empty** (or the version is being
-created from scratch). A Feature whose summary does not match the convention
-exactly is treated as absent — dates stay empty rather than coming from a
-lookalike release. It parses the milestone table in that issue's description —
-the same source `/rhdh-release-schedule` uses. Versions that already have both
-dates skip the lookup. Pass `--no-release-doc` to skip all lookups.
+created from scratch). A Feature is accepted when its summary is exactly the
+convention, or when its fixVersion carries the version and its summary names
+it — structured fixVersion data survives variant titles that text matching
+cannot. Anything else is treated as absent: dates stay empty rather than
+coming from a lookalike release, `close-check` reports no matching Feature,
+and the next-z-stream prompt offers to create one; check for an existing
+Feature with a variant title before creating a duplicate. It parses the
+milestone table in that issue's description — the same source
+`/rhdh-release-schedule` uses. Versions that already have both dates skip the
+lookup. Pass `--no-release-doc` to skip all lookups.
 
 When `startDate` or `releaseDate` on the target metadata is still empty:
 

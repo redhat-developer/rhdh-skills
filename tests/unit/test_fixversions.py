@@ -886,12 +886,13 @@ def _adf_table(*rows):
     }
 
 
-def _feature_issue(key, summary, description=None):
+def _feature_issue(key, summary, description=None, fix_versions=None):
     return {
         "key": key,
         "fields": {
             "summary": summary,
             "description": description,
+            "fixVersions": [{"name": name} for name in (fix_versions or [])],
             "status": {"name": "Release Pending", "statusCategory": {"key": "indeterminate"}},
         },
     }
@@ -900,8 +901,10 @@ def _feature_issue(key, summary, description=None):
 class _FakeSearchClient:
     def __init__(self, issues):
         self._issues = issues
+        self.seen_jql = None
 
     def search_issues(self, jql, *, max_results=5, fields=""):
+        self.seen_jql = jql
         return self._issues
 
     def get_issue(self, key, *, fields=""):
@@ -919,12 +922,41 @@ def test_pick_release_issue_requires_exact_summary(release_dates):
     decoy = _feature_issue("RHDHPLAN-1322", "RHDH 2.1.0 Release")
     assert release_dates.pick_release_issue([decoy], "1.0.0") is None
 
-    # Substring containment is not enough either: "1.0" is inside "1.10".
+    # Substring containment is not enough either: "1.1" is inside "1.10",
+    # and "1.0" is inside "1.0.1".
     near_miss = _feature_issue("RHDHPLAN-100", "RHDH 1.10 Release")
-    assert release_dates.pick_release_issue([near_miss], "1.0") is None
+    assert release_dates.pick_release_issue([near_miss], "1.1") is None
+    patch_trap = _feature_issue("RHDHPLAN-104", "RHDH 1.0.1 Release")
+    assert release_dates.pick_release_issue([patch_trap], "1.0") is None
 
     exact = _feature_issue("RHDHPLAN-101", "RHDH 1.0.0 Release")
     assert release_dates.pick_release_issue([decoy, exact], "1.0.0") is exact
+
+    # Stray surrounding whitespace on an otherwise exact title still matches.
+    padded = _feature_issue("RHDHPLAN-102", " RHDH 1.0.0 Release ")
+    assert release_dates.pick_release_issue([padded], "1.0.0") is padded
+
+
+def test_pick_release_issue_accepts_fix_version_with_variant_title(release_dates):
+    # Text matching is unreliable for variant titles; the fixVersion field
+    # is structured, so a candidate carrying the exact version and naming
+    # it in the summary is still the right Feature.
+    variant = _feature_issue("RHDHPLAN-105", "RHDH 1.10.0 GA Release", fix_versions=["1.10.0"])
+    assert release_dates.pick_release_issue([variant], "1.10.0") is variant
+
+
+def test_pick_release_issue_rejects_shared_fix_version_without_summary(release_dates):
+    # Planning Features can share the fixVersion and the Release component
+    # (RHDHPLAN-1030 "Update support to include OCP 4.21" carries 1.10.0);
+    # a summary that never names the version disqualifies them.
+    planner = _feature_issue(
+        "RHDHPLAN-1030", "Update support to include OCP 4.21", fix_versions=["1.10.0"]
+    )
+    assert release_dates.pick_release_issue([planner], "1.10.0") is None
+
+    # A fixVersion for a different version proves nothing.
+    decoy = _feature_issue("RHDHPLAN-1322", "RHDH 2.1.0 Release text", fix_versions=["2.1.0"])
+    assert release_dates.pick_release_issue([decoy], "1.0.0") is None
 
 
 def test_pick_release_issue_never_falls_back_to_first(release_dates):
@@ -938,6 +970,33 @@ def test_pick_release_issue_never_falls_back_to_first(release_dates):
     assert release_dates.pick_release_issue(issues, "1.0.0") is None
 
 
+def test_lookup_release_doc_expands_bare_stream_name(release_dates):
+    issue = _feature_issue(
+        "RHDHPLAN-1900",
+        "RHDH 2.2.0 Release",
+        _adf_table(("GA Announce", "2027-03-10")),
+    )
+    client = _FakeSearchClient([issue])
+    doc = release_dates.lookup_release_doc(client, "2.2")
+    assert doc is not None
+    assert doc["issue_key"] == "RHDHPLAN-1900"
+    # The lookup searched for the expanded release, not the bare stream.
+    assert client.seen_jql == release_dates.release_feature_jql("2.2.0")
+
+
+def test_close_out_report_warns_when_feature_missing(core):
+    released = {"released": True, "releaseDate": "2027-03-10"}
+    by_project = {
+        "RHIDP": {"2.1.0": _version("2.1.0", **released)},
+        "RHDHPLAN": {"2.1.0": _version("2.1.0", **released)},
+        "RHDHBUGS": {"2.1.0": _version("2.1.0", **released)},
+        "RHDHSUPP": {"2.1": _version("2.1", **released)},
+    }
+    report = core.close_out_report(by_project, "2.1.0", None)
+    assert report["ok"] is True
+    assert any("No RHDHPLAN release Feature matched" in w for w in report["warnings"])
+
+
 def test_lookup_release_doc_rejects_decoy_summary(release_dates):
     decoy = _feature_issue(
         "RHDHPLAN-1322",
@@ -947,6 +1006,28 @@ def test_lookup_release_doc_rejects_decoy_summary(release_dates):
     client = _FakeSearchClient([decoy])
     assert release_dates.lookup_release_doc(client, "1.0.0") is None
     assert release_dates.lookup_release_feature(client, "1.0.0") is None
+    # The lookup searched for the version it was given.
+    assert client.seen_jql == release_dates.release_feature_jql("1.0.0")
+
+
+def test_lookup_release_doc_refetches_missing_description(release_dates):
+    # Search hits can omit the ADF description; the doc is then re-fetched.
+    search_hit = _feature_issue("RHDHPLAN-103", "RHDH 1.0.0 Release", description=None)
+    full = _feature_issue(
+        "RHDHPLAN-103",
+        "RHDH 1.0.0 Release",
+        _adf_table(("GA Announce", "2024-06-05")),
+    )
+
+    class RefetchClient(_FakeSearchClient):
+        def get_issue(self, key, *, fields=""):
+            return full
+
+    doc = release_dates.lookup_release_doc(RefetchClient([search_hit]), "1.0.0")
+    assert doc is not None
+    assert doc["issue_key"] == "RHDHPLAN-103"
+    assert doc["milestones"]["ga_announce"] == "2024-06-05"
+    assert doc["has_usable_dates"] is True
 
 
 def test_lookup_release_doc_returns_exact_match(release_dates):
