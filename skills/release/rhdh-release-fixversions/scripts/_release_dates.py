@@ -11,12 +11,25 @@ _jira_api_scripts = Path(__file__).resolve().parents[3] / "reference" / "rhdh-ji
 if str(_jira_api_scripts) not in sys.path:
     sys.path.insert(0, str(_jira_api_scripts))
 
+_scripts_dir = Path(__file__).resolve().parent
+if str(_scripts_dir) not in sys.path:
+    sys.path.insert(0, str(_scripts_dir))
+
+from _stream_versions import release_feature_summary  # noqa: E402
 from adf_milestones import extract_milestone_dates  # noqa: E402
 
 JIRA_BROWSE_BASE = "https://issues.redhat.com/browse"
 
 
 def release_feature_jql(version: str) -> str:
+    """Candidate JQL for a release Feature.
+
+    Jira JQL has no exact-match operator for summary (`=` silently returns
+    nothing), so this is tokenized text search: `summary ~ "1.0.0"` matches
+    "RHDH 2.1.0 Release" as well. That is acceptable because candidates are
+    only candidates — pick_release_issue demands the exact conventional
+    summary before anything is used.
+    """
     return (
         "project = RHDHPLAN AND issuetype = Feature AND component = Release "
         f'AND summary ~ "{version}" ORDER BY created DESC'
@@ -24,13 +37,17 @@ def release_feature_jql(version: str) -> str:
 
 
 def pick_release_issue(issues: list[dict[str, Any]], version: str) -> dict[str, Any] | None:
-    if not issues:
-        return None
+    """Pick the release Feature with exactly the conventional summary.
+
+    Returns None when no candidate matches — never a best-effort fallback,
+    because dates from the wrong release Feature are written into fix
+    versions as if they were real.
+    """
+    expected = release_feature_summary(version)
     for issue in issues:
-        summary = issue.get("fields", {}).get("summary", "")
-        if version in summary:
+        if issue.get("fields", {}).get("summary", "") == expected:
             return issue
-    return issues[0]
+    return None
 
 
 def release_feature_status_fields(issue: dict[str, Any]) -> dict[str, str]:

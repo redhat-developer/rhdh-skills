@@ -857,6 +857,121 @@ def test_extract_milestone_dates_from_adf_table(release_dates):
     assert dates["ga_announce"] == "2026-08-10"
 
 
+def _adf_table(*rows):
+    return {
+        "type": "doc",
+        "content": [
+            {
+                "type": "table",
+                "content": [
+                    {
+                        "type": "tableRow",
+                        "content": [
+                            {
+                                "type": "tableCell",
+                                "content": [
+                                    {
+                                        "type": "paragraph",
+                                        "content": [{"type": "text", "text": cell}],
+                                    }
+                                ],
+                            }
+                            for cell in row
+                        ],
+                    }
+                    for row in rows
+                ],
+            }
+        ],
+    }
+
+
+def _feature_issue(key, summary, description=None):
+    return {
+        "key": key,
+        "fields": {
+            "summary": summary,
+            "description": description,
+            "status": {"name": "Release Pending", "statusCategory": {"key": "indeterminate"}},
+        },
+    }
+
+
+class _FakeSearchClient:
+    def __init__(self, issues):
+        self._issues = issues
+
+    def search_issues(self, jql, *, max_results=5, fields=""):
+        return self._issues
+
+    def get_issue(self, key, *, fields=""):
+        return next(issue for issue in self._issues if issue["key"] == key)
+
+
+def test_release_feature_jql_is_candidate_search(release_dates):
+    # JQL has no exact-match operator for summary, so the query stays a
+    # tokenized candidate search; exactness is enforced in pick_release_issue.
+    jql = release_dates.release_feature_jql("1.0.0")
+    assert 'summary ~ "1.0.0"' in jql
+
+
+def test_pick_release_issue_requires_exact_summary(release_dates):
+    decoy = _feature_issue("RHDHPLAN-1322", "RHDH 2.1.0 Release")
+    assert release_dates.pick_release_issue([decoy], "1.0.0") is None
+
+    # Substring containment is not enough either: "1.0" is inside "1.10".
+    near_miss = _feature_issue("RHDHPLAN-100", "RHDH 1.10 Release")
+    assert release_dates.pick_release_issue([near_miss], "1.0") is None
+
+    exact = _feature_issue("RHDHPLAN-101", "RHDH 1.0.0 Release")
+    assert release_dates.pick_release_issue([decoy, exact], "1.0.0") is exact
+
+
+def test_pick_release_issue_never_falls_back_to_first(release_dates):
+    issues = [
+        _feature_issue("RHDHPLAN-1322", "RHDH 2.1.0 Release"),
+        _feature_issue("RHDHPLAN-983", "RHDH 1.10.0 Release"),
+    ]
+    # Regression lock: the old behavior returned issues[0] when no summary
+    # contained the version, silently attributing the newest release's
+    # dates to an unrelated version.
+    assert release_dates.pick_release_issue(issues, "1.0.0") is None
+
+
+def test_lookup_release_doc_rejects_decoy_summary(release_dates):
+    decoy = _feature_issue(
+        "RHDHPLAN-1322",
+        "RHDH 2.1.0 Release",
+        _adf_table(("GA Announce", "2026-10-28")),
+    )
+    client = _FakeSearchClient([decoy])
+    assert release_dates.lookup_release_doc(client, "1.0.0") is None
+    assert release_dates.lookup_release_feature(client, "1.0.0") is None
+
+
+def test_lookup_release_doc_returns_exact_match(release_dates):
+    issue = _feature_issue(
+        "RHDHPLAN-101",
+        "RHDH 1.0.0 Release",
+        _adf_table(
+            ("Code Freeze", "2024-05-01"),
+            ("GA Announce", "2024-06-05"),
+        ),
+    )
+    client = _FakeSearchClient([issue])
+    doc = release_dates.lookup_release_doc(client, "1.0.0")
+    assert doc is not None
+    assert doc["issue_key"] == "RHDHPLAN-101"
+    assert doc["milestones"]["ga_announce"] == "2024-06-05"
+    assert doc["milestones"]["code_freeze"] == "2024-05-01"
+    assert doc["has_usable_dates"] is True
+
+    feature = release_dates.lookup_release_feature(client, "1.0.0")
+    assert feature is not None
+    assert feature["issue_key"] == "RHDHPLAN-101"
+    assert feature["is_closed"] is False
+
+
 def test_compute_plan_uses_release_doc_for_new_version(core):
     by_project = {"RHIDP": {}, "RHDHPLAN": {}, "RHDHBUGS": {}}
     release_docs = {
