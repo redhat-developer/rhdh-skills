@@ -784,16 +784,22 @@ rhdh_nodejs_builder_image() {
         | grep -v minimal | head -1 | awk '{print $2}'
 }
 
-# Container-free node version: extract the image's rpmdb the same way
-# rpm-lockfile-prototype does (skopeo copy to a dir: layout, untar the known
-# rpmdb locations from every layer in manifest order) and query it with the
-# local rpm. CI runner pods cannot start any container (crun: mount proc:
-# Permission denied, RHIDP-18915), so this is the primary source and the
-# podman path below stays only as a fallback for runtime-capable hosts.
-node_version_from_image_rpmdb() {
-    local image="$1" inspect_ref tmp dest dbdir version digest candidate
+# Copy an image to a dir: layout with skopeo and untar the given --wildcards
+# patterns from every layer in manifest order, so later layers overwrite
+# earlier ones, matching how the container filesystem is assembled. Prints the
+# extraction root on success (the caller owns cleanup); returns 1 when the
+# copy or the manifest read fails, cleaning up after itself.
+# CI runner pods cannot start any container (crun: mount proc: Permission
+# denied, RHIDP-18915), so image contents — the node rpmdb, the go-toolset
+# GOROOT — are read this way instead of running a container.
+image_extract_paths() {
+    local image="$1"
+    shift
+    local -a wildcards=("$@")
+    local inspect_ref tmp dest digest
     command -v skopeo >/dev/null 2>&1 || return 1
-    command -v rpm >/dev/null 2>&1 || return 1
+    command -v jq >/dev/null 2>&1 || return 1
+    command -v tar >/dev/null 2>&1 || return 1
     # skopeo rejects tag@digest refs; FROM lines carry digests
     inspect_ref=$(printf '%s' "${image}" | sed -E 's/:[^:@/]+(@sha256:[0-9a-f]+)$/\1/')
     tmp=$(mktemp -d)
@@ -802,14 +808,23 @@ node_version_from_image_rpmdb() {
         rm -rf "${tmp}" "${dest}"
         return 1
     fi
-    # extract in manifest order so later layers overwrite earlier ones,
-    # matching how the container filesystem is assembled
     while IFS= read -r digest; do
         [[ -f "${tmp}/${digest}" ]] || continue
-        tar -xf "${tmp}/${digest}" -C "${dest}" \
-            --wildcards '*var/lib/rpm*' '*usr/lib/sysimage/rpm*' 2>/dev/null || true
+        tar -xf "${tmp}/${digest}" -C "${dest}" --wildcards "${wildcards[@]}" 2>/dev/null || true
     done < <(jq -r '.layers[].digest | split(":")[1]' "${tmp}/manifest.json" 2>/dev/null)
     rm -rf "${tmp}"
+    printf '%s\n' "${dest}"
+}
+
+# Container-free node version: extract the image's rpmdb (see
+# image_extract_paths) and query it with the local rpm. This is the primary
+# source and the podman path below stays only as a fallback for
+# runtime-capable hosts.
+node_version_from_image_rpmdb() {
+    local image="$1" dest dbdir version candidate
+    command -v rpm >/dev/null 2>&1 || return 1
+    dest=$(image_extract_paths "${image}" '*var/lib/rpm*' '*usr/lib/sysimage/rpm*') || return 1
+    [[ -n "${dest}" ]] || return 1
     # ubi10 keeps the rpmdb under usr/lib/sysimage/rpm; ubi9 under var/lib/rpm
     dbdir=""
     for candidate in "${dest}/var/lib/rpm" "${dest}/usr/lib/sysimage/rpm"; do
@@ -1525,14 +1540,48 @@ go_version_gte() {
     [[ "$(printf '%s\n%s\n' "${left}" "${right}" | sort -V | tail -n1)" == "${left}" ]]
 }
 
+# Extract the go-toolset image's GOROOT without a container runtime (see
+# image_extract_paths): untar usr/lib/golang and hand the tree to go mod tidy,
+# which runs it natively because CI runner pods cannot start any container
+# (crun: mount `proc` to `proc`: Permission denied, RHIDP-18915). Prints the
+# extracted root directory on success; the caller owns cleanup.
+go_toolchain_root_from_image() {
+    local image="$1" dest
+    # RHEL go-toolset installs the toolchain under /usr/lib/golang
+    dest=$(image_extract_paths "${image}" '*usr/lib/golang*') || return 1
+    [[ -n "${dest}" ]] || return 1
+    if [[ ! -x "${dest}/usr/lib/golang/bin/go" ]]; then
+        rm -rf "${dest}"
+        return 1
+    fi
+    printf '%s\n' "${dest}"
+}
+
 # Run `go mod tidy` with the toolset image's Go, so go.mod and go.sum agree
-# after a directive edit. Uses the invoking uid with caches under /tmp, so the
-# checkout keeps its ownership. Returns non-zero when no container runtime is
-# available; the caller then restores go.mod / go.sum instead of committing an
-# untidied module.
+# after a directive edit. Prefers the container-free path above (CI runner
+# pods cannot start containers, RHIDP-18915); falls back to running tidy in
+# the toolset container on hosts that can. Returns non-zero when neither
+# path works; the caller then restores go.mod / go.sum instead of committing
+# an untidied module.
 go_mod_tidy() {
     local image="$1"
     local repo_dir="$2"
+    local extract_root
+    extract_root=$(go_toolchain_root_from_image "${image}") || extract_root=""
+    if [[ -n "${extract_root}" ]]; then
+        local goroot="${extract_root}/usr/lib/golang"
+        # GOTOOLCHAIN=local: never download another toolchain; go.mod already
+        # pins this image's version. Caches stay under /tmp, and the invoking
+        # uid keeps the checkout's ownership (no userns mapping needed).
+        if ( cd "${repo_dir}" && \
+             GOROOT="${goroot}" GOTOOLCHAIN=local HOME=/tmp \
+             GOCACHE=/tmp/go-cache GOPATH=/tmp/go-pkg \
+             "${goroot}/bin/go" mod tidy ); then
+            rm -rf "${extract_root}"
+            return 0
+        fi
+        rm -rf "${extract_root}"
+    fi
     local runner=podman
     command -v podman >/dev/null 2>&1 || runner=docker
     command -v "${runner}" >/dev/null 2>&1 || return 1
@@ -1579,8 +1628,9 @@ update_operator_go_mod() {
         return 0
     fi
 
-    if ! command -v podman >/dev/null 2>&1 && ! command -v docker >/dev/null 2>&1; then
-        status_fail "${kind}" "${branch}" go "Go toolchain: podman or docker required; skipping go.mod update"
+    if ! command -v podman >/dev/null 2>&1 && ! command -v docker >/dev/null 2>&1 \
+        && ! command -v skopeo >/dev/null 2>&1; then
+        status_fail "${kind}" "${branch}" go "Go toolchain: podman, docker or skopeo required; skipping go.mod update"
         return 0
     fi
 

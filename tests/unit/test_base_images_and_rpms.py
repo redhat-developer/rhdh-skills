@@ -1086,6 +1086,138 @@ class TestGoVersionGte:
         assert self._gte("", "1.26.5") == 1
 
 
+class TestGoModTidyContainerFree:
+    """go mod tidy must work where no container can start (RHIDP-18915)."""
+
+    IMAGE = "registry.access.redhat.com/ubi10/go-toolset:10.3-1796214065@sha256:8ebb0f0f"
+
+    @staticmethod
+    def _install_fake_skopeo(bin_dir: Path, layer_tar: Path, digest: str = "golayer") -> None:
+        """A skopeo stub whose `copy ... dir:DEST` materializes a dir: layout."""
+        skopeo = bin_dir / "skopeo"
+        skopeo.write_text(
+            "#!/usr/bin/env bash\n"
+            'dest="${@: -1}"\n'
+            '[[ "${dest}" == dir:* ]] || exit 1\n'
+            'dest="${dest#dir:}"\n'
+            'mkdir -p "${dest}"\n'
+            'printf \'{"schemaVersion":2,"layers":[{"digest":"sha256:' + digest + "\"}]}\\n'"  # noqa: E501
+            '  > "${dest}/manifest.json"\n'
+            f"cp '{layer_tar}' \"${{dest}}/{digest}\"\n",
+            encoding="utf-8",
+        )
+        skopeo.chmod(0o755)
+
+    @staticmethod
+    def _make_golang_layer(root: Path) -> Path:
+        """Layer tarball carrying a stub /usr/lib/golang/bin/go."""
+        goroot = root / "usr/lib/golang/bin"
+        goroot.mkdir(parents=True)
+        go_bin = goroot / "go"
+        go_bin.write_text(
+            '#!/usr/bin/env bash\necho "goroot=$GOROOT cwd=$(pwd) args=$*" > "$GO_MARKER"\n',
+            encoding="utf-8",
+        )
+        go_bin.chmod(0o755)
+        layer = root.parent / "layer.tar"
+        subprocess.run(
+            ["tar", "-cf", str(layer), "-C", str(root), "usr"],
+            check=True,
+        )
+        return layer
+
+    def test_go_toolchain_root_from_image_extracts_goroot(self, tmp_path: Path) -> None:
+        function = (
+            _extract_bash_function(MAIN_SCRIPT, "image_extract_paths")
+            + "\n"
+            + (_extract_bash_function(MAIN_SCRIPT, "go_toolchain_root_from_image"))
+        )
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        layer = self._make_golang_layer(tmp_path / "layer-root")
+        self._install_fake_skopeo(bin_dir, layer)
+        result = subprocess.run(
+            [
+                "bash",
+                "-c",
+                f"{function}\ngo_toolchain_root_from_image '{self.IMAGE}'",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={**_clean_rhdh_env(), "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"},
+        )
+        assert result.returncode == 0, result.stderr
+        extracted = Path(result.stdout.strip())
+        assert os.access(extracted / "usr/lib/golang/bin/go", os.X_OK)
+
+    def test_go_toolchain_root_from_image_rejects_image_without_golang(
+        self, tmp_path: Path
+    ) -> None:
+        function = (
+            _extract_bash_function(MAIN_SCRIPT, "image_extract_paths")
+            + "\n"
+            + (_extract_bash_function(MAIN_SCRIPT, "go_toolchain_root_from_image"))
+        )
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        empty_layer = tmp_path / "layer.tar"
+        empty_layer.write_bytes(b"")
+        self._install_fake_skopeo(bin_dir, empty_layer)
+        result = subprocess.run(
+            [
+                "bash",
+                "-c",
+                f"{function}\ngo_toolchain_root_from_image '{self.IMAGE}'",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={**_clean_rhdh_env(), "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"},
+        )
+        assert result.returncode == 1
+
+    def test_go_mod_tidy_runs_native_extracted_go_first(self, tmp_path: Path) -> None:
+        """The extracted toolset go runs natively, before any runtime fallback."""
+        extract_fn = (
+            _extract_bash_function(MAIN_SCRIPT, "image_extract_paths")
+            + "\n"
+            + (_extract_bash_function(MAIN_SCRIPT, "go_toolchain_root_from_image"))
+        )
+        tidy_fn = _extract_bash_function(MAIN_SCRIPT, "go_mod_tidy")
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        layer = self._make_golang_layer(tmp_path / "layer-root")
+        self._install_fake_skopeo(bin_dir, layer)
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        marker = tmp_path / "marker.txt"
+        # PATH holds only the stub dir and the coreutils dirs the functions need
+        # (mktemp, sed, jq, tar, grep) — deliberately no podman or docker.
+        coreutils = str(Path("/usr/bin").resolve())
+        result = subprocess.run(
+            [
+                "bash",
+                "-c",
+                f"{extract_fn}\n{tidy_fn}\ngo_mod_tidy '{self.IMAGE}' '{repo}'",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={
+                **_clean_rhdh_env(),
+                "PATH": f"{bin_dir}{os.pathsep}{coreutils}",
+                "GO_MARKER": str(marker),
+            },
+        )
+        assert result.returncode == 0, result.stderr
+        marker_text = marker.read_text(encoding="utf-8")
+        assert "args=mod tidy" in marker_text
+        assert f"cwd={repo}" in marker_text
+        assert "goroot=" in marker_text
+        assert "/usr/lib/golang" in marker_text
+
+
 class TestGoModUpdateApplies:
     """Operator is in scope on every branch. Must-gather Go starts at release-2.* and main."""
 
