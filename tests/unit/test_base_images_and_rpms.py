@@ -840,6 +840,24 @@ class TestBaseImagesAndRpmsScript:
         script = MAIN_SCRIPT.read_text(encoding="utf-8")
         assert "will not downgrade" in script
 
+    def test_skill_caps_toolchain_at_renovate_go_pin(self) -> None:
+        """The toolchain never crosses the renovate go pin (RHIDP-18915)."""
+        skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+        assert "Respect the Renovate Go pin" in skill
+        assert "`constraints.go`" in skill
+        repos = (SKILL_DIR / "references" / "repos.md").read_text(encoding="utf-8")
+        assert "never raise `go` or `toolchain` past that pin" in repos
+        workflow = (SKILL_DIR / "workflows" / "update-base-images.md").read_text(encoding="utf-8")
+        assert "Never bump `toolchain` across a Go minor" in workflow
+        assert "Go line ceiling — the Renovate pin" in workflow
+        script = MAIN_SCRIPT.read_text(encoding="utf-8")
+        assert "go_version_same_minor " in script
+        assert "$(go_mod_renovate_go_line)" in script
+        # The gates must sit inside the bump decision, not beside it.
+        decision = script.split("bump_toolchain=1", 1)[0]
+        assert "go_version_same_minor" in decision
+        assert "go_mod_renovate_go_line" in decision
+
     def test_catalog_git_branch_for_maps_release_line(self) -> None:
         function = _extract_bash_function(MAIN_SCRIPT, "catalog_git_branch_for")
         cases = (
@@ -1084,6 +1102,87 @@ class TestGoVersionGte:
 
     def test_empty_is_not_gte(self) -> None:
         assert self._gte("", "1.26.5") == 1
+
+
+class TestGoVersionSameMinor:
+    """The toolchain never crosses the renovate go pin (RHIDP-18915)."""
+
+    @staticmethod
+    def _same_minor(left: str, right: str) -> int:
+        helpers = (
+            _extract_bash_function(MAIN_SCRIPT, "go_version_minor_line")
+            + "\n"
+            + _extract_bash_function(MAIN_SCRIPT, "go_version_same_minor")
+        )
+        quoted_left = "''" if left == "" else left
+        quoted_right = "''" if right == "" else right
+        result = subprocess.run(
+            ["bash", "-c", f"{helpers}\ngo_version_same_minor {quoted_left} {quoted_right}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return result.returncode
+
+    def test_same_minor_patch_gap_shares_line(self) -> None:
+        assert self._same_minor("go1.26.11", "1.26.0") == 0
+
+    def test_equal_shares_line(self) -> None:
+        assert self._same_minor("1.26.5", "1.26.5") == 0
+
+    def test_renovate_pin_matches_patch_versions(self) -> None:
+        assert self._same_minor("1.26", "go1.26.11") == 0
+
+    def test_cross_minor_does_not_share_line(self) -> None:
+        assert self._same_minor("go1.27.4", "1.26.0") == 1
+
+    def test_renovate_pin_rejects_newer_minor(self) -> None:
+        assert self._same_minor("1.26", "go1.27.4") == 1
+
+    def test_major_gap_does_not_share_line(self) -> None:
+        assert self._same_minor("2.0.0", "1.26.0") == 1
+
+    def test_empty_never_shares_line(self) -> None:
+        assert self._same_minor("", "1.26.0") == 1
+
+
+class TestGoModRenovateGoLine:
+    """The renovate constraints.go pin is the repo's declared go line."""
+
+    @staticmethod
+    def _go_line(tmp_path: Path, renovate_json: str) -> str:
+        helpers = _extract_bash_function(MAIN_SCRIPT, "go_mod_renovate_go_line")
+        (tmp_path / ".github").mkdir()
+        (tmp_path / ".github" / "renovate.json").write_text(renovate_json, encoding="utf-8")
+        result = subprocess.run(
+            ["bash", "-c", f"cd {tmp_path} && {helpers}\ngo_mod_renovate_go_line"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return result.stdout.strip()
+
+    def test_reads_constraints_go(self, tmp_path: Path) -> None:
+        assert self._go_line(tmp_path, '{"constraints": {"go": "1.26"}}') == "1.26"
+
+    def test_empty_when_no_pin(self, tmp_path: Path) -> None:
+        assert self._go_line(tmp_path, '{"constraints": {}}') == ""
+
+    def test_empty_when_no_renovate_file(self, tmp_path: Path) -> None:
+        result = subprocess.run(
+            [
+                "bash",
+                "-c",
+                (
+                    _extract_bash_function(MAIN_SCRIPT, "go_mod_renovate_go_line")
+                    + f"\ncd {tmp_path} && go_mod_renovate_go_line"
+                ),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.stdout.strip() == ""
 
 
 class TestGoModTidyContainerFree:

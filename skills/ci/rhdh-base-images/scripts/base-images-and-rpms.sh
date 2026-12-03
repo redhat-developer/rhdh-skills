@@ -1540,6 +1540,32 @@ go_version_gte() {
     [[ "$(printf '%s\n%s\n' "${left}" "${right}" | sort -V | tail -n1)" == "${left}" ]]
 }
 
+# Normalize a Go version or pin ("1.26.4", "go1.26", "1.26") to "X.Y".
+# Empty output when the operand is not a go version.
+go_version_minor_line() {
+    local v="${1#go}" major minor _
+    [[ -n "${v}" ]] || return 0
+    IFS=. read -r major minor _ <<< "${v}"
+    [[ -n "${major}" && -n "${minor}" ]] || return 0
+    echo "${major}.${minor}"
+}
+
+# Return 0 when both versions share a major.minor line (go1.26.11, 1.26.0).
+# Accepts optional "go" prefix and Renovate pins ("1.26"). Empty operands
+# never share a line.
+go_version_same_minor() {
+    local left right
+    left=$(go_version_minor_line "${1}")
+    right=$(go_version_minor_line "${2}")
+    [[ -n "${left}" && -n "${right}" && "${left}" == "${right}" ]]
+}
+
+# The repo's declared Go line from Renovate constraints.go ("1.26"), or empty
+# when .github/renovate.json has no pin. Run inside the repo directory.
+go_mod_renovate_go_line() {
+    jq -r '.constraints.go // empty' .github/renovate.json 2>/dev/null
+}
+
 # Extract the go-toolset image's GOROOT without a container runtime (see
 # image_extract_paths): untar usr/lib/golang and hand the tree to go mod tidy,
 # which runs it natively because CI runner pods cannot start any container
@@ -1682,15 +1708,52 @@ update_operator_go_mod() {
     # (for example from Renovate) is valid in Konflux local-toolchain mode.
     # The go directive moves on main only; on a release branch the gap to the
     # image is expected and only the toolchain directive follows the image.
+
+    # The Go line ceiling is the repo's Renovate pin: .github/renovate.json
+    # constraints.go (for example "1.26"). Neither directive crosses it
+    # (RHIDP-18915) — Hermeto resolves gomod dependencies against the branch's
+    # go line and rejects a newer-minor toolchain ("Required/recommended Go
+    # toolchain version 'x' is not supported yet"), and Renovate itself pins
+    # golang-version to patch updates within constraints.go. A go.mod already
+    # past a stale pin keeps its line (forward-only), so the cap is the newer
+    # of the pin and the current go directive; without a pin the directive
+    # alone is the cap. The pin moves only when its owner raises it, never as
+    # part of base-image maintenance.
+    local cap_line renovate_line
+    cap_line=$(go_version_minor_line "${current_go}")
+    renovate_line=$(go_version_minor_line "$(go_mod_renovate_go_line)")
+    if [[ -n "${renovate_line}" ]] && { [[ -z "${cap_line}" ]] || \
+        [[ "$(printf '%s\n%s\n' "${cap_line}" "${renovate_line}" | sort -V | tail -n1)" == "${renovate_line}" ]]; }; then
+        cap_line="${renovate_line}"
+    fi
+
     if go_directive_bump_allowed "${branch}"; then
         if [[ -z "${current_go}" ]] || ! go_version_gte "${current_go}" "${go_lang}"; then
-            bump_go=1
+            if go_version_same_minor "${cap_line}" "${go_lang}"; then
+                bump_go=1
+            else
+                log "Go toolchain: not raising the go directive on ${branch} (image go${go_full} crosses the Go line ${cap_line} pinned by .github/renovate.json constraints.go; RHIDP-18915)"
+            fi
         fi
     elif [[ -n "${current_go}" ]] && ! go_version_gte "${current_go}" "${go_lang}"; then
         log "Go toolchain: keeping go ${current_go} on ${branch} (go directive is main-only; toolchain only)"
     fi
+
+    local expected_go="${current_go}"
+    if [[ ${bump_go} -eq 1 ]]; then
+        expected_go="${go_lang}"
+    fi
+
+    # The toolchain never crosses the Go line either: patch releases within
+    # the line are how the branch keeps standard-library security fixes. When
+    # the image's Go is a newer minor than the cap, keep the toolchain pin
+    # and let the Dockerfile FROM bump ship alone.
     if [[ -z "${current_plain}" ]] || ! go_version_gte "${current_plain}" "${go_full}"; then
-        bump_toolchain=1
+        if go_version_same_minor "${cap_line}" "${go_full}"; then
+            bump_toolchain=1
+        else
+            log "Go toolchain: not bumping toolchain on ${branch} (image go${go_full} crosses the Go line ${cap_line} pinned by .github/renovate.json constraints.go; RHIDP-18915)"
+        fi
     fi
 
     # On main the pin must equal the go directive, so it moves with it. This also
@@ -1714,11 +1777,6 @@ update_operator_go_mod() {
         fi
         popd >/dev/null
         return 0
-    fi
-
-    local expected_go="${current_go}"
-    if [[ ${bump_go} -eq 1 ]]; then
-        expected_go="${go_lang}"
     fi
 
     local changes=""

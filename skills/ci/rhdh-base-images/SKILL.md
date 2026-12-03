@@ -131,6 +131,17 @@ until that path is migrated.
   directive may move depends on the branch — see the bullets below.
   Never lower `go` or `toolchain` to match an older image; a newer pin (for
   example from Renovate) is valid.
+- **Respect the Renovate Go pin.** The repo's Go line ceiling is
+  `constraints.go` in `.github/renovate.json` (for example `"1.26"` in
+  rhdh-operator and rhdh-must-gather): neither the `go` directive nor the
+  `toolchain` line is ever raised past it, on any branch, even when the
+  go-toolset image carries a newer Go (RHIDP-18915). As long as the base image
+  still ships a Go compatible with that pin, a bump to a newer minor is not
+  needed and must not happen. A `go.mod` already past a stale pin keeps its
+  line (forward-only): the effective cap is the newer of the pin and the
+  current `go` directive, and without a pin the directive alone is the cap.
+  The pin moves only when its owner raises it — never as part of base-image
+  maintenance; report a crossed pin as a gap, not as drift to fix.
 - Raise the `go` directive on `main` only. **Never bump the `go` directive on a
   `release-*` branch**, not even to match a newer builder image and not as
   hygiene: the directive is the branch's declared compatibility surface, it is
@@ -140,16 +151,23 @@ until that path is migrated.
   `constraints.go`, is the route for that, and the bump belongs in that fix's
   own PR. A routine dependency update that would need a higher `go` directive is
   skipped on a release branch, never landed here.
-- The `toolchain` directive follows the go-toolset image on every in-scope
-  branch, including across a Go minor on `release-*`: the branch must keep
-  building with the current toolset so it keeps receiving standard-library and
-  compiler security fixes. `godebug` is what preserves a branch's runtime
-  semantics: on `main` move it to `default=go<major>.<minor>` in the same edit
-  as the `go` directive (the pin must equal it, and a stale pin is repaired),
-  and off `main` never touch it — every release branch inherits the pin at
-  branch cut and keeps it for the branch's lifetime (see rhdh-operator
-  `docs/go-version-policy.md`). Report the resulting `go` / `toolchain` / image
-  version gap as expected, not as drift to fix.
+- The `toolchain` directive follows the go-toolset image **within the Go line
+  ceiling — the Renovate pin in `.github/renovate.json` `constraints.go`, or
+  the `go` directive's major.minor when there is no pin. Never across a minor
+  off `main`**: when the image's Go is a newer minor than that line, leave the
+  `toolchain` line untouched and report the gap as expected. Hermeto resolves
+  gomod dependencies against the branch's pinned go line and fails the Konflux
+  build on a newer-minor toolchain (`Required/recommended Go toolchain version
+  '…' is not supported yet`), and Renovate pins golang-version to patch updates
+  within `constraints.go` for the same reason (RHIDP-18915). On `main` both
+  directives move with the image, still inside the pin. `godebug` is what
+  preserves a branch's runtime semantics: on `main` move it to
+  `default=go<major>.<minor>` in the same edit as the `go` directive (the pin
+  must equal it, and a stale pin is repaired), and off `main` never touch it —
+  every release branch inherits the pin at branch cut and keeps it for the
+  branch's lifetime (see rhdh-operator `docs/go-version-policy.md`). Report the
+  resulting `go` / `toolchain` / image version gap as expected, not as drift
+  to fix.
 - Run `go mod tidy` after every `go.mod` edit, in every repository and on every
   branch, with the Go from the go-toolset image that builds the branch (the
   script runs it inside that image), and commit

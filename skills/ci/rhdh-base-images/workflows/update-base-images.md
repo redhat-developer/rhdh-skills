@@ -9,8 +9,8 @@ Refresh **base images** and **RPM lockfiles** in the GitHub hub/operator/must-ga
 | Repo | Node / Go source | RPM containerfile |
 |------|------------------|-------------------|
 | rhdh | `build/containerfiles/Containerfile` or `docker/Dockerfile` (release-1.9) | `build/containerfiles/Containerfile` or `.rhdh/docker/Dockerfile` |
-| rhdh-operator | `go.mod` `toolchain` aligned with `ubi10/go-toolset` on **main** and **release-***; the `go` directive only on **main** | root `Dockerfile` (main, release-2.*, later); `.rhdh/docker/Dockerfile` on release-1.* |
-| rhdh-must-gather | `go.mod` `toolchain` aligned with `ubi10/go-toolset` on **main** and **release-2.***; the `go` directive only on **main** (no Go on release-1.*) | `Containerfile` |
+| rhdh-operator | `go.mod` `toolchain` aligned with `ubi10/go-toolset` on **main** and **release-*** (within the Renovate `constraints.go` pin); the `go` directive only on **main** | root `Dockerfile` (main, release-2.*, later); `.rhdh/docker/Dockerfile` on release-1.* |
+| rhdh-must-gather | `go.mod` `toolchain` aligned with `ubi10/go-toolset` on **main** and **release-2.*** (within the Renovate `constraints.go` pin); the `go` directive only on **main** (no Go on release-1.*) | `Containerfile` |
 | rhdh-plugin-catalog | `builder.Containerfile` FROM + `.nvm/` + `konflux.additional-tags` `node-v*` | none |
 | rhdh-plugin-export-overlays | `versions.json` `node` | none |
 
@@ -193,20 +193,21 @@ See [rhdh `.nvm/releases/README.adoc`](https://github.com/redhat-developer/rhdh/
 
 ### Go toolchain (rhdh-operator main and release-*; rhdh-must-gather main and release-2.*)
 
-On **rhdh-operator `main` and `release-*`**, and on **rhdh-must-gather `main` and `release-2.*`**, after base image bumps, reads `go version` from the `ubi9/go-toolset` or `ubi10/go-toolset` image and updates `go.mod` **only when that version is newer** than the current `toolchain` line. Must-gather `release-1.*` has no Go module (Rust websocat builder) and is skipped. Operator reads `.rhdh/docker/Dockerfile` on release-1.* and the root `Dockerfile` otherwise; must-gather reads the root `Containerfile`. When `go.mod` has no `toolchain` line, one is inserted. The lines look like:
+On **rhdh-operator `main` and `release-*`**, and on **rhdh-must-gather `main` and `release-2.*`**, after base image bumps, reads `go version` from the `ubi9/go-toolset` or `ubi10/go-toolset` image and updates `go.mod` **only when that version is newer than the current `toolchain` line and within the repo's Go line ceiling — the `constraints.go` pin in `.github/renovate.json`** (`1.26` in both repos today; the `go` directive's major.minor when there is no pin). Must-gather `release-1.*` has no Go module (Rust websocat builder) and is skipped. Operator reads `.rhdh/docker/Dockerfile` on release-1.* and the root `Dockerfile` otherwise; must-gather reads the root `Containerfile`. When `go.mod` has no `toolchain` line, one is inserted. The lines look like:
 
 ```text
 go 1.26.0
 toolchain go1.26.4
 ```
 
-Two directives, two rules:
+Three rules, one ceiling:
 
+- **Go line ceiling — the Renovate pin, every branch.** `constraints.go` in `.github/renovate.json` (currently `1.26` in rhdh-operator and rhdh-must-gather) is the repo's declared Go line: neither `go` nor `toolchain` is ever raised past it, on any branch, even when the go-toolset image carries a newer Go. As long as the base image (RHEL 10.3 `ubi10/go-toolset`) still ships a Go compatible with the pin, a newer minor is not needed. A `go.mod` already past a stale pin keeps its line (forward-only): the effective cap is the newer of the pin and the current `go` directive. The pin moves only when its owner raises it; report a crossed pin as a gap, not as drift to fix (RHIDP-18915).
 - **`go` directive — `main` only.** Never bump it on a `release-*` branch, not even when the image is newer and not as hygiene. It is the branch's declared compatibility surface, a hard floor for everyone building the branch, and it selects the GODEBUG defaults baked into the binary. The only exception is a **security fix** that cannot land without it: that arrives as Renovate's PR, evaluated against `constraints.go`, with the bump in the same PR. A routine dependency update that would need a higher `go` directive is skipped on a release branch, never landed here.
-- **`toolchain` directive — every in-scope branch.** Track the image's Go release, including across a minor on `release-*`: the branch must keep building with the current go-toolset to keep receiving standard-library and compiler security fixes. `godebug`, not the toolchain pin, is what preserves the branch's runtime semantics. A newer pin already present (for example from Renovate) is valid; leave it.
+- **`toolchain` directive — every in-scope branch, within the ceiling.** Track the image's Go release only up to the Go line: patch releases within the line are how the branch keeps standard-library and compiler security fixes. **Never bump `toolchain` across a Go minor**: Hermeto resolves gomod dependencies against the pinned go line and fails the Konflux build on a newer-minor toolchain (`Required/recommended Go toolchain version '…' is not supported yet`, RHIDP-18915), and Renovate pins golang-version to patch updates within `constraints.go` for the same reason. When the image's Go is a newer minor than the ceiling, leave `toolchain` untouched and report the gap. `godebug`, not the toolchain pin, is what preserves the branch's runtime semantics. A newer pin already present (for example from Renovate) is valid; leave it.
 - **`godebug` — moves with `go` on `main`, never touched off it.** On `main`, set `default=go<major>.<minor>` in the same edit as the `go` directive: the pin must equal it, and a stale pin is repaired. Every release branch inherits the pin at branch cut and keeps it for the branch's lifetime (rhdh-operator `docs/go-version-policy.md`).
 
-A `go` directive older than the image's Go is the normal, intended state on a release branch: the compiler and standard library come from the image regardless, and the `toolchain` line tracks that image so the binary keeps the newest stdlib. Report the gap as expected, not as drift to fix.
+A `go` directive older than the image's Go is the normal, intended state when the image crosses the Renovate pin: the compiler and standard library come from the image regardless, and the `toolchain` line stays on the repo's pinned Go line. Report the gap as expected, not as drift to fix.
 
 Do not downgrade. Konflux builds with the local toolchain; matching the image is not required.
 
@@ -244,7 +245,8 @@ appstream) are not part of this step.
 - Bumping `rpms.in.yaml` or catalog `builder.Containerfile` `/rhocp/4.N/` to an unreleased OpenShift stream (`4.23`, `5.1`). Those RPMs are signed with a key UBI 9 microdnf cannot verify. Stay on the latest released 4.y.
 - Treating `rpm-lockfile-prototype` `No sources found for` / "no matching sources" warnings as a failure or remaining risk. The source RPM is often unpublished; the lockfile is still valid.
 - Lowering `go.mod` `toolchain` (or `go`) to match an older UBI Go toolset image. Keep the newer pin.
-- Bumping the `go` directive on a `release-*` branch to match a newer go-toolset image. Raise `toolchain` there; the `go` directive is frozen at branch cut.
+- Bumping the `go` directive on a `release-*` branch to match a newer go-toolset image. Raise `toolchain` there, within the ceiling; the `go` directive is frozen at branch cut.
+- Bumping the `toolchain` directive (or the `go` directive) past the `constraints.go` pin in `.github/renovate.json`, on any branch, even to match a newer go-toolset image. Hermeto resolves with the pinned go line (RHIDP-18915); leave the line and report the gap.
 - Committing a `go.mod` edit without `go mod tidy`, or leaving `go.sum` out of that commit.
 - Bumping `helm_version` to helm v4, or "simplifying" the get.helm.sh pin back to an `ocp-tools` RPM repo. The layered repos are mutable and retire per OCP version; the pin exists because of RHDHBUGS-4139.
 - Bumping `helm_version` on one branch or one repo only, leaving chart releases and plugin-catalog builders on different helm versions.
