@@ -1525,14 +1525,67 @@ go_version_gte() {
     [[ "$(printf '%s\n%s\n' "${left}" "${right}" | sort -V | tail -n1)" == "${left}" ]]
 }
 
+# Extract the go-toolset image's GOROOT without a container runtime: skopeo
+# copy to a dir: layout, untar usr/lib/golang from every layer in manifest
+# order — the same approach that made the node version probe runtime-free.
+# CI runner pods cannot start any container (crun: mount `proc` to `proc`:
+# Permission denied, RHIDP-18915), so go mod tidy runs this tree natively
+# and the podman path below stays only as a fallback for runtime-capable
+# hosts. Prints the extracted root directory on success; the caller owns
+# cleanup.
+go_toolchain_root_from_image() {
+    local image="$1" inspect_ref tmp dest digest
+    command -v skopeo >/dev/null 2>&1 || return 1
+    command -v jq >/dev/null 2>&1 || return 1
+    # skopeo rejects tag@digest refs; FROM lines carry digests
+    inspect_ref=$(printf '%s' "${image}" | sed -E 's/:[^:@/]+(@sha256:[0-9a-f]+)$/\1/')
+    tmp=$(mktemp -d)
+    dest=$(mktemp -d)
+    if ! skopeo copy --override-arch=amd64 "docker://${inspect_ref}" "dir:${tmp}" >/dev/null 2>&1; then
+        rm -rf "${tmp}" "${dest}"
+        return 1
+    fi
+    # extract in manifest order so later layers overwrite earlier ones,
+    # matching how the container filesystem is assembled
+    while IFS= read -r digest; do
+        [[ -f "${tmp}/${digest}" ]] || continue
+        # RHEL go-toolset installs the toolchain under /usr/lib/golang
+        tar -xf "${tmp}/${digest}" -C "${dest}" \
+            --wildcards '*usr/lib/golang*' 2>/dev/null || true
+    done < <(jq -r '.layers[].digest | split(":")[1]' "${tmp}/manifest.json" 2>/dev/null)
+    rm -rf "${tmp}"
+    if [[ ! -x "${dest}/usr/lib/golang/bin/go" ]]; then
+        rm -rf "${dest}"
+        return 1
+    fi
+    printf '%s\n' "${dest}"
+}
+
 # Run `go mod tidy` with the toolset image's Go, so go.mod and go.sum agree
-# after a directive edit. Uses the invoking uid with caches under /tmp, so the
-# checkout keeps its ownership. Returns non-zero when no container runtime is
-# available; the caller then restores go.mod / go.sum instead of committing an
-# untidied module.
+# after a directive edit. Prefers the container-free path above (CI runner
+# pods cannot start containers, RHIDP-18915); falls back to running tidy in
+# the toolset container on hosts that can. Returns non-zero when neither
+# path works; the caller then restores go.mod / go.sum instead of committing
+# an untidied module.
 go_mod_tidy() {
     local image="$1"
     local repo_dir="$2"
+    local extract_root
+    extract_root=$(go_toolchain_root_from_image "${image}") || extract_root=""
+    if [[ -n "${extract_root}" ]]; then
+        local goroot="${extract_root}/usr/lib/golang"
+        # GOTOOLCHAIN=local: never download another toolchain; go.mod already
+        # pins this image's version. Caches stay under /tmp, and the invoking
+        # uid keeps the checkout's ownership (no userns mapping needed).
+        if ( cd "${repo_dir}" && \
+             GOROOT="${goroot}" GOTOOLCHAIN=local HOME=/tmp \
+             GOCACHE=/tmp/go-cache GOPATH=/tmp/go-pkg \
+             "${goroot}/bin/go" mod tidy ); then
+            rm -rf "${extract_root}"
+            return 0
+        fi
+        rm -rf "${extract_root}"
+    fi
     local runner=podman
     command -v podman >/dev/null 2>&1 || runner=docker
     command -v "${runner}" >/dev/null 2>&1 || return 1
@@ -1579,8 +1632,9 @@ update_operator_go_mod() {
         return 0
     fi
 
-    if ! command -v podman >/dev/null 2>&1 && ! command -v docker >/dev/null 2>&1; then
-        status_fail "${kind}" "${branch}" go "Go toolchain: podman or docker required; skipping go.mod update"
+    if ! command -v podman >/dev/null 2>&1 && ! command -v docker >/dev/null 2>&1 \
+        && ! command -v skopeo >/dev/null 2>&1; then
+        status_fail "${kind}" "${branch}" go "Go toolchain: podman, docker or skopeo required; skipping go.mod update"
         return 0
     fi
 
