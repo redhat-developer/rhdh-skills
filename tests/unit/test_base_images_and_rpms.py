@@ -1184,7 +1184,11 @@ class TestGoModTidyContainerFree:
             + "\n"
             + (_extract_bash_function(MAIN_SCRIPT, "go_toolchain_root_from_image"))
         )
-        tidy_fn = _extract_bash_function(MAIN_SCRIPT, "go_mod_tidy")
+        tidy_fn = (
+            _extract_bash_function(MAIN_SCRIPT, "go_mod_tidy")
+            + "\n"
+            + (_extract_bash_function(MAIN_SCRIPT, "go_mod_tidy_once"))
+        )
         bin_dir = tmp_path / "bin"
         bin_dir.mkdir()
         layer = self._make_golang_layer(tmp_path / "layer-root")
@@ -1199,7 +1203,7 @@ class TestGoModTidyContainerFree:
             [
                 "bash",
                 "-c",
-                f"{extract_fn}\n{tidy_fn}\ngo_mod_tidy '{self.IMAGE}' '{repo}'",
+                f"log() {{ :; }}\n{extract_fn}\n{tidy_fn}\ngo_mod_tidy '{self.IMAGE}' '{repo}'",
             ],
             capture_output=True,
             text=True,
@@ -1332,9 +1336,51 @@ class TestGoDirectiveReleaseBranchScope:
         assert function.index("expected_go") < function.index('go_mod_tidy "${image}"')
 
     def test_tidy_runs_in_the_toolset_image(self) -> None:
-        function = _extract_bash_function(MAIN_SCRIPT, "go_mod_tidy")
+        function = _extract_bash_function(MAIN_SCRIPT, "go_mod_tidy_once")
         assert "--entrypoint go" in function
         assert "mod tidy" in function
+
+    def test_go_mod_tidy_retries_transient_failures(self) -> None:
+        """A proxy hiccup on the first attempts must not cost the bump."""
+        script = (
+            "calls=0\n"
+            "log() { echo \"log: $*\"; }\n"
+            "sleep() { :; }\n"
+            "go_mod_tidy_once() { calls=$((calls + 1)); "
+            "if [ \"$calls\" -lt 3 ]; then echo 'stream error' >&2; return 1; fi; }\n"
+            + _extract_bash_function(MAIN_SCRIPT, "go_mod_tidy")
+            + "\ngo_mod_tidy img /repo; rc=$?; "
+            + "[ \"$calls\" -eq 3 ] && [ \"$rc\" -eq 0 ]\n"
+        )
+        result = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=_clean_rhdh_env(),
+        )
+        assert result.returncode == 0, result.stderr
+        assert "retrying" in result.stdout
+
+    def test_go_mod_tidy_reports_last_failure(self) -> None:
+        """Every attempt failing logs the output instead of swallowing it."""
+        script = (
+            "log() { echo \"log: $*\"; }\n"
+            "sleep() { :; }\n"
+            "go_mod_tidy_once() { echo 'stream error: x/net zip' >&2; return 1; }\n"
+            + _extract_bash_function(MAIN_SCRIPT, "go_mod_tidy")
+            + "\ngo_mod_tidy img /repo; rc=$?; [ \"$rc\" -eq 1 ]\n"
+        )
+        result = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=_clean_rhdh_env(),
+        )
+        assert result.returncode == 0, result.stderr
+        assert "3 attempts" in result.stdout
+        assert "stream error: x/net zip" in result.stdout
 
 
 class TestGoModGodebugPin:
