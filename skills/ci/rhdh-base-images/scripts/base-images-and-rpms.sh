@@ -1564,6 +1564,34 @@ go_toolchain_root_from_image() {
 # path works; the caller then restores go.mod / go.sum instead of committing
 # an untidied module.
 go_mod_tidy() {
+    # go mod tidy with cold caches downloads the whole module graph, so one
+    # transient proxy error (proxy.golang.org stream errors on large zips)
+    # must not cost the component its bump: retry, and keep the output for
+    # the job log when every attempt fails (RHIDP-18915).
+    local image="$1"
+    local repo_dir="$2"
+    local attempt tidy_log
+    for attempt in 1 2 3; do
+        tidy_log=$(mktemp)
+        if go_mod_tidy_once "${image}" "${repo_dir}" > "${tidy_log}" 2>&1; then
+            rm -f "${tidy_log}"
+            return 0
+        fi
+        if [[ ${attempt} -lt 3 ]]; then
+            log "Go toolchain: go mod tidy failed (attempt ${attempt}); retrying after 10s"
+            sed -e 's/^/    /' "${tidy_log}" | tail -n 3
+            rm -f "${tidy_log}"
+            sleep 10
+        else
+            log "Go toolchain: go mod tidy failed after ${attempt} attempts; last output:"
+            sed -e 's/^/    /' "${tidy_log}" | head -n 20
+            rm -f "${tidy_log}"
+            return 1
+        fi
+    done
+}
+
+go_mod_tidy_once() {
     local image="$1"
     local repo_dir="$2"
     local extract_root
