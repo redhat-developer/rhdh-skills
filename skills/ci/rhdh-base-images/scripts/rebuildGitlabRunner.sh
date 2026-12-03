@@ -125,11 +125,11 @@ if [[ -z "${CATALOG_CHECKOUT:-}" ]]; then
 fi
 
 [[ -n "$RHDH_CHECKOUT" ]] || { usage; die "--rhdh is required (or run from an rhdh checkout, or set RHDH_CHECKOUT)"; }
-[[ -n "$CATALOG_CHECKOUT" ]] || { usage; die "--catalog /path/to/rhdh-plugin-catalog is required (both repos pin the runner and are re-pinned together; or set RHDH_PLUGIN_CATALOG_CHECKOUT, or place the checkout next to the rhdh one)"; }
 [[ -n "$STREAM" ]] || { usage; die "-b main|release-2.Y is required"; }
 [[ -d "$RHDH_CHECKOUT/build/containerfiles" ]] || die "not an rhdh checkout: $RHDH_CHECKOUT"
 CONTAINERFILE="$RHDH_CHECKOUT/build/containerfiles/gitlab-runner.Containerfile"
 [[ -f "$CONTAINERFILE" ]] || die "missing $CONTAINERFILE"
+[[ -n "$CATALOG_CHECKOUT" ]] || { usage; die "--catalog /path/to/rhdh-plugin-catalog is required (both repos pin the runner and are re-pinned together; or set RHDH_PLUGIN_CATALOG_CHECKOUT, or place the checkout next to the rhdh one)"; }
 [[ -f "$CATALOG_CHECKOUT/build/containerfiles/builder.Containerfile" ]] \
   || die "not an rhdh-plugin-catalog checkout: $CATALOG_CHECKOUT (missing build/containerfiles/builder.Containerfile)"
 
