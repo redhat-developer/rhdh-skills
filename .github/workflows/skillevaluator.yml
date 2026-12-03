@@ -38,11 +38,12 @@ jobs:
       - name: Detect changed skills
         id: changed
         # Skills live at skills/<category>/<skill>/; evaluate only those
-        # touched by the PR.
+        # touched by the PR. Three-dot diff: base.sha is the base branch's
+        # current tip, not the merge base, so base...head is required to
+        # exclude changes main gained after this branch was cut.
         run: |
           files=$(git diff --name-only \
-            "${{ github.event.pull_request.base.sha }}" \
-            "${{ github.event.pull_request.head.sha }}")
+            "${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}")
           dirs=$(printf '%s\n' "$files" | grep -E '^skills/[^/]+/[^/]+/' | cut -d/ -f1-3 | sort -u)
           if [ -z "$dirs" ]; then
             echo "changed=none" >> "$GITHUB_OUTPUT"
