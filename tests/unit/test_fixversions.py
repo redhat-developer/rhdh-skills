@@ -902,9 +902,11 @@ class _FakeSearchClient:
     def __init__(self, issues):
         self._issues = issues
         self.seen_jql = None
+        self.seen_kwargs = None
 
     def search_issues(self, jql, *, max_results=5, fields=""):
         self.seen_jql = jql
+        self.seen_kwargs = {"max_results": max_results, "fields": fields}
         return self._issues
 
     def get_issue(self, key, *, fields=""):
@@ -943,6 +945,41 @@ def test_pick_release_issue_accepts_fix_version_with_variant_title(release_dates
     # it in the summary is still the right Feature.
     variant = _feature_issue("RHDHPLAN-105", "RHDH 1.10.0 GA Release", fix_versions=["1.10.0"])
     assert release_dates.pick_release_issue([variant], "1.10.0") is variant
+
+
+def test_pick_release_issue_rejects_contradicting_fix_versions(release_dates):
+    # An exact title with a stale fixVersion (a clone whose summary was
+    # corrected but whose fixVersion was not) is a mislabel, not a match.
+    clone = _feature_issue("RHDHPLAN-106", "RHDH 1.10.0 Release", fix_versions=["2.2.0"])
+    assert release_dates.pick_release_issue([clone], "1.10.0") is None
+
+
+def test_pick_release_issue_rejects_version_embedded_in_longer_version(release_dates):
+    # The tier-2 summary guard must match the version as a whole token:
+    # "2.1.0" inside "12.1.0" is a different version, not a name.
+    embedded = _feature_issue("RHDHPLAN-108", "RHDH 12.1.0 Release", fix_versions=["2.1.0"])
+    assert release_dates.pick_release_issue([embedded], "2.1.0") is None
+
+
+def test_pick_release_issue_tolerates_null_summary(release_dates):
+    null_summary = _feature_issue("RHDHPLAN-109", None, fix_versions=["1.10.0"])
+    assert release_dates.pick_release_issue([null_summary], "1.10.0") is None
+
+
+def test_pick_release_issue_rejects_planning_feature_on_tier_2(release_dates):
+    # A planning Feature can carry the fixVersion and name the version;
+    # tier 2 additionally demands the word "release" in the summary.
+    planning = _feature_issue("RHDHPLAN-110", "RHDH 1.10.0 Planning", fix_versions=["1.10.0"])
+    assert release_dates.pick_release_issue([planning], "1.10.0") is None
+
+
+def test_pick_release_issue_multiple_qualifiers_first_wins(release_dates):
+    # Both qualify on tier 2; the first in Jira's created DESC order wins.
+    first = _feature_issue("RHDHPLAN-105", "RHDH 1.10.0 GA Release", fix_versions=["1.10.0"])
+    second = _feature_issue(
+        "RHDHPLAN-107", "RHDH 1.10.0 corrected Release", fix_versions=["1.10.0"]
+    )
+    assert release_dates.pick_release_issue([first, second], "1.10.0") is first
 
 
 def test_pick_release_issue_rejects_shared_fix_version_without_summary(release_dates):
@@ -1046,6 +1083,11 @@ def test_lookup_release_doc_returns_exact_match(release_dates):
     assert doc["milestones"]["ga_announce"] == "2024-06-05"
     assert doc["milestones"]["code_freeze"] == "2024-05-01"
     assert doc["has_usable_dates"] is True
+    # The search carried the fields the pick tiers need.
+    assert client.seen_kwargs == {
+        "max_results": 20,
+        "fields": "summary,description,status,fixVersions",
+    }
 
     feature = release_dates.lookup_release_feature(client, "1.0.0")
     assert feature is not None

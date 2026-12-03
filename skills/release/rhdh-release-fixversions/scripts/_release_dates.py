@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -27,8 +28,8 @@ def release_feature_jql(version: str) -> str:
     Jira JQL has no exact-match operator for summary (`=` silently returns
     nothing), so this is tokenized text search: `summary ~ "1.0.0"` matches
     "RHDH 2.1.0 Release" as well. That is acceptable because candidates are
-    only candidates — pick_release_issue demands the exact conventional
-    summary before anything is used.
+    only candidates — pick_release_issue accepts only the exact conventional
+    summary or a fixVersion-confirmed variant before anything is used.
     """
     return (
         "project = RHDHPLAN AND issuetype = Feature AND component = Release "
@@ -36,30 +37,52 @@ def release_feature_jql(version: str) -> str:
     )
 
 
+def _summary_names_version(summary: str, version: str) -> bool:
+    """True when the summary names the version and calls it a release.
+
+    A raw substring check cannot tell "2.1.0" from "12.1.0" — the version
+    must not sit inside a longer version string. And the summary must say
+    "release", so a planning Feature that merely carries the fixVersion
+    ("RHDH 1.10.0 Planning") cannot win the tier-2 pick.
+    """
+    if not re.search(rf"(?<![\d.]){re.escape(version)}(?![\d.])", summary):
+        return False
+    return "release" in summary.lower()
+
+
 def pick_release_issue(issues: list[dict[str, Any]], version: str) -> dict[str, Any] | None:
     """Pick the release Feature for a version from fuzzy-search candidates.
 
-    Acceptance is tiered. An exactly conventional summary wins. Otherwise a
-    candidate whose fixVersions carry the exact version and whose summary
-    names it still counts — the fixVersion field is structured data, so it
-    survives variant titles that text matching cannot. Returns None when no
-    candidate qualifies — never a best-effort fallback, because dates from
-    the wrong release Feature are written into fix versions as if they were
-    real.
+    Acceptance is tiered. An exactly conventional summary wins, unless the
+    issue's fixVersions contradict it (a clone with a stale fixVersion). A
+    candidate with no fixVersions at all still counts on its title.
+    Otherwise a candidate whose fixVersions carry the exact version and
+    whose summary names the version as a whole token and calls it a release
+    still counts — the fixVersion field is structured data, so it survives
+    variant titles that text matching cannot. Among several qualifying
+    candidates the first in Jira's created DESC order wins. Returns None
+    when no candidate qualifies — never a best-effort fallback, because
+    dates from the wrong release Feature are written into fix versions as
+    if they were real.
     """
     expected = release_feature_summary(version).strip()
     for issue in issues:
         # Strip tolerates stray whitespace around an otherwise exact title;
         # the content itself must match exactly. A null summary counts as
         # no summary.
-        summary = issue.get("fields", {}).get("summary") or ""
-        if summary.strip() == expected:
-            return issue
+        fields = issue.get("fields", {})
+        summary = fields.get("summary") or ""
+        fix_versions = [v.get("name") for v in (fields.get("fixVersions") or [])]
+        if summary.strip() != expected:
+            continue
+        if fix_versions and version not in fix_versions:
+            continue
+        return issue
     for issue in issues:
         fields = issue.get("fields", {})
         summary = fields.get("summary") or ""
         fix_versions = [v.get("name") for v in (fields.get("fixVersions") or [])]
-        if version in fix_versions and version in summary:
+        if version in fix_versions and _summary_names_version(summary, version):
             return issue
     return None
 
@@ -88,14 +111,14 @@ def lookup_release_feature(client: Any, version: str) -> dict[str, Any] | None:
     version = expand_stream_name(version)
     issues = client.search_issues(
         release_feature_jql(version),
-        max_results=5,
+        max_results=20,
         fields="summary,description,status,fixVersions",
     )
     issue = pick_release_issue(issues, version)
     if issue is None:
         return None
     key = issue.get("key", "")
-    summary = issue.get("fields", {}).get("summary", "")
+    summary = issue.get("fields", {}).get("summary") or ""
     status_fields = release_feature_status_fields(issue)
     return {
         "found": True,
@@ -116,14 +139,14 @@ def lookup_release_doc(client: Any, version: str) -> dict[str, Any] | None:
     version = expand_stream_name(version)
     issues = client.search_issues(
         release_feature_jql(version),
-        max_results=5,
+        max_results=20,
         fields="summary,description,status,fixVersions",
     )
     issue = pick_release_issue(issues, version)
     if issue is None:
         return None
     key = issue.get("key", "")
-    summary = issue.get("fields", {}).get("summary", "")
+    summary = issue.get("fields", {}).get("summary") or ""
     description = issue.get("fields", {}).get("description")
     if not isinstance(description, dict):
         detail = client.get_issue(key, fields="description,status")

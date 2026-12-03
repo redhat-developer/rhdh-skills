@@ -111,8 +111,9 @@ matching **RHDHPLAN release Feature** (`component = Release`, summary exactly
 canonical startDate or releaseDate is still empty** (or the version is being
 created from scratch). A Feature is accepted when its summary is exactly the
 convention, or when its fixVersion carries the version and its summary names
-it — structured fixVersion data survives variant titles that text matching
-cannot. Anything else is treated as absent: dates stay empty rather than
+the version and calls it a release — structured fixVersion data survives
+variant titles that text matching cannot. Anything else is treated as
+absent: dates stay empty rather than
 coming from a lookalike release, `close-check` reports no matching Feature,
 and the next-z-stream prompt offers to create one; check for an existing
 Feature with a variant title before creating a duplicate. It parses the
