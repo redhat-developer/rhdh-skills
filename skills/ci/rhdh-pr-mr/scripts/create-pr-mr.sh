@@ -47,10 +47,10 @@ Env: GITHUB_TOKEN|GH_TOKEN; PRIVATE_TOKEN (git)|PRIVATE_API_TOKEN (REST); CI_SER
 --auto-merge requests a merge as soon as checks allow: GitHub auto-merge
 (squash + delete branch, held until required checks pass), GitLab
 merge-when-pipeline-succeeds (merges immediately when the MR carries no
-pipeline). By default it applies only to chore branches that bump pinned
-digests and tags (chore/automated-bump-*, chore/rebuild-*); --auto-merge
-forces it on for any branch, --no-auto-merge forces it off. Use it only
-for trusted automation chores the opener owns.
+pipeline). By default it applies only to chore/automated-bump-* heads
+(pinned digest and tag bumps) submitted by a bot account
+(RHDH_BOT_LOGINS, or a GitLab group access token service user);
+--auto-merge forces it on for any branch, --no-auto-merge forces it off.
 EOF
 }
 
@@ -245,6 +245,7 @@ fi
 rm -f "${push_err}"
 
 url=""
+mr_author=""
 if [[ "${host}" == "github" ]]; then
   command -v gh >/dev/null || { echo "[ERROR] gh required for GitHub" >&2; exit 1; }
   existing=$(gh pr list --base "${BASE}" --head "${HEAD}" --state open --json url -q '.[0].url // empty' 2>/dev/null || true)
@@ -323,6 +324,7 @@ else
     | jq -c '.[0] // empty' 2>/dev/null || true)
   if [[ -n "${existing_json}" ]]; then
     url=$(jq -r '.web_url // empty' <<<"${existing_json}")
+    mr_author=$(jq -r '.author.username // empty' <<<"${existing_json}")
     mr_iid=$(jq -r '.iid // empty' <<<"${existing_json}")
     BODY=$(jq -r '.description // ""' <<<"${existing_json}")
     [[ -n "${url}" && -n "${mr_iid}" ]] || {
@@ -346,6 +348,7 @@ else
         '{source_branch:$s,target_branch:$t,title:$title,description:$body,remove_source_branch:true,force_remove_source_branch:true}')" \
       "https://${glab_host}/api/v4/projects/${enc}/merge_requests" || true)
     url=$(jq -r '.web_url // empty' <<<"${created_json}" 2>/dev/null || true)
+    mr_author=$(jq -r '.author.username // empty' <<<"${created_json}" 2>/dev/null || true)
     [[ -n "${url}" ]] || { echo "[ERROR] GitLab MR create failed" >&2; exit 1; }
     mr_iid=$(jq -r '.iid // empty' <<<"${created_json}" 2>/dev/null || true)
     if ! mr_removes_source_branch "${mr_iid}"; then
@@ -369,13 +372,30 @@ elif [[ "${url}" =~ /merge_requests/([0-9]+) ]]; then
   pr_mark="!"
 fi
 
+# True when the PR/MR was submitted by a bot account: one of the configured
+# bot logins (RHDH_BOT_LOGINS, comma-separated; GitHub default rhdh-bot) or
+# a GitLab group access token service user (group_<id>_bot_<hash>).
+mr_author_is_bot() {
+  local logins="${RHDH_BOT_LOGINS:-rhdh-bot}" author
+  if [[ "${host}" == "github" ]]; then
+    author=$(gh pr view "${url}" --json author --jq .author.login 2>/dev/null || true)
+  else
+    author="${mr_author}"
+  fi
+  [[ -n "${author}" ]] || return 1
+  [[ ",${logins}," == *",${author},"* ]] || [[ "${author}" =~ ^group_[0-9]+_bot_ ]]
+}
+
 # Auto-merge runs before the Jira-link section's early exits, and before the
 # link itself: a merged MR can still be linked and marked merged afterwards,
-# but a skipped auto-merge would never run again. Default scope: only the
-# chore branches that bump pinned digests and tags; everything else waits
-# for review unless the caller forces it with --auto-merge.
+# but a skipped auto-merge would never run again. Default scope: only
+# chore/automated-bump-* heads (pinned digest and tag bumps) submitted by a
+# bot; a human-submitted MR waits for review on those branches too.
+# --auto-merge forces it on, --no-auto-merge forces it off.
 if [[ -z "${AUTO_MERGE}" ]]; then
-  [[ "${HEAD}" =~ ^chore/(automated-bump|rebuild)- ]] && AUTO_MERGE=1
+  if [[ "${HEAD}" =~ ^chore/automated-bump- ]] && mr_author_is_bot; then
+    AUTO_MERGE=1
+  fi
 fi
 if [[ "${AUTO_MERGE}" -eq 1 ]]; then
   if [[ "${host}" == "github" ]]; then

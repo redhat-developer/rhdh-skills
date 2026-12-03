@@ -95,6 +95,20 @@ pin can share one MR in rhdh):
 - `rhdh`: `build/containerfiles/gitlab-runner.Containerfile` + `.gitlab-ci.yml`
 - `rhdh-plugin-catalog`: `.gitlab-ci.yml`
 
+Commit and push as the bot, not the driving human, so the DCO signoff and the
+MR author stay `rhdh-bot <rhdh-bot@redhat.com>` (the skill's other bump
+scripts do the same):
+
+```bash
+git -c user.name="rhdh-bot" -c user.email="rhdh-bot@redhat.com" \
+  commit -s -m "chore: rebuild gitlab-runner from builder X.Y-N ..."
+```
+
+Use the branch `chore/automated-bump-gitlab-runner-<X.Y>-<N>`: the
+`chore/automated-bump-*` prefix is what `create-pr-mr.sh` auto-merges when
+the MR is submitted by a bot account. A session submitting with a human
+token gets no auto-merge — merge it in the same session instead.
+
 After CI passes, merge both MRs in the same session so the two repos never
 disagree on the runner tag. The merge-push itself triggers a pipeline that runs
 on the new image.
