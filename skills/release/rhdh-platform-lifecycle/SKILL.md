@@ -59,3 +59,4 @@ warning rather than dropped or estimated. A version found only in
 `openshift/release` is reported as configured and never as supported. If a
 lifecycle source was unreachable, name the product that remains unassessed
 instead of returning the partial list as the answer.
+ 

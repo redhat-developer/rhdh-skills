@@ -69,3 +69,4 @@ Change name and location, every artifact created with a one-line description,
 Complete when every artifact ID in `applyRequires` shows `status: "done"` in
 `openspec status`, each was verified to exist on disk, and the user has been
 pointed at `/openspec-apply-change` to start implementation.
+ 

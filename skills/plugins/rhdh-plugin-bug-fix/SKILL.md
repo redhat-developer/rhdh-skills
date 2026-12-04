@@ -92,3 +92,4 @@ the root cause with its evidence, the files changed and left unstaged, the
 before and after recording paths, the verification commands and their results,
 the test plan a reviewer should run, and the named skill to invoke next for
 publication.
+ 

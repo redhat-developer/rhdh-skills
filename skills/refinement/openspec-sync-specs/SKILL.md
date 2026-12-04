@@ -61,3 +61,4 @@ Complete when every delta spec found in step 2 has been applied to its main
 spec (or a new main spec created), the summary lists every capability
 touched, and re-running the sync on the same inputs would produce no further
 changes.
+ 

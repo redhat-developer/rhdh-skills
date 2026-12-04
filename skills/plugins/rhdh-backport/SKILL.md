@@ -304,3 +304,4 @@ Version Packages PR, overlays PR, changelog PR), the plugin name, the release
 version, the VP commit SHA, and the published npm version. For yarn.lock-only
 changes, note that Version Packages and changelog were skipped. Take exact
 values from script output rather than reconstructing them.
+ 

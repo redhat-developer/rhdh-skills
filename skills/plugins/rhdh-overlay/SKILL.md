@@ -147,3 +147,4 @@ run. Do not load the local skill's files.
 Complete when the report covers workspace and metadata changes, commands and
 scripts run, CI and local verification evidence, the outcome of every approved
 write, publish status, and remaining compatibility risks.
+ 

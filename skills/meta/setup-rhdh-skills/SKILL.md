@@ -59,3 +59,4 @@ install branch additionally requires one reported outcome for every operation in
 and the user told to restart or rescan the agent. When a model skill sent the user here because a
 capability was missing, every capability it named must report installed before the branch closes.
 Name any capability still missing as unresolved instead of closing on it.
+ 

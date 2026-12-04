@@ -119,3 +119,4 @@ architecture, script, or quality reference needed later.
 Work is complete when the selected branch's review checklist passes, every
 referenced resource resolves, no behavior remains duplicated under an old
 skill name, and every changed `.py` file passes the host linter.
+ 

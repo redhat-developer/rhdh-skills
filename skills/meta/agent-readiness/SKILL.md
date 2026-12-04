@@ -46,3 +46,4 @@ and offer batch assessment as the alternative.
 - Remediation work is complete when a fresh assessment shows the before/after
   result and every remaining failure is identified as unresolved, deferred, or
   inapplicable.
+ 

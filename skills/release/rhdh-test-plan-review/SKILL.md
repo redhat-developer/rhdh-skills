@@ -77,3 +77,4 @@ cites the lifecycle source or schedule tab behind it. Gaps and unverified rows
 are listed separately; a row may not be omitted from both. When the user asked to
 publish, complete only after every approved write has been reported by target and
 outcome, including the ones that were skipped.
+ 
