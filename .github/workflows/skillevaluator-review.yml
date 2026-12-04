@@ -1,10 +1,9 @@
 name: SkillEvaluator review
 
-# Posts the SkillEvaluator findings as a PR review. Runs via workflow_run,
-# in the base repo's context, so its GITHUB_TOKEN can write to pull requests
-# even when the PR comes from a fork (fork-triggered pull_request runs get a
-# read-only token and no secrets by design). This file must live on the
-# default branch to trigger.
+# Posts the SkillEvaluator findings as a PR review. Runs via workflow_run
+# in the base repo's context, so its GITHUB_TOKEN can write to pull requests;
+# a fork PR triggers pull_request with a read-only token and no secrets.
+# This file must live on the default branch to trigger.
 
 on:
   workflow_run:
@@ -16,12 +15,12 @@ permissions:
   actions: write
   pull-requests: write
 
-# Tool versions live in .github/skillevaluator-versions.env, loaded in
-# the first step so both workflows share one reviewable source.
+# Tool versions live in .github/skillevaluator-versions.env; both
+# workflows load it in their first step.
 
 concurrency:
-  # Keyed by head repository + branch (the PR's identity), not head SHA:
-  # SHA-keyed groups would never cancel same-PR runs.
+  # Keyed by head repository + branch (the PR's identity). A head-SHA
+  # key would never cancel a same-PR run.
   group: skillevaluator-review-${{ github.event.workflow_run.head_repository.full_name }}/${{ github.event.workflow_run.head_branch }}
   cancel-in-progress: true
 
@@ -30,33 +29,40 @@ jobs:
     if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion != 'cancelled'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-        with:
-          # The head commit the evaluation ran against; anchors and
-          # frontmatter lookups read files from it.
-          ref: ${{ github.event.workflow_run.head_sha }}
-
+      # The PR head is not checked out. On fork PRs it is fork code, and
+      # this workflow runs with the base repo's write-scoped token.
+      # Head files (anchors, frontmatter) are read over the GitHub
+      # contents API at the pinned head SHA, where files are read as data only.
+      # PR refs (refs/pull/*/head) live in the base repo, so the contents
+      # API resolves fork head SHAs here.
       - name: Load tool versions
-        # Read into GITHUB_ENV, never interpolated via ${{ }}: the file is
-        # fork-controlled on PRs, and interpolation would be script
-        # injection.
-        run: grep -E "^[A-Z_]+=" .github/skillevaluator-versions.env >> "$GITHUB_ENV"
+        # Reads the base repo's versions file (default branch). Values
+        # land in GITHUB_ENV and the review body, so they are never
+        # interpolated via ${{ }}.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Fails loudly (bash -eo pipefail) if the file is unreadable or
+        # malformed.
+        run: gh api "repos/${GITHUB_REPOSITORY}/contents/.github/skillevaluator-versions.env" --jq .content | base64 -d | grep -E "^[A-Z_]+=" >> "$GITHUB_ENV"
 
       - name: Download reports
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
           name: skillevaluator-reports
+          # Extract into this directory: upload-artifact stores report
+          # files at the artifact root. Without a path they land in the
+          # workspace root, outside skillevaluator-reports/.
+          path: skillevaluator-reports
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}
 
       - name: Post findings as a PR review
         uses: actions/github-script@v8
         env:
-          # The evaluation run's conclusion: a failure usually means the
-          # gate blocked on findings, but it can also mean the run died
-          # before writing reports; only a success proves "no changed
-          # skills".
+          # The evaluation run's conclusion. A failure usually means the
+          # gate blocked on findings; it also covers the run dying before
+          # writing reports. Only a success proves "no changed skills".
           EVAL_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
         with:
           script: |
@@ -88,6 +94,29 @@ jobs:
             // payload's pull_requests array is empty for fork PRs, so look
             // the PR up by head SHA instead.
             const headSha = context.payload.workflow_run.head_sha;
+            // Read a file at the head SHA through the contents API. The
+            // fork's tree is never checked out in this write-scoped job;
+            // bytes are read as data only.
+            const headFileCache = new Map();
+            const readHeadFile = async (p) => {
+              if (headFileCache.has(p)) return headFileCache.get(p);
+              let text = null;
+              try {
+                const { data } = await github.rest.repos.getContent({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  path: p,
+                  ref: headSha,
+                });
+                if (data && !Array.isArray(data) && data.encoding === 'base64' && data.content) {
+                  text = Buffer.from(data.content, 'base64').toString('utf8');
+                }
+              } catch (e) {
+                core.warning(`Could not read ${p} at ${headSha.slice(0, 7)}: ${e.message}`);
+              }
+              headFileCache.set(p, text);
+              return text;
+            };
             const prs = await github.paginate(github.rest.pulls.list, {
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -100,10 +129,9 @@ jobs:
               return;
             }
 
-            // No reports: either no changed skills (evaluation succeeded)
-            // or the run died before writing anything. Only the first is
-            // safe to treat as clean; dismissing on the second would wipe
-            // a valid blocking review while the gate is red.
+            // No reports: either no changed skills (run succeeded) or the
+            // run died before writing anything. Dismissing on the second
+            // would clear a valid blocking review while the gate is red.
             const fs = require('fs');
             if (!fs.existsSync('skillevaluator-reports')) {
               if (process.env.EVAL_CONCLUSION !== 'success') {
@@ -230,20 +258,20 @@ jobs:
               (rank[a.severity] ?? 9) - (rank[b.severity] ?? 9) || a.file.localeCompare(b.file));
 
             // Findings without a line number anchor at the frontmatter field
-            // they name (metadata.field), or at line 1.
-            const anchor = f => {
+            // they name (metadata.field), or at line 1. Files are read from
+            // the PR head via the contents API (never checked out).
+            const escapeRe = s => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            await Promise.all(findings.map(async (f) => {
               const real = f.lines.filter(Number.isInteger);
-              if (real.length) return real[0];
+              if (real.length) { f._anchor = real[0]; return; }
               const field = f.metadata && f.metadata.field;
               if (field) {
-                try {
-                  const text = fs.readFileSync(f.file, 'utf8');
-                  const m = text.match(new RegExp(`^${field}:`, 'm'));
-                  if (m) return text.slice(0, m.index).split('\n').length;
-                } catch (e) { /* file gone; fall through */ }
+                const text = await readHeadFile(f.file);
+                const m = text && text.match(new RegExp(`^${escapeRe(field)}:`, 'm'));
+                if (m) { f._anchor = text.slice(0, m.index).split('\n').length; return; }
               }
-              return 1;
-            };
+              f._anchor = 1;
+            }));
 
             // Surface the scanner evidence the CLI records, so a reviewer can
             // act on "partial analysis" flags instead of guessing.
@@ -290,14 +318,14 @@ jobs:
               const body = `**[${f.severity} · ${f.category}]** ${f.message}${rest}` +
                 (f.suggestion ? `\n> ${firstSentence(f.suggestion)}` : '') + evidence(f);
               if ((f.severity === 'HIGH' || f.severity === 'CRITICAL') && changed.has(f.file)) {
-                comments.push({ path: f.file, line: anchor(f), side: 'RIGHT', body });
+                comments.push({ path: f.file, line: f._anchor, side: 'RIGHT', body });
               } else {
                 inBody.push({ f, body });
               }
             }
 
             const icon = s => ({ CRITICAL: '🔴', HIGH: '🟠', MEDIUM: '🟡', LOW: '🔵', INFO: '⚪️' }[s] || '⚪️');
-            const link = f => `[\`${f.file}:${anchor(f)}\`](/${context.repo.owner}/${context.repo.repo}/blob/${headSha}/${f.file}#L${anchor(f)})`;
+            const link = f => `[\`${f.file}:${f._anchor}\`](/${context.repo.owner}/${context.repo.repo}/blob/${headSha}/${f.file}#L${f._anchor})`;
             const failed = summaries.filter(s => !s.passed);
             const highCount = findings.filter(f => f.severity === 'HIGH' || f.severity === 'CRITICAL').length;
             const blocking = findings.filter(f => f.severity !== 'INFO').length;
@@ -371,8 +399,8 @@ jobs:
               core.warning(`Could not post a review (${e.message}).`);
             }
 
-            // The artifact's job ends when the review is posted; it stays
-            // only as the fallback when posting failed.
+            // The artifact is deleted once the review is posted; it
+            // stays only when posting failed.
             if (posted) {
               try {
                 const { data: artifacts } = await github.rest.actions.listWorkflowRunArtifacts({
