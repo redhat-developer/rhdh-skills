@@ -21,7 +21,7 @@ permissions:
 
 concurrency:
   # Keyed by head repository + branch (the PR's identity), not head SHA:
-  # SHA-keyed groups would never cancel same-PR runs.
+  # A head-SHA key would never cancel same-PR runs.
   group: skillevaluator-review-${{ github.event.workflow_run.head_repository.full_name }}/${{ github.event.workflow_run.head_branch }}
   cancel-in-progress: true
 
@@ -33,18 +33,17 @@ jobs:
       # No checkout of the PR head: on fork PRs that is fork code, and
       # this workflow runs with the base repo's write-scoped token.
       # Head files (anchors, frontmatter) are read over the GitHub
-      # contents API at the pinned head SHA instead — bytes, not code.
+      # contents API at the pinned head SHA: bytes, not code.
       # PR refs (refs/pull/*/head) live in the base repo, so the contents
       # API resolves fork head SHAs here.
       - name: Load tool versions
-        # Read the base repo's own versions file (default branch), never
-        # interpolated via ${{ }}: values land in GITHUB_ENV and the review
-        # body, and interpolation of fork-controlled text would be script
-        # injection.
+        # Reads the base repo's versions file (default branch). Values
+        # land in GITHUB_ENV and the review body, so they are never
+        # interpolated via ${{ }}.
         env:
           GH_TOKEN: ${{ github.token }}
         # Fails loudly (bash -eo pipefail) if the file is unreadable or
-        # malformed — same contract as the pre-API step it replaced.
+        # malformed; same contract as the step it replaced.
         run: gh api "repos/${GITHUB_REPOSITORY}/contents/.github/skillevaluator-versions.env" --jq .content | base64 -d | grep -E "^[A-Z_]+=" >> "$GITHUB_ENV"
 
       - name: Download reports
@@ -97,9 +96,9 @@ jobs:
             // payload's pull_requests array is empty for fork PRs, so look
             // the PR up by head SHA instead.
             const headSha = context.payload.workflow_run.head_sha;
-            // Read a file at the head SHA via the contents API. Reading
-            // bytes is not executing them; the fork's tree is never
-            // checked out in this write-scoped job.
+            // Read a file at the head SHA through the contents API. The
+            // fork's tree is never checked out in this write-scoped job;
+            // bytes are read as data only.
             const headFileCache = new Map();
             const readHeadFile = async (p) => {
               if (headFileCache.has(p)) return headFileCache.get(p);
@@ -132,10 +131,9 @@ jobs:
               return;
             }
 
-            // No reports: either no changed skills (evaluation succeeded)
-            // or the run died before writing anything. Only the first is
-            // safe to treat as clean; dismissing on the second would wipe
-            // a valid blocking review while the gate is red.
+            // No reports: either no changed skills (run succeeded) or the
+            // run died before writing anything. Dismissing on the second
+            // would clear a valid blocking review while the gate is red.
             const fs = require('fs');
             if (!fs.existsSync('skillevaluator-reports')) {
               if (process.env.EVAL_CONCLUSION !== 'success') {
