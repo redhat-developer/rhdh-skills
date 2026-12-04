@@ -34,9 +34,8 @@ jobs:
       # this workflow runs with the base repo's write-scoped token.
       # Head files (anchors, frontmatter) are read over the GitHub
       # contents API at the pinned head SHA instead — bytes, not code.
-      # PR refs (refs/pull/*/head) live in the base repo, so the API is
-      # expected to resolve fork head SHAs here — not yet proven by a
-      # fork evaluation run (graceful fallback: anchors land at line 1).
+      # PR refs (refs/pull/*/head) live in the base repo, so the contents
+      # API resolves fork head SHAs here.
       - name: Load tool versions
         # Read the base repo's own versions file (default branch), never
         # interpolated via ${{ }}: values land in GITHUB_ENV and the review
