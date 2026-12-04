@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-# What this does: fails PRs whose head comes from a fork. PRs opened from
-# branches in this repository pass. No code from the PR is checked out or
-# run; the job only reads the event payload. To truly block merges, make
-# the 'fork-guard' check required on main (repo settings).
+# What this does: fails PRs whose head comes from a fork. Skills are
+# standing instructions for other people's agents, and the control that
+# makes a skill safe to merge is maintainer review, which fork PRs never
+# get. Same-repo PRs pass. No code from the PR is checked out or run; the
+# job only reads the event payload. See CONTRIBUTING.md ("Pull requests
+# only from this repository") for the full rationale. To actually block
+# merges, make the 'fork-guard' check required on main (repo settings).
 name: Fork guard
 on:
   pull_request:
