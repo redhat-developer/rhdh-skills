@@ -47,7 +47,7 @@ jobs:
           script: |
             const dismissStale = async (pull_number) => {
               try {
-                const { data: reviews } = await github.rest.pulls.listReviews({
+                const reviews = await github.paginate(github.rest.pulls.listReviews, {
                   owner: context.repo.owner,
                   repo: context.repo.repo,
                   pull_number,
@@ -73,7 +73,7 @@ jobs:
             // payload's pull_requests array is empty for fork PRs, so look
             // the PR up by head SHA instead.
             const headSha = context.payload.workflow_run.head_sha;
-            const { data: prs } = await github.rest.pulls.list({
+            const prs = await github.paginate(github.rest.pulls.list, {
               owner: context.repo.owner,
               repo: context.repo.repo,
               state: 'open',
@@ -244,7 +244,7 @@ jobs:
 
             // Inline comments must sit inside the PR diff, and only HIGH and
             // CRITICAL findings earn one; the rest are summarized in the body.
-            const { data: files } = await github.rest.pulls.listFiles({
+            const files = await github.paginate(github.rest.pulls.listFiles, {
               owner: context.repo.owner,
               repo: context.repo.repo,
               pull_number: pr.number,
