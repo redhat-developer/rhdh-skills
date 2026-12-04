@@ -1,154 +1,85 @@
 # GitLab runner rebuild workflow
 
-Runs **after** a `builder.Containerfile` bump (from [update-base-images.md](update-base-images.md))
-has merged and Konflux has published the new `plugin-catalog-builder-rhel10` image.
-The runner image is built manually with podman — there is no CI for it — and both
-`rhdh` and `rhdh-plugin-catalog` pin it in `.gitlab-ci.yml`, so a builder bump that
-does not ripple through leaves every GitLab pipeline running a stale runner.
-That staleness is silent: the mutable `:X.Y` runner tag plus the runner pods'
-`IfNotPresent` pull policy means nodes keep serving the old image for days, which
-presents as intermittent CI failures (seen with RHIDP-19218: `Signature for
-identity "registry.access.redhat.com/rhdh/rhdh-operator-bundle:1.1-122" is not
-accepted`).
+The implementation lives in the rhdh repo as
+`build/ci/refresh-runner-image.sh` (RHIDP-19863) — one script with a CI mode
+and a human mode. The **primary path is CI**: the `runner-image-refresh` job
+in rhdh's weekly-maintenance pipeline runs right after
+`automerge-plugin-catalog-mrs`, polls quay for the builder `X.Y-N` that the
+merged `builder.Containerfile` declares (Konflux publishes it 5–25 min after
+merge; the tag can appear before the run's remaining tests finish), rebuilds
+the runner, pushes the `X.Y-<yyyymmdd-hhmm>` / `X.Y-yarn4-node24` / `X.Y`
+tags, and re-pins `.gitlab-ci.yml` in rhdh **and** rhdh-plugin-catalog as
+rhdh-bot. The drift gate (`build/ci/check-runner-image-digest.sh`,
+RHIDP-18753) in every pipeline fails loudly when a pin lags the newest
+published runner.
 
-Before any run, follow the write gate in [SKILL.md](../SKILL.md). The commands
-below describe what an approved run does; printing one authorizes nothing.
+A manual run is **break-glass**: run it when the CI job is red. This skill
+carries no script of its own — run the repo script against the checkouts you
+already have (the same ones every other rhdh-base-images operation uses).
 
 ## Prerequisites
 
-- `podman` (logged in to `quay.io` with push rights to `rhdh/gitlab-runner`),
-  `skopeo`, `jq`, `git`
-- The rhdh checkout and the rhdh-plugin-catalog checkout, both on the stream
-  branch (`main` or `release-2.Y`)
-- The builder MR for this stream has **merged** and the `plugin-catalog-builder`
-  push PipelineRun on that branch has **succeeded** (verify in the Konflux UI or
-  with `oc -n rhdh-tenant`, app `rhdh-plugin-catalog-2` for `main`,
-  `rhdh-plugin-catalog-2-1` for `release-2.1`), so the new `X.Y-N` tag exists:
+- On the VPN with `gitlab.cee.redhat.com` access; rhdh checked out on the
+  stream branch with a clean tree, and a sibling `rhdh-plugin-catalog*`
+  checkout on the same branch (or pass `--catalog`)
+- `podman`, `skopeo`, `jq`, `git`, and a `quay.io` login with push rights to
+  `rhdh/gitlab-runner`
+- Nothing else: the script derives the stream version from the pinned image
+  line and the rhel9/rhel10 builder repo from the branch name
 
-  ```bash
-  skopeo inspect docker://quay.io/rhdh/plugin-catalog-builder-rhel10:X.Y | jq -r '.Digest'
-  ```
+## Run
 
-## Rebuild and re-pin
-
-**Execute** [scripts/rebuildGitlabRunner.sh](../scripts/rebuildGitlabRunner.sh);
-do not reimplement the pin/build/push inline. It resolves the newest published
-`X.Y-N` builder tag, pins the runner `FROM` to `tag@sha256`, builds three tags
-(`X.Y-<yyyymmdd-hhmm>` dated, `X.Y-yarn4-node24`, `X.Y`), and re-pins
-`.gitlab-ci.yml` in every checkout passed with `--bump-ci`.
+From the rhdh checkout, on the stream branch:
 
 ```bash
-SKILL=/path/to/installed/rhdh-base-images
+# see the pin, tags and re-pin plan without touching anything
+./build/ci/refresh-runner-image.sh --dry-run
 
-# dry-run first: shows the pin, tags, and .gitlab-ci.yml edits without touching anything
-"${SKILL}/scripts/rebuildGitlabRunner.sh" \
-  --rhdh /path/to/rhdh -b release-2.1 \
-  --catalog /path/to/rhdh-plugin-catalog \
-  --dry-run
+# real run: build + push 3 tags, re-pin both repos on
+# chore/automated-bump-gitlab-runner-<tag> branches
+./build/ci/refresh-runner-image.sh --push
 
-# real run: pin + build + push + re-pin both .gitlab-ci.yml files
-"${SKILL}/scripts/rebuildGitlabRunner.sh" \
-  --rhdh /path/to/rhdh -b release-2.1 \
-  --catalog /path/to/rhdh-plugin-catalog \
-  --push
+# build from a specific published builder tag, skipping the publish wait
+./build/ci/refresh-runner-image.sh -b release-2.1 --builder-tag 2.1-12 --push
 ```
 
-The dated tag (not the mutable `X.Y`) is what `.gitlab-ci.yml` pins, so runner
-nodes pull it fresh instead of serving a cached stale image. Reverting the pin to
-`X.Y` later is fine once node caches have turned over; keeping the dated pin is
-safer. Dated tags carry `quay.expires-after=150d`, so a stream that stops
-rebuilding for months needs its pin refreshed or the tag un-expired in Quay.
+The same script runs on `rhdh-1.10-rhel-9` (rhel9 builder, stream version
+1.10) — no separate 1.10 variant anymore. Retire the 1.10 handling when
+`node build/scripts/utils/lifecycle.ts is-eol 1.10` exits 0; no hardcoded
+dates.
 
-After a successful (non-dry) run the script opens the quay tag pages for the
-builder image and `gitlab-runner` in the user's browser for review — the two
-places the new tags must appear. `--no-open` suppresses this; a headless host
-gets the URLs echoed instead.
-
-### RHDH 1.10 (rhdh-1.10-rhel-9)
-
-The 1.10 stream builds its runner from `plugin-catalog-builder-rhel9`, not the
-rhel10 repo, and lives on the `rhdh-1.10-rhel-9` branch in both repos. Use
-[scripts/rebuildGitlabRunner110.sh](../scripts/rebuildGitlabRunner110.sh) — a
-thin wrapper over the main script that pins the rhel9 builder repo, the
-`rhdh-1.10-rhel-9` branch, and stream version `1.10`, and rejects `-b`,
-`--version`, and `--builder-repo` overrides. 1.9 has no runner rebuild.
-
-```bash
-"${SKILL}/scripts/rebuildGitlabRunner110.sh" \
-  --rhdh /path/to/rhdh \   # checked out on rhdh-1.10-rhel-9
-  --catalog /path/to/rhdh-plugin-catalog \   # same branch
-  --push
-```
-
-Delete the 110 script and this section once RHDH 2.1 is EOL in March 2027 and
-the 1.10 stream is closed.
+Human mode never pushes to the stream branch: the re-pin commits land on
+`chore/automated-bump-gitlab-runner-<dated-tag>` branches in both repos —
+the `chore/automated-bump-*` prefix is what `create-pr-mr.sh` auto-merges
+for bot accounts — and the MR-open URLs are printed. Commits are made as
+`rhdh-bot <rhdh-bot@redhat.com>` so the DCO signoff and MR author stay the
+bot's, same as the CI job.
 
 ## Land the changes
 
-Each repo with a changed file gets its own MR via `/rhdh-pr-mr` (pass the Jira
-key when one is tracked; the runner Containerfile pin and the `.gitlab-ci.yml`
-pin can share one MR in rhdh):
+Open both MRs (or hand them to `/rhdh-pr-mr`) from the printed
+`merge_requests/new?...` URLs. Both repos, same session, no exceptions:
+every stream must end with rhdh *and* rhdh-plugin-catalog pinned to the same
+dated tag — the 2.2 stream once ran a stale catalog runner for a day after
+only the rhdh side was re-pinned. The drift gate enforces this transitively:
+each repo's pipeline fails until its pin equals the newest published runner.
 
-- `rhdh`: `build/containerfiles/gitlab-runner.Containerfile` + `.gitlab-ci.yml`
-- `rhdh-plugin-catalog`: `.gitlab-ci.yml`
-
-Commit and push as the bot, not the driving human, so the DCO signoff and the
-MR author stay `rhdh-bot <rhdh-bot@redhat.com>` (the skill's other bump
-scripts do the same):
-
-```bash
-git -c user.name="rhdh-bot" -c user.email="rhdh-bot@redhat.com" \
-  commit -s -m "chore(runner): bump to X.Y-<yyyymmdd-hhmm> from builder X.Y-N [<branch>]"
-```
-
-One title shape for **both** repos: the rhdh runner-rebuild commit and the
-catalog runner-pin commit use the same subject, so the MR pair reads as one
-logical bump — dated runner tag and the builder it came from, both in the
-subject. Do not fall back to the older per-repo shapes (`chore: rebuild
-gitlab-runner from builder …` in rhdh, `chore: pin gitlab-runner to …` in
-rhdh-plugin-catalog); they make the pair hard to match in history searches.
-
-Use the branch `chore/automated-bump-gitlab-runner-<X.Y>-<N>`: the
-`chore/automated-bump-*` prefix is what `create-pr-mr.sh` auto-merges when
-the MR is submitted by a bot account. A session submitting with a human
-token gets no auto-merge — merge it in the same session instead.
-
-**Both repos, same session, no exceptions.** Every stream you rebuild must
-end the session with rhdh *and* rhdh-plugin-catalog pinned to the same dated
-tag — the script takes `--rhdh` and `--catalog` (both required) and re-pins
-both `.gitlab-ci.yml` files unconditionally; open both MRs before doing
-anything else. The 2.2 stream once landed only the rhdh side and the catalog
-ran a stale runner for a day before anyone noticed. Before ending the turn,
-verify per stream:
-
-```bash
-for b in main release-2.1 rhdh-1.10-rhel-9; do
-  r=$(git -C /path/to/rhdh show origin/$b:.gitlab-ci.yml | grep -m1 -oP 'gitlab-runner:\K[0-9.]+-\d{8}-\d{4}')
-  c=$(git -C /path/to/rhdh-plugin-catalog show origin/$b:.gitlab-ci.yml | grep -m1 -oP 'gitlab-runner:\K[0-9.]+-\d{8}-\d{4}')
-  echo "$b: rhdh=$r catalog=$c"
-done
-```
-
-Every pair must match (after both MRs merge; a just-opened counterpart MR
-counts only once merged).
-
-After CI passes, merge both MRs in the same session so the two repos never
-disagree on the runner tag. The merge-push itself triggers a pipeline that runs
-on the new image.
+Dated tags carry `quay.expires-after=150d`, so a stream that stops
+rebuilding for months needs its pin refreshed or the tag un-expired in Quay.
 
 ## Verify
 
-Confirm the next `sync-midstream` run on the stream branch picks up the new
-image and passes — for a catalog-render-affecting change, look for
-`opm alpha render-template` completing in the job trace. A job that fails with
-a signature or tool-not-found error the new image was supposed to fix means a
-runner node served a stale cached `:X.Y` again; re-run the job or keep the
-dated pin.
+After both MRs merge, the merge-push pipelines run on the new image and the
+drift gates go green. For a catalog-render-affecting change, look for
+`opm alpha render-template` completing in the next `sync-midstream` job
+trace.
 
 ## Completion
 
 The run is complete when the dated runner tag exists on
-`quay.io/rhdh/gitlab-runner`, both `.gitlab-ci.yml` files pin it, both MRs are
-merged, and a post-merge pipeline on the stream branch ran on the new image.
-Report the builder `X.Y-N@sha256` used, the dated runner tag, both MR URLs, and
-the verifying pipeline or job URL.
+`quay.io/rhdh/gitlab-runner`, both `.gitlab-ci.yml` files pin it, both MRs
+are merged, and a post-merge pipeline on the stream branch ran on the new
+image. Report the builder `X.Y-N@sha256` used, the dated runner tag, both MR
+URLs, and the verifying pipeline or job URL. When the CI job did the work,
+its job log carries the same report — a manual run only needs the same facts
+restated.
