@@ -5,18 +5,25 @@ on:
     paths:
       - 'skills/**'
       - '.github/workflows/skillevaluator.yml'
+      - '.github/workflows/skillevaluator-review.yml'
 
 permissions:
   contents: read
-  pull-requests: write
 
 jobs:
   tier1:
-    # Keyless static gate. Fails on LOW or higher findings; INFO harness
-    # advisories stay advisory. T2 needs an LLM provider secret and T3 also
-    # needs an agent CLI plus evals/ datasets per skill; neither exists yet.
-    # Raise to `--llm --tiers 1,2` once a provider secret is set, and add an
-    # advisory Tier 3 job once skills carry evals/evals.json.
+    # Keyless static evaluation. Runs unprivileged (fork-safe): it only reads
+    # the PR's files and never posts anything. Review posting lives in
+    # skillevaluator-review.yml, which runs in the base repo's context via
+    # workflow_run and can therefore write even on fork PRs.
+    #
+    # Gate rule: LOW or higher findings fail the job; INFO harness advisories
+    # stay advisory.
+    #
+    # T2 needs an LLM provider secret and T3 also needs an agent CLI plus
+    # evals/ datasets per skill; neither exists yet. Raise to
+    # `--llm --tiers 1,2` once a provider secret is set, and add an advisory
+    # Tier 3 job once skills carry evals/evals.json.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -67,307 +74,33 @@ jobs:
           DIRS
           exit $rc
 
-      - name: Post findings as a PR review
-        if: always()
+      - name: Gate on findings
+        # Fails on any LOW or higher finding, stricter than the CLI's own
+        # HIGH/CRITICAL threshold; INFO harness advisories do not count.
+        if: always() && steps.changed.outputs.changed != 'none'
         uses: actions/github-script@v8
-        env:
-          # Passed through env: template interpolation of a multi-line
-          # output would break the script's string literal.
-          CHANGED: ${{ steps.changed.outputs.changed }}
         with:
           script: |
-            const dismissStale = async () => {
-              try {
-                const { data: reviews } = await github.rest.pulls.listReviews({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  pull_number: context.issue.number,
-                  per_page: 100,
-                });
-                for (const r of reviews.filter(r =>
-                  r.user.type === 'Bot' && r.user.login === 'github-actions[bot]' &&
-                  r.state === 'CHANGES_REQUESTED')) {
-                  await github.rest.pulls.dismissReview({
-                    owner: context.repo.owner,
-                    repo: context.repo.repo,
-                    pull_number: context.issue.number,
-                    review_id: r.id,
-                    message: 'Superseded by a newer SkillEvaluator run.',
-                  });
-                }
-              } catch (e) {
-                // Read-only token (fork PR); nothing we can clear.
-                core.warning(`Could not dismiss stale reviews: ${e.message}`);
-              }
-            };
-
-            // No changed skills: reports were never written; just clear any
-            // stale review an earlier (buggy or broader) run left behind.
-            if (process.env.CHANGED === 'none') {
-              await dismissStale();
-              core.info('No changed skills; no review posted.');
-              return;
-            }
-
             const fs = require('fs');
             const path = require('path');
-
-            // Collect distinct findings from every JSON report the CLI
-            // wrote, deduped by severity+file+message with all occurrence
-            // lines kept. Schema: finding_groups[] (severity, category,
-            // message, suggestion, occurrences[] with file_path/line_number).
-            const byKey = new Map();
-            const summaries = [];
-            let cliVersion;
+            let blocking = 0;
             const dir = 'skillevaluator-reports';
             for (const f of fs.readdirSync(dir, { recursive: true })) {
               if (!String(f).endsWith('.json')) continue;
               const r = JSON.parse(fs.readFileSync(path.join(dir, String(f)), 'utf8'));
               if (!r || r.overall_passed === undefined) continue;
-              cliVersion = r.version || cliVersion;
-              const root = path.relative(process.cwd(), r.target_path || '.').split(path.sep).join('/');
               for (const g of r.finding_groups || []) {
-                const severity = String(g.severity || 'info').toUpperCase();
-                const skillName = root.split('/').pop();
-                for (const o of g.occurrences || []) {
-                  // Normalize file paths: reports have produced absolute
-                  // paths, paths relative to other roots, and even URLs.
-                  // Resolve to a path under the evaluated skill dir, or
-                  // fall back to its SKILL.md so links stay valid.
-                  let fp = String(o.file_path || '');
-                  const m = fp.indexOf('/' + skillName + '/');
-                  if (m >= 0) fp = fp.slice(m + skillName.length + 2);
-                  else if (fp.startsWith(skillName + '/')) fp = fp.slice(skillName.length + 1);
-                  else if (fp !== 'SKILL.md' && !fp.startsWith('scripts/') &&
-                    !fp.startsWith('references/') && !fp.startsWith('templates/') &&
-                    !fp.startsWith('assets/') && !fp.startsWith('evals/')) fp = 'SKILL.md';
-                  const file = path.posix.join(root, fp);
-                  const key = `${severity}|${file}|${g.message}`;
-                  if (!byKey.has(key)) {
-                    byKey.set(key, {
-                      severity,
-                      category: g.category || 'GENERAL',
-                      file,
-                      lines: [],
-                      message: g.message,
-                      suggestion: g.suggestion || '',
-                      metadata: g.metadata || {},
-                    });
-                  }
-                  const cur = byKey.get(key);
-                  cur.lines.push(o.line_number || null);
-                  if (g.category && !cur.category.includes(g.category)) {
-                    cur.category += `/${g.category}`;
-                  }
-                }
-              }
-              const q = (r.quality_summary || [])[0] || {};
-              const dims = Object.entries(q.dimensions || {})
-                .map(([k, v]) => `${k} ${Math.round(v.score)}`).join(' · ');
-              summaries.push({
-                name: q.skill_name || (r.skills || [{}])[0].name || root,
-                passed: r.overall_passed,
-                score: q.overall_score,
-                grade: q.grade,
-                dims,
-                severity: r.severity_counts || {},
-                dir: root,
-                incomplete: r.incomplete_scans || [],
-                publication: r.publication_status,
-                failedChecks: (r.results || []).filter(v => v.status === 'failed')
-                  .map(v => v.validator),
-                skippedChecks: (r.results || []).filter(v => v.skipped)
-                  .map(v => `${v.validator} (${v.skip_reason || 'skipped'})`),
-              });
-            }
-
-            // Merge cross-validator duplicates: same file and severity whose
-            // messages are near-identical after dropping generic words
-            // (e.g. QUALITY "Description contains XML tags" vs SCHEMA
-            // "Field 'description': Value error, Skill description must not
-            // contain XML tags" are one fix).
-            const generic = new Set(['a', 'an', 'the', 'field', 'value', 'error', 'skill',
-              'must', 'not', 'be', 'contains', 'contain', 'missing', 'recommended',
-              'according', 'to', 'schema', 'requirements', 'documented', 'no', 'in',
-              'of', 'or', 'and', 'is', 'very', 'it']);
-            const tokens = m => new Set(String(m).toLowerCase().replace(/[^a-z0-9\s]/g, ' ')
-              .split(/\s+/).filter(w => w && !generic.has(w)));
-            const jaccard = (a, b) => {
-              let i = 0; for (const w of a) if (b.has(w)) i++;
-              return i / (a.size + b.size - i || 1);
-            };
-            const raw = [...byKey.values()];
-            for (const f of raw) f._tok = tokens(f.message);
-            const findings = [];
-            for (const f of raw) {
-              const target = f.metadata.skillspector_evidence?.target_path || '';
-              const dup = findings.find(x =>
-                x.file === f.file && x.severity === f.severity &&
-                (x.metadata.skillspector_evidence?.target_path || '') === target &&
-                jaccard(x._tok, f._tok) >= 0.6);
-              if (dup) {
-                dup.lines.push(...f.lines);
-                if (!dup.category.includes(f.category)) dup.category += `/${f.category}`;
-                // Union metadata so the merged entry keeps what either
-                // validator recorded (e.g. SCHEMA names the frontmatter field).
-                dup.metadata = { ...dup.metadata, ...f.metadata };
-              } else {
-                findings.push(f);
+                if (String(g.severity || 'info').toUpperCase() === 'INFO') continue;
+                blocking += (g.occurrences || []).length;
               }
             }
-            const rank = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3 };
-            findings.sort((a, b) =>
-              (rank[a.severity] ?? 9) - (rank[b.severity] ?? 9) || a.file.localeCompare(b.file));
-
-            // Findings without a line number anchor at the frontmatter field
-            // they name (metadata.field), or at line 1.
-            const anchor = f => {
-              const real = f.lines.filter(Number.isInteger);
-              if (real.length) return real[0];
-              const field = f.metadata && f.metadata.field;
-              if (field) {
-                try {
-                  const text = fs.readFileSync(f.file, 'utf8');
-                  const m = text.match(new RegExp(`^${field}:`, 'm'));
-                  if (m) return text.slice(0, m.index).split('\n').length;
-                } catch (e) { /* file gone; fall through */ }
-              }
-              return 1;
-            };
-
-            // Surface the scanner evidence the CLI records, so a reviewer can
-            // act on "partial analysis" flags instead of guessing.
-            const evidence = f => {
-              const ev = f.metadata && f.metadata.skillspector_evidence;
-              if (!ev) return '';
-              const reasons = (ev.reasons || []).map(r =>
-                `${r.reason_code} (${(r.analyzers || []).join(', ')})` +
-                (r.start_line ? ` at lines ${r.start_line}-${r.end_line}` : ''));
-              let out = `\n\n🧪 Scanner evidence: \`${ev.target_path}\` (${ev.target_disposition}) — ` +
-                (reasons.join('; ') || 'no detail recorded') + '.';
-              if ((ev.reasons || []).some(r => r.reason_code === 'static_parse_limit')) {
-                out += '\nThis is a scanner parsing limit, not a proven issue: review the lines above, ' +
-                  'split or simplify the flagged expression, then rerun.';
-              }
-              return out;
-            };
-
-            // Inline comments must sit inside the PR diff, and only HIGH and
-            // CRITICAL findings earn one; the rest are summarized in the body.
-            const { data: files } = await github.rest.pulls.listFiles({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              pull_number: context.issue.number,
-              per_page: 100,
-            });
-            const changed = new Set(files.map(f => f.filename));
-
-            const firstSentence = s => (s || '').split(/(?<=[.!?])\s/)[0];
-            const comments = [];
-            const inBody = [];
-            for (const f of findings) {
-              const rest = f.lines.filter(Number.isInteger).slice(1).length
-                ? ` (also at line${f.lines.length > 2 ? 's' : ''} ${f.lines.filter(Number.isInteger).slice(1).join(', ')})` : '';
-              const body = `**[${f.severity} · ${f.category}]** ${f.message}${rest}` +
-                (f.suggestion ? `\n> ${firstSentence(f.suggestion)}` : '') + evidence(f);
-              if ((f.severity === 'HIGH' || f.severity === 'CRITICAL') && changed.has(f.file)) {
-                comments.push({ path: f.file, line: anchor(f), side: 'RIGHT', body });
-              } else {
-                inBody.push({ f, body });
-              }
-            }
-
-            const icon = s => ({ CRITICAL: '🔴', HIGH: '🟠', MEDIUM: '🟡', LOW: '🔵' }[s] || '⚪️');
-            const headSha = context.payload.pull_request.head.sha;
-            const link = f => `[\`${f.file}:${anchor(f)}\`](/${context.repo.owner}/${context.repo.repo}/blob/${headSha}/${f.file}#L${anchor(f)})`;
-            const failed = summaries.filter(s => !s.passed);
-            const highCount = findings.filter(f => f.severity === 'HIGH' || f.severity === 'CRITICAL').length;
-            const lines = [
-              `${failed.length ? '🔴 **SkillEvaluator: changes requested**' : '🟢 **SkillEvaluator: passed**'} — ` +
-                `${failed.length}/${summaries.length} skills failed · ${highCount} unique high/critical findings`,
-            ];
-            for (const s of summaries) {
-              lines.push(`- ${s.passed ? '✅' : '❌'} **${s.name}** — quality ${s.grade ?? '?'} (${s.score ?? 'n/a'}/100${s.dims ? `: ${s.dims}` : ''}) · ` +
-                `${s.severity.critical || 0} critical / ${s.severity.high || 0} high / ${s.severity.medium || 0} medium`);
-            }
-            // Account for everything else the CLI reports: failed or
-            // skipped checks, incomplete scans, publication eligibility.
-            const failedChecks = [...new Set(summaries.flatMap(s => s.failedChecks))];
-            const skippedChecks = [...new Set(summaries.flatMap(s => s.skippedChecks))];
-            const incomplete = [...new Set(summaries.flatMap(s => s.incomplete))];
-            const publication = [...new Set(summaries.map(s => s.publication).filter(Boolean))];
-            if (failedChecks.length) lines.push(`- ✗ Failed checks: ${failedChecks.join(', ')}`);
-            if (skippedChecks.length) lines.push(`- ⚠️ Skipped checks: ${skippedChecks.join(', ')}`);
-            if (incomplete.length) lines.push(`- ⚠️ Incomplete scans: ${incomplete.join(', ')} — findings may be partial`);
-            if (publication.length) lines.push(`- ℹ️ Publication eligibility: ${publication.join(', ')} (Tier 2/3 not run — expected)`);
-            if (inBody.length) {
-              lines.push('', `<details><summary>Findings not shown inline (${inBody.length})</summary>`, '');
-              for (const { f, body } of inBody) lines.push(`${icon(f.severity)} ${link(f)} ${body.replace(/\n/g, ' ')}`);
-              lines.push('', '</details>');
-            }
-            lines.push('', '---',
-              '*To reproduce locally:*',
-              ...[...new Set(summaries.map(s => s.dir))].map(d =>
-                `\`uvx --python ">=3.12" --from "skillevaluator[all]" skillevaluator tier1 ${d} -r cli\``),
-              '',
-              `*SkillEvaluator ${cliVersion ? `v${cliVersion} · ` : ''}[workflow run](${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId})*`);
-
-            // Dismiss any stale review from a previous run of this workflow.
-            await dismissStale();
-
-            // Gate: LOW or higher findings fail the job, regardless of the
-            // CLI's own severity threshold. INFO harness advisories stay
-            // advisory, matching what the review blocks on.
-            const gate = findings.filter(f => f.severity !== 'INFO');
-            if (gate.length) {
-              core.setFailed(`SkillEvaluator found ${gate.length} blocking finding${gate.length > 1 ? 's' : ''}.`);
-            }
-
-            // Nothing blocking: clean state, nothing to post.
-            if (gate.length === 0) {
-              core.info('No blocking findings; no review posted.');
-              return;
-            }
-
-            try {
-            try {
-              await github.rest.pulls.createReview({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                pull_number: context.issue.number,
-                event: 'REQUEST_CHANGES',
-                body: lines.join('\n'),
-                comments,
-              });
-            } catch (e) {
-              // A comment line outside the diff rejects the whole review;
-              // fall back to everything in the body.
-              for (const { f, body } of inBody.concat(comments.map(c => ({
-                f: findings.find(x => x.file === c.path),
-                body: c.body,
-              })))) {
-                if (!f) continue;
-                lines.unshift(`${icon(f.severity)} ${link(f)} ${String(body).replace(/\n/g, ' ')}`);
-              }
-              await github.rest.pulls.createReview({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                pull_number: context.issue.number,
-                event: 'REQUEST_CHANGES',
-                body: lines.join('\n'),
-              });
-              }
-            } catch (e) {
-              // Review posting can fail on fork PRs, where GITHUB_TOKEN is
-              // read-only even with pull-requests: write. The check result
-              // stands; the report artifact carries the findings.
-              core.warning(`Could not post a review (${e.message}); ` +
-                'see the skillevaluator-reports artifact.');
+            if (blocking) {
+              core.setFailed(`SkillEvaluator found ${blocking} blocking finding${blocking > 1 ? 's' : ''}.`);
             }
 
       - name: Upload reports
-        # Fallback for fork PRs, where the token cannot post a review, and
-        # a durable copy of the findings for anyone debugging the gate.
+        # Hand-off to skillevaluator-review.yml, which posts the PR review
+        # with a write-capable token (also the fallback if it cannot post).
         if: always() && steps.changed.outputs.changed != 'none'
         uses: actions/upload-artifact@v7
         with:
