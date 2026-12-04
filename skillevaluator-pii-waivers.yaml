@@ -1,0 +1,20 @@
+# Reviewed PII waivers for the SkillEvaluator Tier 1 gate
+# (.github/workflows/skillevaluator.yml, --pii-waivers).
+# A waiver pins one value at one file and line; a changed value, a moved
+# line, or a different file stops the waiver from applying and the finding
+# fires again. Review on every expiry.
+version: 1
+waivers:
+  - id: PII-RHDH-BOT-IDENTITY
+    category: emails
+    file: skills/ci/rhdh-base-images/scripts/base-images-and-rpms.sh
+    line: 399
+    evidence_sha256: fa1a537163f40150a1b4f651b3120dcd2d6b887be7c6964147fdd860f15eb6c3
+    reason: >
+      The rhdh-bot service account's commit identity, required for the DCO
+      signoff of the automation's own commits (git config user.email at the
+      pinned line). A placeholder would corrupt commit attribution; the
+      address is a bot mailbox, not a person's.
+    owner: nboldt@redhat.com
+    created: 2026-12-04
+    expires: 2027-06-30
