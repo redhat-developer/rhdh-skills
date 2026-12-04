@@ -81,9 +81,15 @@ jobs:
               echo "Skipping removed skill: $dir"
               continue
             fi
+            # Reviewed waivers: the rhdh-bot commit identity (PII) and the
+            # audited intentional security patterns (baseline) live at the repo
+            # root, never inside a scanned skill. Both stop applying when the
+            # pinned value, line, or scanner behavior changes.
             uvx --python "$SKILLEVALUATOR_PYTHON" \
               --from "skillevaluator[all]==$SKILLEVALUATOR_VERSION" \
               skillevaluator validate "$dir" --profile default --tiers 1 \
+              --pii-waivers skillevaluator-pii-waivers.yaml \
+              --skillspector-baseline skillevaluator-baseline.yaml \
               -c -r cli,json,github -o "skillevaluator-reports" || rc=1
           done <<'DIRS'
           ${{ steps.changed.outputs.changed }}
