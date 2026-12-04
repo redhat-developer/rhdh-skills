@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -845,11 +846,14 @@ class TestBaseImagesAndRpmsScript:
         skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
         assert "Respect the Renovate Go pin" in skill
         assert "`constraints.go`" in skill
+        assert "docs/go-version-policy.md#tldr" in skill
         repos = (SKILL_DIR / "references" / "repos.md").read_text(encoding="utf-8")
-        assert "never raise `go` or `toolchain` past that pin" in repos
+        assert "never raise `go` or `toolchain` past it on a release branch" in repos
+        assert "docs/go-version-policy.md#tldr" in repos
         workflow = (SKILL_DIR / "workflows" / "update-base-images.md").read_text(encoding="utf-8")
         assert "Never bump `toolchain` across a Go minor" in workflow
-        assert "Go line ceiling — the Renovate pin" in workflow
+        assert "Go line — the Renovate pin, respected on every branch" in workflow
+        assert "docs/go-version-policy.md#tldr" in workflow
         script = MAIN_SCRIPT.read_text(encoding="utf-8")
         assert "go_version_same_minor " in script
         assert "$(go_mod_renovate_go_line)" in script
@@ -857,6 +861,23 @@ class TestBaseImagesAndRpmsScript:
         decision = script.split("bump_toolchain=1", 1)[0]
         assert "go_version_same_minor" in decision
         assert "go_mod_renovate_go_line" in decision
+
+    def test_skill_moves_renovate_pin_with_main_go_bumps(self) -> None:
+        """A .y bump on main carries the renovate pin in the same commit."""
+        skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+        assert "pin in the same commit" in skill
+        workflow = (SKILL_DIR / "workflows" / "update-base-images.md").read_text(encoding="utf-8")
+        assert "updates the pin in the same commit" in workflow
+        script = MAIN_SCRIPT.read_text(encoding="utf-8")
+        assert "write_renovate_go_pin " in script
+        assert "mod_paths+=(.github/renovate.json)" in script
+
+    def test_skill_documents_release_exception_path(self) -> None:
+        """An exception-raised release go line keeps receiving patch updates."""
+        repos = (SKILL_DIR / "references" / "repos.md").read_text(encoding="utf-8")
+        assert "when an exception raises the line (1.26 → 1.27.1)" in repos
+        workflow = (SKILL_DIR / "workflows" / "update-base-images.md").read_text(encoding="utf-8")
+        assert "later weekly runs then align `toolchain` to patch releases" in workflow
 
     def test_catalog_git_branch_for_maps_release_line(self) -> None:
         function = _extract_bash_function(MAIN_SCRIPT, "catalog_git_branch_for")
@@ -1185,6 +1206,32 @@ class TestGoModRenovateGoLine:
         assert result.stdout.strip() == ""
 
 
+class TestWriteRenovateGoPin:
+    """A main-branch go bump rewrites constraints.go, preserving the rest."""
+
+    def test_rewrites_pin_and_keeps_other_keys(self, tmp_path: Path) -> None:
+        function = _extract_bash_function(MAIN_SCRIPT, "write_renovate_go_pin")
+        (tmp_path / ".github").mkdir()
+        (tmp_path / ".github" / "renovate.json").write_text(
+            '{"constraints": {"go": "1.26"}, "labels": ["kind/dependency upgrade"]}',
+            encoding="utf-8",
+        )
+        result = subprocess.run(
+            [
+                "bash",
+                "-c",
+                f"cd {tmp_path} && {function}\nwrite_renovate_go_pin 1.27",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        data = json.loads((tmp_path / ".github" / "renovate.json").read_text(encoding="utf-8"))
+        assert data["constraints"]["go"] == "1.27"
+        assert data["labels"] == ["kind/dependency upgrade"]
+
+
 class TestGoModTidyContainerFree:
     """go mod tidy must work where no container can start (RHIDP-18915)."""
 
@@ -1423,8 +1470,10 @@ class TestGoDirectiveReleaseBranchScope:
         function = _extract_bash_function(MAIN_SCRIPT, "update_operator_go_mod")
         assert 'go_mod_tidy "${image}" "${repo_dir}"' in function
         assert "git checkout -- go.mod go.sum" in function
+        assert "mod_paths=(go.mod go.sum)" in function
+        assert "mod_paths+=(.github/renovate.json)" in function
         assert (
-            'chore: align go.mod with ${image%%:*} go${go_full} [skip-build]" go.mod go.sum'
+            'chore: align go.mod with ${image%%:*} go${go_full} [skip-build]" "${mod_paths[@]}"'
             in function
         )
 
