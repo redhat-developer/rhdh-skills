@@ -9,21 +9,20 @@ This repository accepts pull requests only from branches in this repository.
 Fork PRs are rejected by the fork-guard workflow. Open an issue with your
 proposal; a maintainer will push a branch and open the PR from here.
 
-Why:
+Why, security only:
 
-- Skills are instructions that run inside other people's agents. A green
-  Tier 1 check proves structure and static quality. It says nothing about
-  intent. The control that makes a skill safe to merge is maintainer
-  review, and fork PRs arrive without it: no automated PR feedback, no
-  reviewer familiar with the pack, and nobody in-repo to shepherd a fix
-  through review.
-- Every accepted skill is a maintenance commitment: catalog validation,
-  distribution to the installed pack, upstream rebases, bug reports.
-  Review time is finite, so contributions stay with people who carry that
-  context and answer for what this repository publishes.
-- This is not a credential boundary. Fork workflows already run with a
-  read-only token and no secrets. The embargo is about review time and
-  knowing who vouches for what ships.
+- Skills are executable instructions. Installed through the skills CLI,
+  they run inside agents with access to your repositories, issue tracker,
+  and the other tools the pack operates on. A subtly malicious skill can
+  exfiltrate data or act as your agent, and once merged it ships to every
+  install of the pack.
+- Tier 1 evaluation catches common static patterns. It cannot prove what
+  an agent will do while following a skill's instructions at runtime. The
+  control that stands between a skill and every install of the pack is
+  maintainer review, and that control needs a reviewed, accountable
+  author; an anonymous fork is not one.
+- Fork workflows run with a read-only token and no secrets, so this is
+  not about CI credentials. It is about what lands on everyone's machine.
 
 ## Set up the repository
 
