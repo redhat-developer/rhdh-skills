@@ -42,11 +42,12 @@ An example search:
 
 ```jql
 project = RHDHBUGS AND issuetype = Bug AND statusCategory != Done
-AND (labels IS EMPTY OR labels NOT IN ("rhdh-bug-triaged"))
+AND labels = "rhdh-auto-triage-candidate" AND labels NOT IN ("rhdh-bug-triaged")
 ```
 
-The query keeps every eligible bug; the selection applies the priority order
-locally, so the fetch needs no particular ordering:
+The query keeps every eligible bug — eligibility is opt-in, so only bugs
+carrying the `rhdh-auto-triage-candidate` label match; the selection applies
+the priority order locally, so the fetch needs no particular ordering:
 
 - `RHDH-Customer`-labelled bugs first, oldest first;
 - then non-customer bugs with a Blocker, Critical or Major priority, newest first;
@@ -59,7 +60,7 @@ python3 scripts/triage.py select --input export.json \
   --current-release "$CURRENT_RELEASE" --scope all-open --out sample.json
 ```
 
-- Select the five bugs first in the priority order: `RHDH-Customer`-labelled bugs oldest first, then non-customer Blocker/Critical/Major bugs newest first, then everything else oldest first — including assigned bugs. Skip Done and previously labelled bugs. An offline export with an unreadable creation date sorts after dated bugs within its tier.
+- Select the five bugs first in the priority order: `RHDH-Customer`-labelled bugs oldest first, then non-customer Blocker/Critical/Major bugs newest first, then everything else oldest first — including assigned bugs. Only bugs carrying the `rhdh-auto-triage-candidate` label are eligible (the opt-in gate); operator-named controls bypass it. Skip Done and previously labelled bugs. An offline export with an unreadable creation date sorts after dated bugs within its tier.
 - Use `--all` for every eligible issue in a supplied batch export.
 
 Then build the comparison list — the open **and closed** bugs we will search

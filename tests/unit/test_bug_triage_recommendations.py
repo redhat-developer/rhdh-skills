@@ -572,7 +572,7 @@ def test_duplicate_chain_cannot_retain_and_close_the_same_canonical_tracker(tmp_
             created=created,
             status="Backlog",
             versions=["1.9.0"],
-            labels=[],
+            labels=["rhdh-auto-triage-candidate"],
             issuelinks=[],
             fieldNames=field_names,
             **customer_fields,
