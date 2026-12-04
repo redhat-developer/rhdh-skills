@@ -1,4 +1,13 @@
-"""Tests for the rhdh-base-images GitLab runner rebuild script interface."""
+"""Tests for the rhdh-base-images GitLab runner rebuild wrapper.
+
+The implementation moved to the rhdh repo as build/ci/refresh-runner-image.sh
+(RHIDP-19863); rebuildGitlabRunner.sh is a thin wrapper that clones
+rhidp/rhdh at the stream branch over SSH and execs that script. These tests
+exercise the wrapper interface offline: `git` is mocked so a "clone" produces
+a fake rhdh checkout whose refresh-runner-image.sh stub records its argv.
+Behavioral coverage of the repo script itself lives with the weekly CI job
+that runs it (the public rhdh-skills CI cannot clone the internal repo).
+"""
 
 from __future__ import annotations
 
@@ -12,7 +21,22 @@ import pytest
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 SKILL_DIR = PROJECT_ROOT / "skills" / "ci" / "rhdh-base-images"
 RUNNER_SCRIPT = SKILL_DIR / "scripts" / "rebuildGitlabRunner.sh"
-RUNNER110_SCRIPT = SKILL_DIR / "scripts" / "rebuildGitlabRunner110.sh"
+
+GIT_MOCK = """#!/usr/bin/env bash
+if [[ "$1" == "clone" ]]; then
+  echo clone >> "$GITLOG"
+  dir="${@: -1}"
+  [[ -n "$dir" ]] || exit 1
+  mkdir -p "$dir/build/ci" "$dir/.git"
+  cat > "$dir/build/ci/refresh-runner-image.sh" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\\n' "$0 $*" >> "$RECORD"
+STUB
+  exit 0
+fi
+echo "$*" >> "$GITLOG"
+exit 0
+"""
 
 
 def _shell_script_cmd(script: Path, *args: str) -> list[str]:
@@ -31,307 +55,103 @@ def _shell_script_cmd(script: Path, *args: str) -> list[str]:
     return [str(script), *args]
 
 
-def _run(*args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        _shell_script_cmd(RUNNER_SCRIPT, *args),
-        capture_output=True,
-        text=True,
-    )
+class _Env:
+    """A mocked git on PATH plus an isolated XDG_CACHE_HOME."""
 
+    def __init__(self, tmp_path: Path) -> None:
+        self.cache = tmp_path / "cache"
+        self.cache.mkdir()
+        self.bin = tmp_path / "bin"
+        self.bin.mkdir()
+        self.clone_dir = self.cache / "rhdh-runner-refresh" / "rhdh"
+        self.record = tmp_path / "argv.txt"
+        self.gitlog = tmp_path / "gitlog.txt"
+        (self.bin / "git").write_text(GIT_MOCK)
+        (self.bin / "git").chmod(0o755)
 
-def _run110(*args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        _shell_script_cmd(RUNNER110_SCRIPT, *args),
-        capture_output=True,
-        text=True,
-    )
-
-
-def _fake_checkout(tmp_path: Path, name: str, branch: str) -> Path:
-    """Create a minimal git checkout on the named branch."""
-    repo = tmp_path / name
-    repo.mkdir()
-    if "catalog" in name:
-        bc = repo / "build" / "containerfiles"
-        bc.mkdir(parents=True)
-        (bc / "builder.Containerfile").write_text('LABEL version="2.1"\n')
-    if "rhdh" == name or "catalog" in name:
-        version = "1.10" if "1.10" in branch else branch.removeprefix("release-")
-        (repo / ".gitlab-ci.yml").write_text(f"image: quay.io/rhdh/gitlab-runner:{version}\n")
-    subprocess.run(["git", "init", "-q", "-b", branch, str(repo)], check=True)
-    (repo / ".gitkeep").write_text("")
-    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
-    subprocess.run(
-        ["git", "-C", str(repo), "commit", "-q", "-m", "init"],
-        check=True,
-        env={
+    def run(self, *args: str) -> subprocess.CompletedProcess[str]:
+        env = {
             **os.environ,
-            "GIT_AUTHOR_NAME": "t",
-            "GIT_AUTHOR_EMAIL": "t@t",
-            "GIT_COMMITTER_NAME": "t",
-            "GIT_COMMITTER_EMAIL": "t@t",
-        },
-    )
-    return repo
+            "PATH": f"{self.bin}:{os.environ['PATH']}",
+            "XDG_CACHE_HOME": str(self.cache),
+            "RECORD": str(self.record),
+            "GITLOG": str(self.gitlog),
+        }
+        return subprocess.run(
+            _shell_script_cmd(RUNNER_SCRIPT, *args),
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+
+    def stub_argv(self) -> str:
+        return self.record.read_text().strip() if self.record.exists() else ""
 
 
-class TestRebuildGitlabRunnerScript:
-    """Interface tests for the runner rebuild script."""
+class TestRebuildGitlabRunnerWrapper:
+    """Interface tests for the wrapper."""
 
     def test_script_exists(self) -> None:
         assert RUNNER_SCRIPT.is_file()
 
     @pytest.mark.parametrize("flag", ["--help", "-h"])
-    def test_help_prints_usage_and_exits_zero(self, flag: str) -> None:
-        result = _run(flag)
+    def test_help_prints_usage_and_exits_zero(self, flag: str, tmp_path: Path) -> None:
+        result = _Env(tmp_path).run(flag)
         assert result.returncode == 0
         assert "Usage:" in result.stdout
 
-    def test_unknown_option_exits_nonzero(self) -> None:
-        result = _run("--nope")
+    def test_unknown_option_exits_nonzero(self, tmp_path: Path) -> None:
+        result = _Env(tmp_path).run("--nope")
         assert result.returncode != 0
         assert "unknown parameter" in result.stdout + result.stderr
 
-    def test_missing_required_args_exit_nonzero(self) -> None:
-        result = _run()
+    @pytest.mark.parametrize(
+        "flag", ["--rhdh", "--version", "--builder-repo", "--expires", "--no-open"]
+    )
+    def test_removed_flags_fail_with_pointer(self, flag: str, tmp_path: Path) -> None:
+        result = _Env(tmp_path).run("-b", "main", flag)
         assert result.returncode != 0
-        assert "--rhdh is required" in result.stdout + result.stderr
+        assert "was removed" in result.stdout + result.stderr
 
-    def test_requires_rhdh_containerfile_layout(self, tmp_path: Path) -> None:
-        result = _run("--rhdh", str(tmp_path), "-b", "release-2.1", "--version", "2.1")
+    def test_missing_branch_exits_nonzero(self, tmp_path: Path) -> None:
+        result = _Env(tmp_path).run("--push")
         assert result.returncode != 0
-        assert "not an rhdh checkout" in result.stdout + result.stderr
+        assert "-b" in result.stdout + result.stderr
+        assert "is required" in result.stdout + result.stderr
 
-    def test_branch_guard_rejects_wrong_branch(self, tmp_path: Path) -> None:
-        rhdh = _fake_checkout(tmp_path, "rhdh", "release-2.1")
-        (rhdh / "build" / "containerfiles").mkdir(parents=True)
-        (rhdh / "build" / "containerfiles" / "gitlab-runner.Containerfile").write_text(
-            "FROM quay.io/rhdh/plugin-catalog-builder-rhel10:2.1\n"
-        )
-        catalog = _fake_checkout(tmp_path, "rhdh-plugin-catalog", "release-2.1")
-        result = _run(
-            "--rhdh", str(rhdh), "--catalog", str(catalog), "-b", "main", "--version", "2.2"
-        )
-        assert result.returncode != 0
-        assert "is on branch 'release-2.1', not 'main'" in result.stdout + result.stderr
-
-    def test_dry_run_repins_an_already_dated_ci_tag(self, tmp_path: Path) -> None:
-        """A checkout pinned to a dated X.Y-yyyymmdd-hhmm tag must not SKIPPED.
-
-        Regression for the review finding on #185: the bare-${STREAM_VERSION}
-        match meant the pin never advanced after the first dated re-pin.
-        """
-        rhdh = _fake_checkout(tmp_path, "rhdh", "release-2.1")
-        cf_dir = rhdh / "build" / "containerfiles"
-        cf_dir.mkdir(parents=True)
-        (cf_dir / "gitlab-runner.Containerfile").write_text(
-            "FROM quay.io/rhdh/plugin-catalog-builder-rhel10:2.1\n"
-        )
-        catalog = _fake_checkout(tmp_path, "rhdh-plugin-catalog", "release-2.1")
-        (catalog / ".gitlab-ci.yml").write_text(
-            "image: quay.io/rhdh/gitlab-runner:2.1-20251124-1010\n"
-        )
-
-        bin_dir = tmp_path / "bin"
-        bin_dir.mkdir()
-        (bin_dir / "skopeo").write_text(
-            "#!/usr/bin/env bash\n"
-            'case "$1" in\n'
-            '  list-tags) printf \'{"Tags":["2.1-10"]}\' ;;\n'
-            '  inspect) printf \'{"Digest":"sha256:abc123"}\' ;;\n'
-            "esac\n"
-        )
-        (bin_dir / "podman").write_text("#!/usr/bin/env bash\nexit 0\n")
-        for shim in ("skopeo", "podman"):
-            (bin_dir / shim).chmod(0o755)
-        run_env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
-
-        result = subprocess.run(
-            _shell_script_cmd(
-                RUNNER_SCRIPT,
-                "--rhdh",
-                str(rhdh),
-                "-b",
-                "release-2.1",
-                "--version",
-                "2.1",
-                "--catalog",
-                str(catalog),
-                "--dry-run",
-            ),
-            capture_output=True,
-            text=True,
-            env=run_env,
-        )
-        assert result.returncode == 0, result.stderr
-        stdout = result.stdout.replace(" ", "")
-        assert f"ci|{catalog / '.gitlab-ci.yml'}|" in stdout
-        assert "SKIPPED" not in stdout
-
-    def test_dry_run_completes_with_shims(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """With shimmed skopeo/podman, a dry run pins, plans, and re-pins without network."""
-        rhdh = _fake_checkout(tmp_path, "rhdh", "release-2.1")
-        cf_dir = rhdh / "build" / "containerfiles"
-        cf_dir.mkdir(parents=True)
-        (cf_dir / "gitlab-runner.Containerfile").write_text(
-            "FROM quay.io/rhdh/plugin-catalog-builder-rhel10:2.1\n"
-        )
-        catalog = _fake_checkout(tmp_path, "rhdh-plugin-catalog", "release-2.1")
-        (catalog / ".gitlab-ci.yml").write_text("image: quay.io/rhdh/gitlab-runner:2.1\n")
-
-        bin_dir = tmp_path / "bin"
-        bin_dir.mkdir()
-        (bin_dir / "skopeo").write_text(
-            "#!/usr/bin/env bash\n"
-            'case "$1" in\n'
-            '  list-tags) printf \'{"Tags":["2.1-9","2.1-10"]}\' ;;\n'
-            '  inspect) printf \'{"Digest":"sha256:abc123"}\' ;;\n'
-            "esac\n"
-        )
-        (bin_dir / "podman").write_text("#!/usr/bin/env bash\nexit 0\n")
-        for shim in ("skopeo", "podman"):
-            (bin_dir / shim).chmod(0o755)
-        run_env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
-
-        result = subprocess.run(
-            _shell_script_cmd(
-                RUNNER_SCRIPT,
-                "--rhdh",
-                str(rhdh),
-                "-b",
-                "release-2.1",
-                "--version",
-                "2.1",
-                "--catalog",
-                str(catalog),
-                "--dry-run",
-            ),
-            capture_output=True,
-            text=True,
-            env=run_env,
-        )
-        assert result.returncode == 0, result.stderr
-        assert (
-            "builder = quay.io/rhdh/plugin-catalog-builder-rhel10:2.1-10@sha256:abc123"
-            in result.stdout
-        )
-        assert "pin|" in result.stdout
-        assert "build|" in result.stdout
-        assert f"ci|{catalog / '.gitlab-ci.yml'}|" in result.stdout.replace(" ", "")
-        # dry run must not edit anything
-        assert (
-            cf_dir / "gitlab-runner.Containerfile"
-        ).read_text() == "FROM quay.io/rhdh/plugin-catalog-builder-rhel10:2.1\n"
-
-
-class TestRebuildGitlabRunner110Script:
-    """Interface tests for the 1.10-stream wrapper."""
-
-    def test_script_exists(self) -> None:
-        assert RUNNER110_SCRIPT.is_file()
-
-    @pytest.mark.parametrize("flag", ["--help", "-h"])
-    def test_help_prints_usage_and_exits_zero(self, flag: str) -> None:
-        result = _run110(flag)
+    def test_execs_repo_script_from_fresh_clone(self, tmp_path: Path) -> None:
+        env = _Env(tmp_path)
+        result = env.run("-b", "main", "--dry-run")
         assert result.returncode == 0
-        assert "1.10" in result.stdout
-        assert "rhdh-1.10-rhel-9" in result.stdout
+        assert env.clone_dir.is_dir()
+        argv = env.stub_argv()
+        assert argv.startswith(str(env.clone_dir))
+        assert argv.endswith("-b main --dry-run")
 
-    @pytest.mark.parametrize("pinned", ["-b", "--branch", "--version", "--builder-repo"])
-    def test_rejects_pinned_option_overrides(self, pinned: str) -> None:
-        result = _run110(pinned, "release-2.1")
+    def test_push_and_builder_tag_pass_through(self, tmp_path: Path) -> None:
+        env = _Env(tmp_path)
+        result = env.run("-b", "release-2.1", "--builder-tag", "2.1-12", "--push")
+        assert result.returncode == 0
+        assert env.stub_argv().endswith("-b release-2.1 --builder-tag 2.1-12 --push")
+
+    def test_value_flag_without_value_fails(self, tmp_path: Path) -> None:
+        result = _Env(tmp_path).run("-b", "main", "--builder-tag")
         assert result.returncode != 0
-        assert "pinned to the 1.10 stream" in result.stdout + result.stderr
+        assert "needs a value" in result.stdout + result.stderr
 
-    def test_wrapper_requires_checkouts_on_rhdh_1_10_branch(self, tmp_path: Path) -> None:
-        rhdh = _fake_checkout(tmp_path, "rhdh", "release-2.1")
-        cf_dir = rhdh / "build" / "containerfiles"
-        cf_dir.mkdir(parents=True)
-        (cf_dir / "gitlab-runner.Containerfile").write_text(
-            "FROM quay.io/rhdh/plugin-catalog-builder-rhel9:1.10\n"
-        )
-        catalog = _fake_checkout(tmp_path, "rhdh-plugin-catalog", "rhdh-1.10-rhel-9")
-        result = _run110("--rhdh", str(rhdh), "--catalog", str(catalog))
+    def test_cached_clone_is_reused_without_cloning(self, tmp_path: Path) -> None:
+        env = _Env(tmp_path)
+        assert env.run("-b", "main").returncode == 0
+        env.record.unlink()
+        assert env.run("-b", "main").returncode == 0
+        assert env.gitlog.read_text().splitlines().count("clone") == 1
+        assert "fetch" in env.gitlog.read_text()
+        assert env.stub_argv().startswith(str(env.clone_dir))
+
+    def test_missing_repo_script_in_clone_fails_loudly(self, tmp_path: Path) -> None:
+        env = _Env(tmp_path)
+        assert env.run("-b", "main").returncode == 0
+        (env.clone_dir / "build" / "ci" / "refresh-runner-image.sh").unlink()
+        result = env.run("-b", "main")
         assert result.returncode != 0
-        assert "is on branch 'release-2.1', not 'rhdh-1.10-rhel-9'" in result.stdout + result.stderr
-
-    def test_dry_run_uses_rhel9_builder_and_1_10_tags(self, tmp_path: Path) -> None:
-        rhdh = _fake_checkout(tmp_path, "rhdh", "rhdh-1.10-rhel-9")
-        cf_dir = rhdh / "build" / "containerfiles"
-        cf_dir.mkdir(parents=True)
-        (cf_dir / "gitlab-runner.Containerfile").write_text(
-            "FROM quay.io/rhdh/plugin-catalog-builder-rhel9:1.10\n"
-        )
-
-        bin_dir = tmp_path / "bin"
-        bin_dir.mkdir()
-        (bin_dir / "skopeo").write_text(
-            "#!/usr/bin/env bash\n"
-            'case "$1" in\n'
-            '  list-tags) printf \'{"Tags":["1.10-54","1.10-55"]}\' ;;\n'
-            '  inspect) printf \'{"Digest":"sha256:def456"}\' ;;\n'
-            "esac\n"
-        )
-        (bin_dir / "podman").write_text("#!/usr/bin/env bash\nexit 0\n")
-        for shim in ("skopeo", "podman"):
-            (bin_dir / shim).chmod(0o755)
-        run_env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
-
-        catalog = _fake_checkout(tmp_path, "rhdh-plugin-catalog", "rhdh-1.10-rhel-9")
-        result = subprocess.run(
-            _shell_script_cmd(
-                RUNNER110_SCRIPT, "--rhdh", str(rhdh), "--catalog", str(catalog), "--dry-run"
-            ),
-            capture_output=True,
-            text=True,
-            env=run_env,
-        )
-        assert result.returncode == 0, result.stderr
-        assert (
-            "builder = quay.io/rhdh/plugin-catalog-builder-rhel9:1.10-55@sha256:def456"
-            in result.stdout
-        )
-        assert "quay.io/rhdh/gitlab-runner:1.10-" in result.stdout
-        assert "quay.io/rhdh/gitlab-runner:1.10-yarn4-node24" in result.stdout
-
-    @pytest.mark.parametrize("script", ["main", "110"])
-    def test_dry_run_does_not_open_or_echo_review_links(self, tmp_path: Path, script: str) -> None:
-        """Dry runs change nothing, so no quay review links may be opened or echoed."""
-        if script == "110":
-            branch, version, tags = "rhdh-1.10-rhel-9", None, '["1.10-55"]'
-        else:
-            branch, version, tags = "release-2.1", "2.1", '["2.1-10"]'
-        rhdh = _fake_checkout(tmp_path, "rhdh", branch)
-        cf_dir = rhdh / "build" / "containerfiles"
-        cf_dir.mkdir(parents=True)
-        (cf_dir / "gitlab-runner.Containerfile").write_text(
-            "FROM quay.io/rhdh/plugin-catalog-builder-rhel10:2.1\n"
-        )
-        bin_dir = tmp_path / "bin"
-        bin_dir.mkdir()
-        (bin_dir / "skopeo").write_text(
-            "#!/usr/bin/env bash\n"
-            'case "$1" in\n'
-            f"  list-tags) printf '{{\"Tags\":{tags}}}' ;;\n"
-            '  inspect) printf \'{"Digest":"sha256:abc123"}\' ;;\n'
-            "esac\n"
-        )
-        (bin_dir / "podman").write_text("#!/usr/bin/env bash\nexit 0\n")
-        for shim in ("skopeo", "podman"):
-            (bin_dir / shim).chmod(0o755)
-        run_env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
-        catalog = _fake_checkout(tmp_path, "rhdh-plugin-catalog", branch)
-        target = RUNNER110_SCRIPT if script == "110" else RUNNER_SCRIPT
-        extra = ["-b", branch, "--version", version] if script == "main" else []
-        result = subprocess.run(
-            _shell_script_cmd(
-                target, "--rhdh", str(rhdh), "--catalog", str(catalog), *extra, "--dry-run"
-            ),
-            capture_output=True,
-            text=True,
-            env=run_env,
-        )
-        assert result.returncode == 0, result.stderr
-        assert "https://quay.io/repository/" not in result.stdout + result.stderr
+        assert "not found" in result.stdout + result.stderr
