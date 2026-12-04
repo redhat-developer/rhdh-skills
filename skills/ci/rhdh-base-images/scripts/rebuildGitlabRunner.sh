@@ -5,12 +5,12 @@
 # available under the terms of the Eclipse Public License 2.0
 # which is available at https://www.eclipse.org/legal/epl-2.0/
 #
-# SPDX-License-Identifier: EPL-2.0
+# SPDX-License-Identifier: Apache-2.0
 #
 # Rebuild quay.io/rhdh/gitlab-runner from a published plugin-catalog-builder
 # image, and optionally re-pin .gitlab-ci.yml in repos that run on it.
 #
-# Part of rhdh-base-images; see workflows/gitlab-runner-rebuild.md.
+# Part of rhdh-base-images; see references/gitlab-runner-rebuild.md.
 # The agent-driven steps (waiting for the builder MR to merge, waiting for the
 # Konflux push PipelineRun, opening and merging MRs) live in the workflow doc;
 # this script only does the deterministic file edits, build, push, and pins.
