@@ -17,7 +17,7 @@ description: >-
   stale in .gitlab-ci.yml, or a GitLab pipeline failing on the pre-fix runner.
 compatibility: "bash, jq, skopeo, curl, git, python3; podman or docker for toolchain detection; gh or glab for PR/MR creation."
 metadata:
-  author: rhdh-bot@redhat.com
+  author: rhdh-bot
   tags: [ci, base-images, dependencies, rpm-lockfile, node-headers, go-toolchain]
 ---
 
