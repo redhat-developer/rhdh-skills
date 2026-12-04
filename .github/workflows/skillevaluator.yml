@@ -16,6 +16,12 @@ concurrency:
 permissions:
   contents: read
 
+# Tool versions, defined once per file (workflow files cannot share env).
+# The Python floor is the evaluator tool's own requirement, not the repo's.
+env:
+  SKILLEVALUATOR_PYTHON: '3.13'
+  SKILLEVALUATOR_VERSION: '1.3.1'
+
 jobs:
   tier1:
     # Keyless static evaluation. Runs unprivileged (fork-safe): it only reads
@@ -37,18 +43,6 @@ jobs:
           fetch-depth: 0
 
       - uses: astral-sh/setup-uv@v10.4.2
-
-      - name: Resolve Python from the repo's requires-python
-        id: py
-        # uv picks the newest Python satisfying the spec, which is what
-        # skillevaluator wants (it needs 3.12+; a repo floor below that still
-        # resolves to the newest interpreter).
-        run: |
-          spec=$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['requires-python'])")
-          # GITHUB_ENV, not $GITHUB_OUTPUT: the value comes from a
-          # fork-controlled pyproject.toml, and ${{ }} interpolation of it
-          # into the run script would be script injection.
-          echo "SPEC=$spec" >> "$GITHUB_ENV"
 
       - name: Detect changed skills
         id: changed
@@ -80,7 +74,8 @@ jobs:
               echo "Skipping removed skill: $dir"
               continue
             fi
-            uvx --python "$SPEC" --from "skillevaluator[all]==1.3.1" \
+            uvx --python "$SKILLEVALUATOR_PYTHON" \
+              --from "skillevaluator[all]==$SKILLEVALUATOR_VERSION" \
               skillevaluator validate "$dir" --profile default --tiers 1 \
               -c -r cli,json,github -o "skillevaluator-reports" || rc=1
           done <<'DIRS'

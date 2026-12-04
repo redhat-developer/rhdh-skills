@@ -16,6 +16,11 @@ permissions:
   actions: write
   pull-requests: write
 
+# Keep in sync with skillevaluator.yml (workflow files cannot share env).
+env:
+  SKILLEVALUATOR_PYTHON: '3.13'
+  SKILLEVALUATOR_VERSION: '1.3.1'
+
 concurrency:
   # Keyed by head repository + branch (the PR's identity), not head SHA:
   # SHA-keyed groups would never cancel same-PR runs.
@@ -319,7 +324,7 @@ jobs:
             lines.push('', '---',
               '*To reproduce locally:*',
               ...[...new Set(summaries.map(s => s.dir))].map(d =>
-                `\`uvx --python ">=3.12" --from "skillevaluator[all]==1.3.1" skillevaluator validate ${d} --profile default --tiers 1 -r cli\``),
+                `\`uvx --python "${process.env.SKILLEVALUATOR_PYTHON}" --from "skillevaluator[all]==${process.env.SKILLEVALUATOR_VERSION}" skillevaluator validate ${d} --profile default --tiers 1 -r cli\``),
               '',
               `*SkillEvaluator ${cliVersion ? `v${cliVersion} · ` : ''}[workflow run](${context.payload.workflow_run.html_url})*`);
 
