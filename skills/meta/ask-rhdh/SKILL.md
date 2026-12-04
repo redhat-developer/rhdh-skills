@@ -116,3 +116,4 @@ compete, ask the single disambiguating question and get its answer first. When t
 stops because a capability is missing, complete only once that capability and the exact
 `/setup-rhdh-skills <route>` supplying it have been reported. This skill routes and reports; it
 changes nothing.
+ 

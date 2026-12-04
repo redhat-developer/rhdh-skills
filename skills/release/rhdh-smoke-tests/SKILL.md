@@ -224,3 +224,4 @@ If Markdown collapses padding, use HTML `<colgroup><col style="width:11em"><col>
 Name the Guest method under the table (Helm `appConfig` vs Operator ConfigMap),
 not as an eighth row. A step that never ran because an earlier write was refused
 is skipped, not omitted.
+ 

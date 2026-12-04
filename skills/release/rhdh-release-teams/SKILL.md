@@ -35,3 +35,4 @@ Cloud IDs came from the Rich Filter export or from the spreadsheet column. Say
 that inactive teams are excluded whenever the full roster was requested. A team
 the user named that does not appear in the sheet is reported as absent, not
 matched to the nearest similar name.
+ 

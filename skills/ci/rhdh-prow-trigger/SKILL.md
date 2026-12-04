@@ -69,3 +69,4 @@ that nothing was executed. A failure is complete when the error is reported with
 its likely cause, expired authentication being the common one, and the user is
 pointed at `/setup-rhdh-skills openshift-ci` when the session is the problem. No
 credential appears in any of it.
+ 

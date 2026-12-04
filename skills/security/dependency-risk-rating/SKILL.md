@@ -220,3 +220,4 @@ base ref in Mode A, the package and version pair in Mode B — carries the
 `score.ts` table and band verbatim, names every data gap that the scripts
 reported, and says which packages went unjudged. On the comment route, also
 give the outcome of every approved write with its target.
+ 

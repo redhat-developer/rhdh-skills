@@ -150,3 +150,4 @@ or label. A PR or MR creation payload carries the canonical repository, exact
 base and head branches, one-line title, absolute body-file path, body preview,
 argument vector, shell-safe command, and read-only verification command. A Jira
 key found in the issue is reported to the caller, never resolved here.
+ 

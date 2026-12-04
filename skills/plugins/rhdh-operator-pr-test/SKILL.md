@@ -58,3 +58,4 @@ check, the overall verdict, the deployed bundle or manifests, original and
 final cluster state, rollback commands, cleanup status, and the outcome of
 every approved write including skipped ones. Do not cache cluster state inside
 the skill directory.
+ 

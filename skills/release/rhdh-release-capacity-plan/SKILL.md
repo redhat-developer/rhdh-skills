@@ -57,3 +57,4 @@ search was truncated. Say when story-point coverage is under 50% and the unit
 switched to issue counts. Print the arithmetic so a 40% meeting haircut on
 already-observed Jira velocity cannot hide. When interrupt was not retrieved,
 say fillable is an upper bound and do not claim a 0% interrupt rate.
+ 

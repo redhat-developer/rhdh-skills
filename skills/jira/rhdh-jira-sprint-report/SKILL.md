@@ -41,3 +41,4 @@ the denominator. Report whether any search was truncated. The per-member
 breakdown says out loud that it covers only Jira-tracked work — code review,
 documentation, support, and meetings do not appear in it, and someone with zero
 completions has not necessarily done nothing.
+ 

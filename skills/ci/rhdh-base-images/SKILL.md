@@ -245,3 +245,4 @@ directive did not move on any `release-*` branch, name `godebug` old→new on
 `go mod tidy` was clean (no further `go.mod` / `go.sum` change when re-run). A runner rebuild is complete when the dated tag exists on
 quay, both `.gitlab-ci.yml` files pin it, both MRs are merged, and a post-merge
 pipeline ran on the new image.
+ 

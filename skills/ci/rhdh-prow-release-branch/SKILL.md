@@ -78,3 +78,4 @@ Decommissioning is complete when the config file is deleted, the
 indentation intact, `make update` has removed the generated job files, and every
 removed file and block is named alongside its rollback. In both directions, state
 the push and pull-request state explicitly — including "not pushed".
+ 

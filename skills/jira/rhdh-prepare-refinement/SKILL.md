@@ -36,3 +36,4 @@ If either is missing, ask.
 Complete when the refinement brief is printed to the conversation with analyzed
 issues, identified risks, and actionable recommendations. No files written, no
 Jira state modified.
+ 
