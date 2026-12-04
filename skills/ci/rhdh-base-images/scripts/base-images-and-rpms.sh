@@ -516,10 +516,11 @@ bump_openshift_rpm_repos_in_file() {
         [[ -n "${old_stream}" ]] || continue
         [[ "${old_stream}" != "${new_stream}" ]] || continue
         old_ver="${old_stream%-el9-beta}"
-        sed -i \
+        sed -i.bak \
             -e "s|dependencies/rpms/${old_stream}|dependencies/rpms/${new_stream}|g" \
             -e "s|rhocp-${old_ver}-for-rhel-9-|rhocp-${new_ver}-for-rhel-9-|g" \
             "${file}"
+        rm -f "${file}.bak"
     done < <(grep -oE '[0-9]+\.[0-9]+-el9-beta' "${file}" | sort -u)
 }
 
@@ -551,7 +552,8 @@ bump_rhocp_version_in_file() {
     [[ -f "${file}" ]] || return 0
     [[ "${new_ver}" =~ ^4\.[0-9]+$ ]] || return 0
     grep -qE '/rhocp/4\.[0-9]+/' "${file}" || return 0
-    sed -i -E "s|/rhocp/4\\.[0-9]+/|/rhocp/${new_ver}/|g" "${file}"
+    sed -i.bak -E "s|/rhocp/4\\.[0-9]+/|/rhocp/${new_ver}/|g" "${file}"
+    rm -f "${file}.bak"
 }
 
 bump_catalog_builder_rhocp() {
@@ -810,7 +812,18 @@ image_extract_paths() {
     fi
     while IFS= read -r digest; do
         [[ -f "${tmp}/${digest}" ]] || continue
-        tar -xf "${tmp}/${digest}" -C "${dest}" --wildcards "${wildcards[@]}" 2>/dev/null || true
+        local -a matches=()
+        while IFS= read -r path; do
+            local wildcard
+            for wildcard in "${wildcards[@]}"; do
+                # shellcheck disable=SC2053
+                if [[ "${path}" == ${wildcard} ]]; then
+                    matches+=("${path}")
+                    break
+                fi
+            done
+        done < <(tar -tf "${tmp}/${digest}" 2>/dev/null)
+        ((${#matches[@]})) && tar -xf "${tmp}/${digest}" -C "${dest}" "${matches[@]}" 2>/dev/null || true
     done < <(jq -r '.layers[].digest | split(":")[1]' "${tmp}/manifest.json" 2>/dev/null)
     rm -rf "${tmp}"
     printf '%s\n' "${dest}"
@@ -992,17 +1005,20 @@ update_nvm_releases_readme() {
 
     [[ -f "${readme}" ]] || return 0
 
-    sed -i \
+    sed -i.bak \
         -e "s|^As of [0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9], this version is \`v[^']*\`|As of ${today}, this version is \`${node_version}\`|" \
         -e "s|^The latest RPM is \`v[^']*\`\.|The latest RPM is \`${node_version}\`.|" \
         -e "s|^NODE_HEADERS_VERSION=v[0-9].*|NODE_HEADERS_VERSION=${node_version}|" \
         "${readme}"
+    rm -f "${readme}.bak"
     # Example `node --version` output in the first code block.
-    sed -i -E "s/^v[0-9]+\\.[0-9]+\\.[0-9]+$/$(printf '%s' "${node_version}")/" "${readme}"
+    sed -i.bak -E "s/^v[0-9]+\\.[0-9]+\\.[0-9]+$/$(printf '%s' "${node_version}")/" "${readme}"
+    rm -f "${readme}.bak"
     # Example podman run image tags follow the pinned builder FROM tag
     # (digest stripped) so the README matches builder.Containerfile.
     if [[ -n "${image}" ]]; then
-        sed -i -E "s|registry[.]access[.]redhat[.]com/ubi[0-9]+/nodejs-[0-9]+:[^ ]+|${image%%@*}|g" "${readme}"
+        sed -i.bak -E "s|registry[.]access[.]redhat[.]com/ubi[0-9]+/nodejs-[0-9]+:[^ ]+|${image%%@*}|g" "${readme}"
+        rm -f "${readme}.bak"
     fi
 }
 
@@ -1124,7 +1140,8 @@ PY
 rewrite_catalog_additional_tags() {
     local catalog_cf="$1"
     local node_plain="$2"
-    sed -i -E "s/node-v[0-9]+\\.[0-9]+\\.[0-9]+/node-v${node_plain}/" "${catalog_cf}"
+    sed -i.bak -E "s/node-v[0-9]+\\.[0-9]+\\.[0-9]+/node-v${node_plain}/" "${catalog_cf}"
+    rm -f "${catalog_cf}.bak"
 }
 
 # Align the builder.Containerfile NODE_VERSION ENV with the headers version.
@@ -1136,7 +1153,8 @@ rewrite_catalog_additional_tags() {
 rewrite_catalog_node_version_env() {
     local catalog_cf="$1"
     local node_plain="$2"
-    sed -i -E "s/(^[[:space:]]*NODE_VERSION=\")v[0-9]+\\.[0-9]+\\.[0-9]+(\")/\\1v${node_plain}\\2/" "${catalog_cf}"
+    sed -i.bak -E "s/(^[[:space:]]*NODE_VERSION=\")v[0-9]+\\.[0-9]+\\.[0-9]+(\")/\\1v${node_plain}\\2/" "${catalog_cf}"
+    rm -f "${catalog_cf}.bak"
 }
 
 # Increment LABEL release="N" and the matching X.Y-N token in konflux.additional-tags.
@@ -1477,13 +1495,17 @@ write_go_mod_versions() {
     local bump_toolchain="$4"
     local bump_godebug="${5:-0}"
     if [[ ${bump_go} -eq 1 ]]; then
-        sed -i -e "s/^go .*/go ${go_lang}/" go.mod
+        sed -i.bak -e "s/^go .*/go ${go_lang}/" go.mod
+        rm -f go.mod.bak
     fi
     if [[ ${bump_toolchain} -eq 1 ]]; then
         if grep -qE '^toolchain ' go.mod; then
-            sed -i -e "s/^toolchain .*/toolchain go${go_full}/" go.mod
+            sed -i.bak -e "s/^toolchain .*/toolchain go${go_full}/" go.mod
+            rm -f go.mod.bak
         else
-            sed -i -e "/^go /a toolchain go${go_full}" go.mod
+            sed -i.bak -e "/^go /a\\
+toolchain go${go_full}" go.mod
+            rm -f go.mod.bak
         fi
     fi
     if [[ ${bump_godebug} -eq 1 ]]; then
@@ -1491,11 +1513,16 @@ write_go_mod_versions() {
         pin=$(go_mod_godebug_default "${go_lang}")
         if [[ -n "${pin}" ]]; then
             if grep -qE '^godebug .*default=[^[:space:]]+' go.mod; then
-                sed -i -E "s/^(godebug .*)default=[^[:space:]]+/\1default=${pin}/" go.mod
+                sed -i.bak -E "s/^(godebug .*)default=[^[:space:]]+/\1default=${pin}/" go.mod
+                rm -f go.mod.bak
             elif grep -qE '^toolchain ' go.mod; then
-                sed -i -e "/^toolchain /a godebug default=${pin}" go.mod
+                sed -i.bak -e "/^toolchain /a\\
+godebug default=${pin}" go.mod
+                rm -f go.mod.bak
             else
-                sed -i -e "/^go /a godebug default=${pin}" go.mod
+                sed -i.bak -e "/^go /a\\
+godebug default=${pin}" go.mod
+                rm -f go.mod.bak
             fi
         fi
     fi
@@ -1916,17 +1943,19 @@ order_repo_dirs
 RHDH_NODE_REPO=""
 RHDH_NODE_PLAIN=""
 
-declare -A SEEN_KIND=()
+SEEN_KINDS=()
 for repo_dir in "${REPO_DIRS[@]}"; do
     repo_dir=$(cd "${repo_dir}" && pwd)
     kind=$(detect_repo_kind "${repo_dir}")
     CURRENT_KIND="${kind}"
     [[ "${kind}" != "unknown" ]] || die "${repo_dir}: cannot detect repo type (rhdh, rhdh-operator, rhdh-must-gather, rhdh-plugin-catalog, or rhdh-plugin-export-overlays)"
-    if [[ -n "${SEEN_KIND[${kind}]:-}" ]]; then
-        warn "Skipping duplicate ${kind} repo: ${repo_dir}"
-        continue
-    fi
-    SEEN_KIND[${kind}]=1
+    case " ${SEEN_KINDS[*]-} " in
+        *" ${kind} "*)
+            warn "Skipping duplicate ${kind} repo: ${repo_dir}"
+            continue
+            ;;
+    esac
+    SEEN_KINDS+=("${kind}")
 
     local_git_branch="${BRANCH}"
     if [[ "${kind}" == "rhdh-plugin-catalog" ]]; then

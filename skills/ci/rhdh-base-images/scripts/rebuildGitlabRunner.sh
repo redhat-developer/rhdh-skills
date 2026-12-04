@@ -133,9 +133,6 @@ CONTAINERFILE="$RHDH_CHECKOUT/build/containerfiles/gitlab-runner.Containerfile"
 [[ -f "$CATALOG_CHECKOUT/build/containerfiles/builder.Containerfile" ]] \
   || die "not an rhdh-plugin-catalog checkout: $CATALOG_CHECKOUT (missing build/containerfiles/builder.Containerfile)"
 
-command -v skopeo >/dev/null 2>&1 || die "skopeo is required"
-command -v podman >/dev/null 2>&1 || die "podman is required"
-
 # Resolve the stream version (X.Y) used in runner tags.
 if [[ -z "${STREAM_VERSION:-}" ]]; then
   if [[ -n "${CATALOG_CHECKOUT:-}" ]]; then
@@ -153,6 +150,9 @@ for co in "$RHDH_CHECKOUT" "${CATALOG_CHECKOUT:-}"; do
   branch=$(git -C "$co" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "?")
   [[ "$branch" == "$STREAM" ]] || die "$co is on branch '$branch', not '$STREAM'; check out the stream branch first"
 done
+
+command -v skopeo >/dev/null 2>&1 || die "skopeo is required"
+command -v podman >/dev/null 2>&1 || die "podman is required"
 
 # Resolve the builder tag and digest.
 if [[ -z "$BUILDER_TAG" ]]; then
@@ -172,7 +172,8 @@ NEW_FROM="FROM ${BUILDER_REPO}:${BUILDER_TAG}@${BUILDER_DIGEST}"
 if [[ -n "${DRYRUN:-}" ]]; then
   out "pin|${CONTAINERFILE}|${NEW_FROM}"
 else
-  sed -i "1s|^FROM .*|${NEW_FROM}|" "$CONTAINERFILE"
+  sed -i.bak "1s|^FROM .*|${NEW_FROM}|" "$CONTAINERFILE"
+  rm -f "$CONTAINERFILE.bak"
   [[ "$(head -1 "$CONTAINERFILE")" == "$NEW_FROM" ]] || die "failed to rewrite FROM in $CONTAINERFILE"
   out "pin|${CONTAINERFILE}|${NEW_FROM}"
 fi
@@ -216,7 +217,8 @@ for co in "$RHDH_CHECKOUT" "$CATALOG_CHECKOUT"; do
     if [[ -n "${DRYRUN:-}" ]]; then
       out "ci|${ci}|${RUNNER_REPO}:${STREAM_VERSION} -> ${RUNNER_REPO}:${DATED_TAG}"
     else
-      sed -i "s|image: ${RUNNER_REPO}:${STREAM_VERSION}[^[:space:]]*$|image: ${RUNNER_REPO}:${DATED_TAG}|" "$ci"
+      sed -i.bak "s|image: ${RUNNER_REPO}:${STREAM_VERSION}[^[:space:]]*$|image: ${RUNNER_REPO}:${DATED_TAG}|" "$ci"
+      rm -f "$ci.bak"
       grep -q "image: ${RUNNER_REPO}:${DATED_TAG}" "$ci" || die "failed to re-pin $ci"
       out "ci|${ci}|${RUNNER_REPO}:${DATED_TAG}"
     fi

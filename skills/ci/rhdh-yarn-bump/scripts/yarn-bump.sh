@@ -285,7 +285,8 @@ repair_catalog_builder_node() {
   fi
   if [[ -n "${pin}" && "${pin}" != "${headers}" ]]; then
     echo "[INFO] ${slug}: aligning builder NODE_VERSION v${pin} with node headers v${headers} (partial base-images update)" >&2
-    sed -i -E "s/(^[[:space:]]*NODE_VERSION=\")v[0-9][0-9.]*(\")/\\1v${headers}\\2/" "${cf}"
+    sed -i.bak -E "s/(^[[:space:]]*NODE_VERSION=\")v[0-9][0-9.]*(\")/\\1v${headers}\\2/" "${cf}"
+    rm -f "${cf}.bak"
   fi
   popd >/dev/null
 }

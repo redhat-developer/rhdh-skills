@@ -166,8 +166,9 @@ git -C "${cat_repo}" commit -qm base
   source "${SH}"
   unset FAILURES_FILE
   # Simulate the yarn bump's edit of the builder yarn pin.
-  sed -i 's/yarn_version="4.18.1"/yarn_version="4.18.2"/' \
+  sed -i.bak 's/yarn_version="4.18.1"/yarn_version="4.18.2"/' \
     "${cat_repo}/build/containerfiles/builder.Containerfile"
+  rm -f "${cat_repo}/build/containerfiles/builder.Containerfile.bak"
   repair_catalog_builder_node "${cat_repo}" 'rhidp/rhdh-plugin-catalog' 'https://example.com/cat'
 ) || {
   echo 'catalog repair must not fail' >&2
@@ -187,8 +188,9 @@ grep -Fq 'yarn_version="4.18.2"' "${cat_repo}/build/containerfiles/builder.Conta
 cat_ledger="${work}/ledger-catalog"
 : >"${cat_ledger}"
 rm "${cat_repo}/.nvm/releases/node-v24.22.3-headers.tar.gz"
-sed -i 's/yarn_version="4.18.2"/yarn_version="4.18.3"/' \
+sed -i.bak 's/yarn_version="4.18.2"/yarn_version="4.18.3"/' \
   "${cat_repo}/build/containerfiles/builder.Containerfile"
+rm -f "${cat_repo}/build/containerfiles/builder.Containerfile.bak"
 (
   # shellcheck source=/dev/null
   source "${SH}"
