@@ -32,7 +32,7 @@ jobs:
       # The PR head is not checked out. On fork PRs it is fork code, and
       # this workflow runs with the base repo's write-scoped token.
       # Head files (anchors, frontmatter) are read over the GitHub
-      # contents API at the pinned head SHA: bytes, not code.
+      # contents API at the pinned head SHA, where files are read as data only.
       # PR refs (refs/pull/*/head) live in the base repo, so the contents
       # API resolves fork head SHAs here.
       - name: Load tool versions
