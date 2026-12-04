@@ -9,8 +9,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-  # PR comments or hosted reports: uncomment this, then refresh trusted-caller-blobs.
-  # id-token: write
+  # Signed receipts for the stable comment workflow; required by the docs'
+  # stable PR-comments setup. Refresh trusted-caller-blobs on edit.
+  id-token: write
 jobs:
   skills:
     uses: NVIDIA/SkillEvaluator/.github/workflows/skill-checks-stable.yml@stable
