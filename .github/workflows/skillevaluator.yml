@@ -113,8 +113,8 @@ jobs:
             }
 
       - name: Upload reports
-        # Hand-off to skillevaluator-review.yml, which posts the PR review
-        # with a write-capable token (also the fallback if it cannot post).
+        # Hand-off to skillevaluator-review.yml: it downloads these
+        # reports and posts the PR review with a write-capable token.
         if: always() && steps.changed.outputs.changed != 'none'
         uses: actions/upload-artifact@v7
         with:
