@@ -185,7 +185,7 @@ class TestRequireFixPlan:
         tickets = load_export(str(FIXTURES / "issues.json"))
         sample = build_sample_manifest(
             tickets,
-            SelectionConfig(current_release="2.1.0", size=1, aged_days=90, seed=18094),
+            SelectionConfig(current_release="2.1.0", size=1, seed=18094),
             datetime(2026, 11, 9),
             "project = RHDHBUGS",
         )

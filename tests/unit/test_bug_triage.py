@@ -105,7 +105,6 @@ def sample_manifest(tmp_path: Path, size: int = 5) -> Path:
     config = SelectionConfig(
         current_release=CURRENT_RELEASE,
         size=size,
-        aged_days=90,
         seed=18094,
         controls=[
             Control(key="RHDHBUGS-1009", label="still-valid"),
@@ -193,7 +192,7 @@ class TestSelection:
         tickets = fixture_tickets()
         selected, excluded, eligible = select_sample(
             tickets,
-            SelectionConfig(current_release=CURRENT_RELEASE, size=20, aged_days=90, seed=18094),
+            SelectionConfig(current_release=CURRENT_RELEASE, size=20, seed=18094),
             AS_OF,
         )
         keys = {item.ticket.key for item in selected}
@@ -211,12 +210,12 @@ class TestSelection:
         tickets = fixture_tickets()
         first, _, _ = select_sample(
             tickets,
-            SelectionConfig(current_release=CURRENT_RELEASE, size=5, aged_days=90, seed=18094),
+            SelectionConfig(current_release=CURRENT_RELEASE, size=5, seed=18094),
             AS_OF,
         )
         second, _, _ = select_sample(
             tickets,
-            SelectionConfig(current_release=CURRENT_RELEASE, size=5, aged_days=90, seed=18094),
+            SelectionConfig(current_release=CURRENT_RELEASE, size=5, seed=18094),
             AS_OF,
         )
         assert [item.ticket.key for item in first] == [item.ticket.key for item in second]
@@ -227,7 +226,6 @@ class TestSelection:
             SelectionConfig(
                 current_release=CURRENT_RELEASE,
                 size=3,
-                aged_days=90,
                 seed=18094,
                 controls=[
                     Control(key="RHDHBUGS-1009", label="still-valid"),
@@ -246,7 +244,6 @@ class TestSelection:
             SelectionConfig(
                 current_release=CURRENT_RELEASE,
                 size=1,
-                aged_days=90,
                 seed=18094,
                 controls=[Control(key="RHDHBUGS-1012", label="done-control")],
             ),
@@ -264,7 +261,6 @@ class TestSelection:
             SelectionConfig(
                 current_release=CURRENT_RELEASE,
                 size=1,
-                aged_days=90,
                 seed=18094,
                 controls=[Control(key="RHDHBUGS-1003", label="customer")],
             ),
