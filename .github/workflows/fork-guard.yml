@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: Apache-2.0
+# What this does: fails PRs whose head comes from a fork. SkillEvaluator's
+# evidence chain (signed receipt plus approved-caller verification in the
+# comment workflow) only covers this repository: GitHub withholds id-token
+# from fork runs, so fork scans get no signed receipt and no verified
+# feedback. Same-repo PRs pass. No code from the PR is checked out or run;
+# the job only reads the event payload. See CONTRIBUTING.md ("Pull requests
+# only from this repository") for the rationale. To actually block merges,
+# make the 'fork-guard' check required on main (repo settings).
+name: Fork guard
+on:
+  pull_request:
+
+permissions: {}
+
+jobs:
+  fork-guard:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Reject fork PRs
+        env:
+          IS_FORK: ${{ github.event.pull_request.head.repo.fork }}
+        run: |
+          if [ "$IS_FORK" = "true" ]; then
+            echo "::error::This repository does not accept pull requests from forks. Push a branch to this repository and open the PR from it, or open an issue to discuss first."
+            exit 1
+          fi
+          echo "Same-repository branch; nothing to reject."

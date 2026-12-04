@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: Apache-2.0
+# What this does: runs NVIDIA SkillEvaluator Tier 1 checks on the skills in
+# this repo (paths: skills) through NVIDIA's stable release channel. On PRs
+# only the changed skills are scanned; pushes to main and manual dispatches
+# scan the whole collection (scan-mode: auto). A skill fails the job when
+# its quality score is below 100. Fork PRs get the check but no comment.
+# After any edit here, refresh trusted-caller-blobs in
+# comment-skill-checks.yml to `git hash-object .github/workflows/skill-checks.yml`.
+# Stable channel: the @stable tag follows SkillEvaluator releases
+# automatically. Do not add an image pin here; the channel supplies it.
+name: Skill checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  # Signed receipts for the stable comment workflow; required by the docs'
+  # stable PR-comments setup. Refresh trusted-caller-blobs on edit.
+  id-token: write
+jobs:
+  skills:
+    uses: NVIDIA/SkillEvaluator/.github/workflows/skill-checks-stable.yml@stable
+    with:
+      paths: skills
+      min-score: 100
+      # Enable only after the reviewed baseline manifest reaches the target branch.
+      security-baselines: false
+      scan-mode: auto
+      llm: false
