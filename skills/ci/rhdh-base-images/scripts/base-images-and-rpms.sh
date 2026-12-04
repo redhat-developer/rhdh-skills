@@ -999,8 +999,12 @@ update_nvm_releases_readme() {
         -e "s|^The latest RPM is \`v[^\`]*\`\.|The latest RPM is \`${node_version}\`.|" \
         -e "s|^NODE_HEADERS_VERSION=v[0-9].*|NODE_HEADERS_VERSION=${node_version}|" \
         "${readme}"
-    # Example `node --version` output in the first code block.
-    sed -i -E "s/^v[0-9]+\\.[0-9]+\\.[0-9]+$/$(printf '%s' "${node_version}")/" "${readme}"
+    # Example `node --version` output in the first code block. The version is
+    # hoisted into a plain variable first: a command substitution inside the
+    # sed expression trips static security parsers (static_parse_limit),
+    # which then report the whole script as only partially analyzed.
+    local example_version="${node_version}"
+    sed -i -E "s/^v[0-9]+\\.[0-9]+\\.[0-9]+$/${example_version}/" "${readme}"
     # Example podman run image tags follow the pinned builder FROM tag
     # (digest stripped) so the README matches builder.Containerfile.
     if [[ -n "${image}" ]]; then

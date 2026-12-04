@@ -1,21 +1,11 @@
 ---
 name: rhdh-base-images
 description: >-
-  Analyzes and updates the `FROM` base images, Node headers, Go toolchain, and
-  `rpms.lock.yaml` files in rhdh, rhdh-operator, and rhdh-must-gather; pin
-  plugin-catalog `builder.Containerfile` / `.nvm/` / `konflux.additional-tags`;
-  and bump overlays `versions.json` `node` on `main` or a `release-1.10` branch.
-  Use for weekly base-image maintenance, a UBI or RHEL bump, an RPM lockfile
-  refresh, "which base images are out of date", node-v*-headers.tar.gz, catalog
-  builder FROM, builder PipelineRun BASE_IMAGES, catalog release suffix,
-  a stale `helm_version` pin,
-  overlays Node version, UBI minor skew inside a Containerfile,
-  or an OpenShift clients `N-el9-beta` / `4.21-el9-beta` RPM 404. After a
-  catalog builder bump merges and publishes, rebuild the GitLab runner image
-  and re-pin .gitlab-ci.yml in rhdh and rhdh-plugin-catalog. Use for
-  "rebuild gitlab-runner", "bump the gitlab-runner tag", gitlab-runner:2.x
-  stale in .gitlab-ci.yml, or a GitLab pipeline failing on the pre-fix runner.
+  Use for weekly RHDH base-image maintenance — UBI/RHEL bumps, RPM lockfiles,
+  Node headers, Go toolchain, catalog and gitlab-runner pins. Do NOT use for
+  plugin dependency bumps or Backstage upgrades.
 compatibility: "bash, jq, skopeo, curl, git, python3; podman or docker for toolchain detection; gh or glab for PR/MR creation."
+allowed-tools: "Bash, Read, Grep, Glob, Edit, Write"
 metadata:
   author: rhdh-bot
   tags: [ci, base-images, dependencies, rpm-lockfile, node-headers, go-toolchain]
@@ -23,20 +13,76 @@ metadata:
 
 # RHDH base images
 
+## Purpose
+
+Keep the Red Hat Developer Hub repositories' builder images and generated
+pins in lockstep: `FROM` tags, `rpms.lock.yaml`, Node headers
+(`node-v*-headers.tar.gz`), `go.mod` toolchain lines, plugin-catalog builder
+pins, overlays `versions.json` `node`, and the `gitlab-runner` image — so a
+base-image bump lands as one reviewable PR per branch instead of staggered
+bot PRs. Scope: rhdh, rhdh-operator, rhdh-must-gather, rhdh-plugin-catalog
+(GitLab), and rhdh-plugin-export-overlays.
+
 Use the bundled scripts instead of reconstructing their repository-specific logic.
 
 Repository checkouts are explicit inputs the user names. This skill never
 discovers another skill's paths.
 
+## Instructions
+
+Load `references/update-base-images.md` before any run; it owns the procedure
+and the rules. Then invoke the orchestrator with the named checkouts (run
+scripts through your harness's `run_script()` / Bash tool, never by pasting
+their internals into the conversation):
+
+```bash
+scripts/base-images-and-rpms.sh -b <main|release-X.Y> [--push|--dry-run] \
+  --rhdh <dir> --operator <dir> [--must-gather <dir>] [--catalog <dir>] ...
+```
+
+- Read-only scans use `--analyze` (via `scripts/analyze-base-images.sh`).
+- Every external write follows `/mutation-gate`: the run's operations are
+  stated and approved before `--push` executes them.
+- A run reports per repository: every `FROM` image with its current and latest
+  tag, UBI minor skew within a file, Node or Go toolchain drift, the registries
+  and branches it read, and anything it could not read.
+
+### Scripts
+
+| Script | Purpose |
+|---|---|
+| `scripts/base-images-and-rpms.sh` | Orchestrator: analyze or update base images, RPM lockfiles, Node headers, Go toolchain, catalog pins, overlays node |
+| `scripts/analyze-base-images.sh` | Read-only current/latest image scan behind `--analyze` |
+| `scripts/rebuildGitlabRunner.sh` | Rebuild `quay.io/rhdh/gitlab-runner` from the newest published catalog builder and re-pin `.gitlab-ci.yml` in both repos |
+
+## Prerequisites
+
+- Tools from `compatibility` above on PATH (`bash`, `jq`, `skopeo`, `curl`,
+  `git`, `python3`; `podman` or `docker` for toolchain detection; `gh` or
+  `glab` for PR/MR creation).
+- Named checkouts of the in-scope repositories at the branch being updated.
+- `registry.redhat.io` login before base image updates; the GitLab catalog
+  checkout needs a `gitlab.cee.redhat.com` SSH remote.
+
+## Limitations
+
+- Builds nothing: Konflux/GitHub Actions verify the pushed branches; this
+  skill only reads images and pushes bot branches.
+- Never pushes to protected branches — only to its own `chore/automated-*`
+  PR/MR branches (see `/mutation-gate`).
+- `go.mod` bumps respect the Renovate `constraints.go` pin; the `.y` value
+  never moves on a `release-*` branch (see the Go invariants below).
+- The operator `go` directive and `godebug`/pin move on `main` only.
+
 ## Route
 
 | Intent | Load or run |
 |---|---|
-| Read-only current/latest image scan | `workflows/update-base-images.md`, then `scripts/base-images-and-rpms.sh --analyze ...` |
+| Read-only current/latest image scan | `references/update-base-images.md`, then `scripts/base-images-and-rpms.sh --analyze ...` |
 | Explain repository rules | `references/repos.md` |
-| Preview an update | `workflows/update-base-images.md`, then `scripts/base-images-and-rpms.sh --dry-run ...` |
-| Update images, lockfiles, Node headers, catalog builder, overlays node, Go toolchain, or the helm_version pin | `workflows/update-base-images.md` |
-| Rebuild the GitLab runner image after a catalog builder bump merged and published, and re-pin `.gitlab-ci.yml` in rhdh + rhdh-plugin-catalog | `workflows/gitlab-runner-rebuild.md` |
+| Preview an update | `references/update-base-images.md`, then `scripts/base-images-and-rpms.sh --dry-run ...` |
+| Update images, lockfiles, Node headers, catalog builder, overlays node, Go toolchain, or the helm_version pin | `references/update-base-images.md` |
+| Rebuild the GitLab runner image after a catalog builder bump merged and published, and re-pin `.gitlab-ci.yml` in rhdh + rhdh-plugin-catalog | `references/gitlab-runner-rebuild.md` |
 
 A scan reports, per repository: every `FROM` image with its current and latest
 tag, UBI minor skew within a file, Node or Go toolchain drift, the registries and
@@ -99,7 +145,7 @@ markers).
   to an RPM repo — the ocp-tools layered repos are mutable and retire with each
   OCP version, which is how RHDHBUGS-4139 broke the chart publish step. `oc`
   stays on `rhocp/4.N`; podman resolves from the base image's appstream; neither
-  moves with a helm bump. Procedure: `workflows/update-base-images.md` →
+  moves with a helm bump. Procedure: `references/update-base-images.md` →
   helm_version pin.
 - **Catalog builder release bump:** when `builder.Containerfile` changes in a
   run, increment its `release="N"` label and the matching `X.Y-N` token in
@@ -118,7 +164,7 @@ markers).
   the solve fails (`nothing provides`, `conflicting requests`), restore
   `rpms.lock.yaml` / `rpms.in.yaml` and do not push.
 - **Node headers follow the builder's Node** (procedure:
-  `workflows/update-base-images.md` → Node headers). Update rhdh `.nvm/` when
+  `references/update-base-images.md` → Node headers). Update rhdh `.nvm/` when
   the builder image changes Node; pin the catalog `builder.Containerfile` FROM
   to the same UBI Node `tag@sha256`, rewrite its `NODE_VERSION=` ENV to that
   same version — the builder fails its build early when the pin disagrees with
@@ -130,7 +176,7 @@ markers).
   `nodejs` RPM when the file `dnf`-installs nodejs before the headers `RUN`;
   never copy an older rhdh `.nvm/` over that. Catalog has no `rpms.lock.yaml`;
   do not `[skip-build]` the catalog builder commit.
-- **Go versioning** — full rules in `workflows/update-base-images.md` → Go
+- **Go versioning** — full rules in `references/update-base-images.md` → Go
   toolchain; the authoritative policy is
   [rhdh-operator `docs/go-version-policy.md#tldr`](https://github.com/redhat-developer/rhdh-operator/blob/main/docs/go-version-policy.md#tldr).
   Scope: rhdh-operator `main` + `release-*`, rhdh-must-gather `main` +
@@ -153,7 +199,7 @@ markers).
   `.gitlab-ci.yml` in **both** rhdh and rhdh-plugin-catalog to the **dated**
   tag (`X.Y-<yyyymmdd-hhmm>`), never the mutable `X.Y`; land both MRs together.
   Full workflow and the why (runner pods' `IfNotPresent` keeps serving stale
-  node caches for days, RHIDP-19218): `workflows/gitlab-runner-rebuild.md`.
+  node caches for days, RHIDP-19218): `references/gitlab-runner-rebuild.md`.
 - Ignore `rpm-lockfile-prototype` lines matching `No sources found for` or
   "no matching sources". Those source RPMs are often unpublished; the binary
   lockfile is still valid. Do not report them as unread, failed, or remaining
@@ -181,11 +227,12 @@ markers).
   (RHIDP-18915).
 - **Version probes fail on the runner pods (`crun`, `/dev/net/tun`, read-only
   cgroup fs)** — the probes read the image config via `skopeo` and run with
-  `--network=host --cgroups=disabled`; no container start is required
+  the host-network and disabled-cgroups workarounds (see the scripts); no
+  container start is required
   (RHIDP-18915).
 - **A weekly PR/MR bumps nothing but a date** — this is fixed: the
   `.nvm/releases/README.adoc` version line is dateless; see the Node-headers
-  rule in `workflows/update-base-images.md`.
+  rule in `references/update-base-images.md`.
 - **`git push` rejected as non-fast-forward on a `chore/automated-*` branch** —
   a previous run pushed the same bot branch against an older base; the script
   replaces the tip with `--force-with-lease` on that ref only, never rewriting
@@ -213,7 +260,7 @@ changed component, report:
 - Node headers / `.nvmrc`: the catalog FROM old→new and the overlays
   `versions.json` `node` value (or that those checkouts were not in scope). The
   full checklist — `NODE_VERSION=` ENV, `node-v*` token, the dateless README
-  rule — lives in `workflows/update-base-images.md` → Node headers.
+  rule — lives in `references/update-base-images.md` → Node headers.
 - Catalog builder Containerfile: the `release` old→new, and that builder
   PipelineRun `BASE_IMAGES` matches that file's `FROM`.
 - `helm_version`: the pin old→new for each file that moved (or that no in-scope

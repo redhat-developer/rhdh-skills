@@ -246,10 +246,11 @@ operational failure modes the invariants do not already cover:
 - Pushing without human review.
 - Running on a branch that does not exist in one of the in-scope repos.
 - Omitting `registry.redhat.io` login before base image updates.
-- Committing `rpms.lock.yaml` without checking the base image minor (e.g. UBI `9.8`) still matches `rpms.in.yaml` repo URLs.
+- Committing `rpms.lock.yaml` when the base image minor (e.g. UBI `9.8`) no
+  longer matches `rpms.in.yaml` repo URLs.
 - Returning from a catalog update after `builder.Containerfile` changed but before that file is committed. The next branch checkout then aborts, and weekly never opens a GitLab MR. Push the Containerfile even when Node header resolution fails.
 - Handing catalog FROM / overlays `versions.json` to `/rhdh-konflux-tasks`. That skill invokes this one; it does not pin those files.
 
 ## Additional resources
 
-- Per-repo notes: [repos.md](../references/repos.md)
+- Per-repo notes: `references/repos.md`

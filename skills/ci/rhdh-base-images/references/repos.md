@@ -15,7 +15,7 @@
 - Branches: `main`, `release-1.10`, `release-2.*`
 - Base images: root `Containerfile`, `.rhdh/docker/Containerfile`
 - RPM lock: root `Containerfile` + `rpms.in.yaml` → `rpms.lock.yaml`. RHEL 9 streams that install `openshift-clients` pin `rhocp-N-for-rhel-9-$basearch-rpms` to `https://mirror.openshift.com/pub/openshift-v4/$basearch/dependencies/rpms/N-el9-beta/`; bump N per the OpenShift 4.y cap rule (SKILL.md invariants). UBI 10 / RHDH 2.y images do not use that repo.
-- Go toolchain: `main` and `release-2.*` only (`release-1.*` has no Go module — Rust websocat builder); rules in `workflows/update-base-images.md` → Go toolchain
+- Go toolchain: `main` and `release-2.*` only (`release-1.*` has no Go module — Rust websocat builder); rules in `references/update-base-images.md` → Go toolchain
 - Markers: `cmd/gather/` directory on a `release-2.*` or `main` branch; `collection-scripts/` directory on a `release-1.10` branch
 
 ## redhat-developer/rhdh-operator
@@ -23,7 +23,7 @@
 - Clone: `https://github.com/redhat-developer/rhdh-operator.git`
 - Branches: `main`, `release-1.9`, `release-1.10`, …
 - Base images: `.rhdh/docker/Dockerfile`, root `Dockerfile`
-- Go toolchain: `main` and `release-*`; rules in `workflows/update-base-images.md` → Go toolchain
+- Go toolchain: `main` and `release-*`; rules in `references/update-base-images.md` → Go toolchain
 - RPM lock: root `Dockerfile` or `.rhdh/docker/Dockerfile` + `rpms.in.yaml` → `rpms.lock.yaml`. The `rpm-builder` stage uses `--installroot`; regenerate with `rpm-lockfile-prototype --bare` (not `-f`).
 - Workflow reference: `.github/workflows/update-rpm-lockfile.yaml`
 
@@ -31,7 +31,7 @@
 
 - Clone: `https://gitlab.cee.redhat.com/rhidp/rhdh-plugin-catalog.git`
 - GitHub `-b main` → catalog `main`; `-b release-1.Y` → `rhdh-1.Y-rhel-9`; `-b release-2.Y` → `release-2.Y`
-- Pin `build/containerfiles/builder.Containerfile` FROM to the same UBI Node `tag@sha256` as GitHub rhdh. Rewrite `/rhocp/4.N/` per the OpenShift 4.y cap rule (SKILL.md invariants). Node-header procedure and the catalog builder release bump: `workflows/update-base-images.md` → Node headers.
+- Pin `build/containerfiles/builder.Containerfile` FROM to the same UBI Node `tag@sha256` as GitHub rhdh. Rewrite `/rhocp/4.N/` per the OpenShift 4.y cap rule (SKILL.md invariants). Node-header procedure and the catalog builder release bump: `references/update-base-images.md` → Node headers.
 - No `rpms.lock.yaml`. Do not `[skip-build]` when FROM or headers change.
 - helm: `ENV helm_version=` in `build/containerfiles/builder.Containerfile`; see the helm invariant in SKILL.md
 - Markers: `build/containerfiles/builder.Containerfile`, `.nvmrc`, and `.tekton/updatePLRs.sh` (or deprecated `generatePipelineRunsForPlugins.sh` on 1.9/1.10)

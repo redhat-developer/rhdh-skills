@@ -894,8 +894,8 @@ class TestBaseImagesAndRpmsScript:
         assert "docs/go-version-policy.md#tldr" in skill
         repos = (SKILL_DIR / "references" / "repos.md").read_text(encoding="utf-8")
         # repos.md owns facts + pointers; the rules live in the workflow.
-        assert "rules in `workflows/update-base-images.md` → Go toolchain" in repos
-        workflow = (SKILL_DIR / "workflows" / "update-base-images.md").read_text(encoding="utf-8")
+        assert "rules in `references/update-base-images.md` → Go toolchain" in repos
+        workflow = (SKILL_DIR / "references" / "update-base-images.md").read_text(encoding="utf-8")
         assert "Never bump `toolchain` across a Go minor" in workflow
         assert "Go line — the Renovate pin, respected on every branch" in workflow
         assert "docs/go-version-policy.md#tldr" in workflow
@@ -911,7 +911,7 @@ class TestBaseImagesAndRpmsScript:
         """A release branch's go/toolchain above the pin comes back down."""
         skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
         assert "repair it back down to the pin" in skill
-        workflow = (SKILL_DIR / "workflows" / "update-base-images.md").read_text(encoding="utf-8")
+        workflow = (SKILL_DIR / "references" / "update-base-images.md").read_text(encoding="utf-8")
         assert "repaired back down to the pin" in workflow
         function = _extract_bash_function(MAIN_SCRIPT, "update_operator_go_mod")
         assert "go_version_above_line" in function
@@ -928,7 +928,7 @@ class TestBaseImagesAndRpmsScript:
         """A .y bump on main carries the renovate pin in the same commit."""
         skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
         assert "pin in the same commit" in skill
-        workflow = (SKILL_DIR / "workflows" / "update-base-images.md").read_text(encoding="utf-8")
+        workflow = (SKILL_DIR / "references" / "update-base-images.md").read_text(encoding="utf-8")
         assert "updates the pin in the same commit" in workflow
         script = MAIN_SCRIPT.read_text(encoding="utf-8")
         assert "write_renovate_go_pin " in script
@@ -936,7 +936,7 @@ class TestBaseImagesAndRpmsScript:
 
     def test_skill_documents_release_exception_path(self) -> None:
         """An exception-raised release go line keeps receiving patch updates."""
-        workflow = (SKILL_DIR / "workflows" / "update-base-images.md").read_text(encoding="utf-8")
+        workflow = (SKILL_DIR / "references" / "update-base-images.md").read_text(encoding="utf-8")
         assert "when a security fix raises a release branch's go line (1.26 → 1.27.1" in workflow
         assert "later weekly runs then align `toolchain` to patch releases" in workflow
 
