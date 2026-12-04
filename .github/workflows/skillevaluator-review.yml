@@ -47,6 +47,10 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: skillevaluator-reports
+          # Extract into this directory: upload-artifact stores the report
+          # files at the artifact root, and without a path they land in the
+          # workspace root where the posting script does not look for them.
+          path: skillevaluator-reports
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}
 
