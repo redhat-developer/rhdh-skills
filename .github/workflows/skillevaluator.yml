@@ -21,6 +21,7 @@ permissions:
 env:
   SKILLEVALUATOR_PYTHON: '3.13'
   SKILLEVALUATOR_VERSION: '1.3.1'
+  UV_VERSION: '0.13.5'
 
 jobs:
   tier1:
@@ -43,6 +44,10 @@ jobs:
           fetch-depth: 0
 
       - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          # The uv binary version comes from env; the action ref below must
+          # stay literal because GitHub forbids expressions in uses:.
+          version: ${{ env.UV_VERSION }}
 
       - name: Detect changed skills
         id: changed
