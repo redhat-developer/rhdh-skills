@@ -231,7 +231,10 @@ contains `node-v` matching `.nvmrc`, and name the overlays `versions.json`
 `.nvm/releases/README.adoc` example `podman run` image tags must match the
 pinned builder FROM tag (digest stripped), in both rhdh and plugin-catalog;
 a README still pinned to an older 10.z/9.z tag is a stale update even when
-the Node version lines match. When the catalog
+the Node version lines match. The README's version line is dateless —
+"As of the last commit, this version is …" — so a run that changes nothing
+produces no README diff, no commit, and no date-only MR (catalog !1070);
+the first fixed run migrates a legacy dated line once. When the catalog
 builder Containerfile changed, name the `release` old→new and confirm builder
 PipelineRun `BASE_IMAGES` matches that file's `FROM` (or that the Containerfile
 did not change). When `helm_version` changed, name the pin old→new for each

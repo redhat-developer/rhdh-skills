@@ -174,7 +174,7 @@ the script:
 
 1. Reads `node --version` from the updated builder image (`podman`/`docker`)
 2. Downloads `https://nodejs.org/dist/<version>/node-<version>-headers.tar.gz` into `.nvm/releases/`
-3. Updates `.nvmrc` (version without `v` prefix) and `.nvm/releases/README.adoc` (date + version)
+3. Updates `.nvmrc` (version without `v` prefix) and `.nvm/releases/README.adoc` (version only — the README's "As of the last commit, this version is …" line carries no date, so it changes only when the version changes; a dated line would open date-only MRs like catalog !1070)
 4. Removes stale `node-v*-headers.tar.gz` files and pushes to the same automation PR
 5. When a plugin-catalog checkout is in the same run, pins
    `builder.Containerfile` `/rhocp/4.N/` to the latest released OpenShift 4.y,

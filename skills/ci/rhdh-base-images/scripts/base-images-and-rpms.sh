@@ -987,14 +987,16 @@ update_nvm_releases_readme() {
     local readme="$1"
     local node_version="$2"
     local image="${3:-}"
-    local today
-    today=$(date +%Y/%m/%d)
 
     [[ -f "${readme}" ]] || return 0
 
-    sed -i \
-        -e "s|^As of [0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9], this version is \`v[^']*\`|As of ${today}, this version is \`${node_version}\`|" \
-        -e "s|^The latest RPM is \`v[^']*\`\.|The latest RPM is \`${node_version}\`.|" \
+    # The version line carries no date: a dated line changes on every run and
+    # opens MRs/PRs that only move the date (catalog !1070). "As of the last
+    # commit" changes only when the version changes; the same sed migrates
+    # the legacy dated form on the first fixed run.
+    sed -i -E \
+        -e "s@^As of (the last commit|[0-9]{4}/[0-9]{2}/[0-9]{2}), this version is \`v[^\`]*\`@As of the last commit, this version is \`${node_version}\`@" \
+        -e "s|^The latest RPM is \`v[^\`]*\`\.|The latest RPM is \`${node_version}\`.|" \
         -e "s|^NODE_HEADERS_VERSION=v[0-9].*|NODE_HEADERS_VERSION=${node_version}|" \
         "${readme}"
     # Example `node --version` output in the first code block.
@@ -1010,7 +1012,10 @@ nvm_readme_documents_version() {
     local readme="$1"
     local node_version="$2"
     [[ -f "${readme}" ]] || return 1
-    grep -q "this version is \`${node_version}\`" "${readme}" 2>/dev/null
+    # The dated legacy form is always stale: it would rewrite on every run
+    # (catalog !1070), so only the dateless line counts as documenting the
+    # version. This is also what migrates a dated README on the first run.
+    grep -q "As of the last commit, this version is \`${node_version}\`" "${readme}" 2>/dev/null
 }
 
 nvm_readme_documents_image() {
