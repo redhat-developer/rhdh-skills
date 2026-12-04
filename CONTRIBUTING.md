@@ -9,20 +9,11 @@ This repository accepts pull requests only from branches in this repository.
 Fork PRs are rejected by the fork-guard workflow. Open an issue with your
 proposal; a maintainer will push a branch and open the PR from here.
 
-Why, security only:
-
-- Skills are executable instructions. Installed through the skills CLI,
-  they run inside agents with access to your repositories, issue tracker,
-  and the other tools the pack operates on. A subtly malicious skill can
-  exfiltrate data or act as your agent, and once merged it ships to every
-  install of the pack.
-- Tier 1 evaluation catches common static patterns. It cannot prove what
-  an agent will do while following a skill's instructions at runtime. The
-  control that stands between a skill and every install of the pack is
-  maintainer review, and that control needs a reviewed, accountable
-  author; an anonymous fork is not one.
-- Fork workflows run with a read-only token and no secrets, so this is
-  not about CI credentials. It is about what lands on everyone's machine.
+The reason is SkillEvaluator, the check every change must pass. GitHub
+withholds id-token from fork runs, so a fork scan produces no signed
+receipt, and the evaluator's comment workflow only trusts scans launched
+from this repository. Fork PRs would arrive without the evaluator's
+verified feedback loop, so we reject them instead.
 
 ## Set up the repository
 
