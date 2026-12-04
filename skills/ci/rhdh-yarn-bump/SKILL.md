@@ -104,3 +104,4 @@ bash "$SKILL/tests/smoke-caller.sh"   # commit trailer + forwarded opener metada
 ## Completion
 
 Done when matching workspaces sit on `--to` (`packageManager`, `yarnPath`, `yarn-<to>.cjs` mode `100755` — except workspaces inheriting the root release, which carry no binary and no local `yarnPath`), extras rewritten, locks refreshed unless `--no-refresh-locks`, and PRs/MRs opened (or skipped for open bot PR / no diff).
+ 

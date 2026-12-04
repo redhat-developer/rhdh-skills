@@ -91,3 +91,4 @@ Complete when the answer names the resolved repositories and their paths, the to
 target RHDH and Backstage versions with the source that produced them, and every capability the
 caller still has to set up. A repository that is not configured is reported with a null path, never
 guessed. The caller receives the facts themselves, not a path to a file it has to open.
+ 

@@ -53,3 +53,4 @@ Consume it as a checklist against the code in front of you. Two cautions:
 Report which of these changes apply to the code in hand, the exact symbol and
 package each one moves to, any occurrence you could not resolve, and hand the
 result back to the skill that invoked this one.
+ 

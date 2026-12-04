@@ -104,3 +104,4 @@ Report the extensions discovered and their NFS equivalents, the export approach
 chosen, the files changed and left unstaged, the verification commands run and
 their results, any legacy consumer risk, and the named skill to invoke next for
 export, wiring, local testing, or publication.
+ 

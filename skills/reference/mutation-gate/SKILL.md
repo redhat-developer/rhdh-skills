@@ -96,3 +96,4 @@ Complete when every operation the user approved has an outcome, the outcomes are
 in the planned order, and each one names its target. An operation missing from
 the report, or reported without the target it changed, means the gate did not
 close.
+ 

@@ -214,3 +214,4 @@ Work is complete only when:
 - an adversarial final read found no remaining unreported defect;
 - delivery follows the table above; and
 - the unique temporary directory is removed.
+ 

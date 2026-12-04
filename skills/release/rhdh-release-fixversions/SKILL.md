@@ -138,3 +138,4 @@ merely whether the name exists. A drift report names the canonical source
 project per version (RHIDP, else RHDHPLAN, else RHDHBUGS). A version the user
 named that appears in no project is reported absent unless `ensure` created it.
 Partial apply is a partial result, not success.
+ 

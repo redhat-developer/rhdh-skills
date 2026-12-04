@@ -97,3 +97,4 @@ schema/template/context text it needed for the artifact in front of it —
 rather than guessing at wording. A caller citing this skill without reading
 `schema.yaml`'s `instruction` field for that artifact is the failure mode
 this skill exists to prevent.
+ 

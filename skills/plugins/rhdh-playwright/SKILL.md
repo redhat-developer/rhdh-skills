@@ -243,3 +243,4 @@ Default namespace is `default`. Common kinds: `component`, `system`, `group`, `u
 Complete when the requested pages or entities have been checked, the report
 names any visible alerts, warnings, errors, or missing tabs, and requested
 screenshots are linked. Close the browser session after collecting the evidence.
+ 

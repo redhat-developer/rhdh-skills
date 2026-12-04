@@ -65,3 +65,4 @@ When respin and sync are both empty, ask before `./build/ci/update-index.sh` wit
 ## Completion
 
 The user has a JSON report for the branch, any local commits are unpushed unless a gate approval pushed them, PipelineRun reasons are `Succeeded` or an explicit failure with log paths, and the downstream index command was either skipped or run with `--nopush` until a second approval.
+ 

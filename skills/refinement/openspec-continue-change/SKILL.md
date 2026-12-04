@@ -60,3 +60,4 @@ continue? Just ask me to continue or tell me what to do next."
 Complete when exactly one artifact was written (verified to exist on disk)
 and the user has seen updated progress and what it unlocked — or, if already
 complete, when that state was reported without attempting a write.
+ 

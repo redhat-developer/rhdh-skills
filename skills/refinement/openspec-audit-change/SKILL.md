@@ -132,3 +132,4 @@ CRITICAL blocker) with a current UTC timestamp, every finding carries a
 repo-root-relative file reference and recommendation, and the user has been
 told explicitly whether the audit is blocked or clean — never left to infer
 it.
+ 

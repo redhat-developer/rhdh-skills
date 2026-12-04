@@ -69,3 +69,4 @@ blocked by unmet exit criteria is reported with the specific fields that blocked
 it. An assignee recommendation names the evidence behind it and says plainly when
 component or sprint metadata was missing, rather than implying certainty it does
 not have.
+ 

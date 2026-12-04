@@ -133,3 +133,4 @@ carry an attribution trailer whose payload names every part that was actually
 known; when an issue key was given the description contains the Markdown Jira
 link and a Jira Web link was updated or its missing credential was reported;
 and a GitLab MR is configured to delete its source branch after merge.
+ 

@@ -75,3 +75,4 @@ Complete when every task attempted this session is either checked off with
 matching code changes, or explicitly reported as paused with the reason and
 options — never left silently half-done — and the apply-phase journal events
 for the session were written.
+ 

@@ -47,3 +47,4 @@ Report:
 2. Upload status per repo (filename, key count, project ID)
 3. EN SOT PR link (if created)
 4. Next step: wait for translators, then run `/rhdh-translation-deploy`
+ 

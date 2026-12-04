@@ -95,3 +95,4 @@ value.
 There is no fixed completion state — explore mode ends when the user has
 clarity, a decision, or a natural stopping point, and any artifact updates
 made along the way were explicitly requested rather than auto-captured.
+ 

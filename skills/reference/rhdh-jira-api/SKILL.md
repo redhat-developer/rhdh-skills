@@ -144,3 +144,4 @@ the result was truncated — a truncated result is an incomplete answer, not a
 finding. Say which adapter produced each fact, `acli` or the host adapter. A
 field the API could not supply is named as unretrieved rather than reported as
 empty or carried over from an earlier query.
+ 
