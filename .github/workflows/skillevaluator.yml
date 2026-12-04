@@ -7,6 +7,12 @@ on:
       - '.github/workflows/skillevaluator.yml'
       - '.github/workflows/skillevaluator-review.yml'
 
+# Cancel superseded runs on the same PR; avoids interleaved dismiss/post
+# pairs from rapid pushes.
+concurrency:
+  group: skillevaluator-${{ github.event.pull_request.head.sha }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -39,7 +45,10 @@ jobs:
         # resolves to the newest interpreter).
         run: |
           spec=$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['requires-python'])")
-          echo "spec=$spec" >> "$GITHUB_OUTPUT"
+          # GITHUB_ENV, not $GITHUB_OUTPUT: the value comes from a
+          # fork-controlled pyproject.toml, and ${{ }} interpolation of it
+          # into the run script would be script injection.
+          echo "SPEC=$spec" >> "$GITHUB_ENV"
 
       - name: Detect changed skills
         id: changed
@@ -66,7 +75,7 @@ jobs:
         run: |
           rc=0
           while IFS= read -r dir; do
-            uvx --python "${{ steps.py.outputs.spec }}" --from "skillevaluator[all]" \
+            uvx --python "$SPEC" --from "skillevaluator[all]" \
               skillevaluator validate "$dir" --profile default --tiers 1 \
               -c -r cli,json,github -o "skillevaluator-reports" || rc=1
           done <<'DIRS'
@@ -83,8 +92,13 @@ jobs:
           script: |
             const fs = require('fs');
             const path = require('path');
-            let blocking = 0;
             const dir = 'skillevaluator-reports';
+            if (!fs.existsSync(dir)) {
+              core.setFailed('No SkillEvaluator reports were written; ' +
+                'check the evaluation step in this job for the failure.');
+              return;
+            }
+            let blocking = 0;
             for (const f of fs.readdirSync(dir, { recursive: true })) {
               if (!String(f).endsWith('.json')) continue;
               const r = JSON.parse(fs.readFileSync(path.join(dir, String(f)), 'utf8'));

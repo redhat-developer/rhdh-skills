@@ -16,6 +16,10 @@ permissions:
   actions: read
   pull-requests: write
 
+concurrency:
+  group: skillevaluator-review-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: true
+
 jobs:
   review:
     if: github.event.workflow_run.event == 'pull_request'
@@ -293,7 +297,7 @@ jobs:
             lines.push('', '---',
               '*To reproduce locally:*',
               ...[...new Set(summaries.map(s => s.dir))].map(d =>
-                `\`uvx --python ">=3.12" --from "skillevaluator[all]" skillevaluator tier1 ${d} -r cli\``),
+                `\`uvx --python ">=3.12" --from "skillevaluator[all]" skillevaluator validate ${d} --profile default --tiers 1 -r cli\``),
               '',
               `*SkillEvaluator ${cliVersion ? `v${cliVersion} · ` : ''}[workflow run](${context.payload.workflow_run.html_url})*`);
 
