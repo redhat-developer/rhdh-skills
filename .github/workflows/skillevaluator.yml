@@ -16,8 +16,8 @@ concurrency:
 permissions:
   contents: read
 
-# Tool versions live in .github/skillevaluator-versions.env, loaded in
-# the first step so both workflows share one reviewable source.
+# Tool versions live in .github/skillevaluator-versions.env; both
+# workflows load it in their first step.
 # The Python floor is the evaluator tool's own requirement.
 
 jobs:
@@ -41,9 +41,8 @@ jobs:
           fetch-depth: 0
 
       - name: Load tool versions
-        # Read into GITHUB_ENV, never interpolated via ${{ }}: the file is
-        # fork-controlled on PRs, and interpolation would be script
-        # injection.
+        # Reads into GITHUB_ENV; never interpolate via ${{ }}. The file
+        # is fork-controlled on PRs.
         run: grep -E "^[A-Z_]+=" .github/skillevaluator-versions.env >> "$GITHUB_ENV"
 
       - uses: astral-sh/setup-uv@v10.4.2
@@ -56,7 +55,7 @@ jobs:
         id: changed
         # Skills live at skills/<category>/<skill>/; evaluate only those
         # touched by the PR. Three-dot diff: base.sha is the base branch
-        # tip, not the merge base, so base...head drops commits main
+        # tip, not the merge base. base...head excludes commits main
         # gained after the branch was cut.
         run: |
           files=$(git diff --name-only \

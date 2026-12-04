@@ -1,10 +1,9 @@
 name: SkillEvaluator review
 
-# Posts the SkillEvaluator findings as a PR review. Runs via workflow_run,
-# in the base repo's context, so its GITHUB_TOKEN can write to pull requests
-# even when the PR comes from a fork (fork-triggered pull_request runs get a
-# read-only token and no secrets by design). This file must live on the
-# default branch to trigger.
+# Posts the SkillEvaluator findings as a PR review. Runs via workflow_run
+# in the base repo's context, so its GITHUB_TOKEN can write to pull requests;
+# a fork PR triggers pull_request with a read-only token and no secrets.
+# This file must live on the default branch to trigger.
 
 on:
   workflow_run:
@@ -16,12 +15,12 @@ permissions:
   actions: write
   pull-requests: write
 
-# Tool versions live in .github/skillevaluator-versions.env, loaded in
-# the first step so both workflows share one reviewable source.
+# Tool versions live in .github/skillevaluator-versions.env; both
+# workflows load it in their first step.
 
 concurrency:
-  # Keyed by head repository + branch (the PR's identity), not head SHA:
-  # A head-SHA key would never cancel same-PR runs.
+  # Keyed by head repository + branch (the PR's identity). A head-SHA
+  # key would never cancel a same-PR run.
   group: skillevaluator-review-${{ github.event.workflow_run.head_repository.full_name }}/${{ github.event.workflow_run.head_branch }}
   cancel-in-progress: true
 
@@ -30,7 +29,7 @@ jobs:
     if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion != 'cancelled'
     runs-on: ubuntu-latest
     steps:
-      # No checkout of the PR head: on fork PRs that is fork code, and
+      # The PR head is not checked out. On fork PRs it is fork code, and
       # this workflow runs with the base repo's write-scoped token.
       # Head files (anchors, frontmatter) are read over the GitHub
       # contents API at the pinned head SHA: bytes, not code.
@@ -43,7 +42,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         # Fails loudly (bash -eo pipefail) if the file is unreadable or
-        # malformed; same contract as the step it replaced.
+        # malformed.
         run: gh api "repos/${GITHUB_REPOSITORY}/contents/.github/skillevaluator-versions.env" --jq .content | base64 -d | grep -E "^[A-Z_]+=" >> "$GITHUB_ENV"
 
       - name: Download reports
@@ -51,9 +50,9 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: skillevaluator-reports
-          # Extract into this directory: upload-artifact stores the report
-          # files at the artifact root, and without a path they land in the
-          # workspace root where the posting script does not look for them.
+          # Extract into this directory: upload-artifact stores report
+          # files at the artifact root. Without a path they land in the
+          # workspace root, outside skillevaluator-reports/.
           path: skillevaluator-reports
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}
@@ -61,10 +60,9 @@ jobs:
       - name: Post findings as a PR review
         uses: actions/github-script@v8
         env:
-          # The evaluation run's conclusion: a failure usually means the
-          # gate blocked on findings, but it can also mean the run died
-          # before writing reports; only a success proves "no changed
-          # skills".
+          # The evaluation run's conclusion. A failure usually means the
+          # gate blocked on findings; it also covers the run dying before
+          # writing reports. Only a success proves "no changed skills".
           EVAL_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
         with:
           script: |
@@ -401,8 +399,8 @@ jobs:
               core.warning(`Could not post a review (${e.message}).`);
             }
 
-            // The artifact's job ends when the review is posted; it stays
-            // only as the fallback when posting failed.
+            // The artifact is deleted once the review is posted; it
+            // stays only when posting failed.
             if (posted) {
               try {
                 const { data: artifacts } = await github.rest.actions.listWorkflowRunArtifacts({
