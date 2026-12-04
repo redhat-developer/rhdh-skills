@@ -5,26 +5,11 @@ interfaces or breaking distribution.
 
 ## Pull requests only from this repository
 
-This repository accepts pull requests only from branches in this repository.
-Fork PRs are rejected by the fork-guard workflow. Open an issue with your
-proposal; a maintainer will push a branch and open the PR from here.
+This repository only accepts pull requests from its own branches. The `fork-guard` workflow rejects fork PRs. To propose a change, open an issue; a maintainer will push a branch and open the PR from here.
 
-The reason is SkillEvaluator, the check every change must pass. GitHub
-withholds id-token from fork runs, so a fork scan produces no signed
-receipt, and the evaluator's comment workflow only trusts scans launched
-from this repository. Fork PRs would arrive without the evaluator's
-verified feedback loop, so we reject them instead.
+Every change must pass [SkillEvaluator](https://docs.nvidia.com/skills/skillevaluator) before it merges. SkillEvaluator checks that an agent skill is well-formed, passes security scanning, and loads properly in an agent. It also flags overlap with existing guidance and runs the same tasks with and without the skill to measure whether it improves an agent's results.
 
-Why the evaluator is this way: SkillEvaluator treats its reports as
-evidence, and evidence that cannot be verified is not published. The
-scanner does not execute or import the code it scans; when required
-scanner evidence is missing or incomplete, the verdict is incomplete,
-not green. Publication then requires proof of provenance: the scan job
-mints an OIDC receipt, and the comment and publisher workflows verify it
-against the approved caller workflow before posting. GitHub withholds
-id-token from fork runs, so a fork can never produce a receipt this
-chain accepts. The same-repo rule is what makes the receipt mean
-something.
+SkillEvaluator only publishes reports with verified provenance. The scanner does not execute or import the code it scans; if required evidence is missing or incomplete, it returns an `incomplete` verdict instead of passing. To publish results, the scan job mints a signed OIDC receipt using GitHub's `id-token`, and the comment and publisher workflows verify that receipt against the approved caller workflow before posting. Because GitHub withholds `id-token` from fork runs, a fork scan cannot produce a receipt this chain accepts, leaving fork PRs without verified SkillEvaluator comments.
 
 ## Set up the repository
 
