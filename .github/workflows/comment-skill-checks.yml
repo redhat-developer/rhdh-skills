@@ -30,4 +30,4 @@ jobs:
       run-id: ${{ format('{0}', github.event.workflow_run.id || inputs.run-id) }}
       run-attempt: ${{ format('{0}', github.event.workflow_run.run_attempt || inputs.run-attempt) }}
       # Replace with: git hash-object .github/workflows/skill-checks.yml
-      trusted-caller-blobs: 1cff9755c4296ae079e70fe3583345e3538f3a5d
+      trusted-caller-blobs: f81e69810e1ebc79b904c2ca8fbeb5b9514230e0
