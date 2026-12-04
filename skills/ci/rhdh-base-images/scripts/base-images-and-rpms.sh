@@ -3,7 +3,7 @@
 # Update base images and RPM lockfiles in RHDH upstream GitHub repos.
 # See the local rhdh-base-images SKILL.md.
 #
-# SPDX-License-Identifier: EPL-2.0
+# SPDX-License-Identifier: Apache-2.0
 
 set -euo pipefail
 

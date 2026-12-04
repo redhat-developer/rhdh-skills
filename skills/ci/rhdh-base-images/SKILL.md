@@ -16,6 +16,9 @@ description: >-
   "rebuild gitlab-runner", "bump the gitlab-runner tag", gitlab-runner:2.x
   stale in .gitlab-ci.yml, or a GitLab pipeline failing on the pre-fix runner.
 compatibility: "bash, jq, skopeo, curl, git, python3; podman or docker for toolchain detection; gh or glab for PR/MR creation."
+metadata:
+  author: rhdh-bot@redhat.com
+  tags: [ci, base-images, dependencies, rpm-lockfile, node-headers, go-toolchain]
 ---
 
 # RHDH base images
@@ -155,6 +158,38 @@ markers).
   "no matching sources". Those source RPMs are often unpublished; the binary
   lockfile is still valid. Do not report them as unread, failed, or remaining
   risks.
+
+## Examples
+
+- `scripts/base-images-and-rpms.sh --analyze -w ~/RHDH/DH/1/rhdh` — read-only
+  report of every `FROM` image, its latest tag, and UBI skew.
+- `scripts/base-images-and-rpms.sh -b main --push --rhdh ~/RHDH/DH/1/rhdh
+  --operator ~/RHDH/DH/1/rhdh-operator` — full maintenance run on `main`:
+  base images, RPM lockfiles, Node headers, `go.mod`, catalog builder pins.
+- `scripts/base-images-and-rpms.sh -b release-2.1 --dry-run --rhdh …` — preview
+  what a release-branch run would change, pushing nothing.
+
+## Troubleshooting
+
+- **`rpm-lockfile-prototype` fails with `No sources found for …` on
+  `kernel-headers` or `efi-srpm-macros`** — warning noise from UBI repos with
+  no matching source RPM; the run filters it and continues. Real failures say
+  `error: dnf transaction failed` and stop that component only.
+- **`go mod tidy` fails on the runner (`proxy.golang.org` stream errors)** — the
+  script retries three times; if it still fails it restores `go.mod`/`go.sum`
+  and records the component as failed instead of pushing an untidied module
+  (RHIDP-18915).
+- **Version probes fail on the runner pods (`crun`, `/dev/net/tun`, read-only
+  cgroup fs)** — the probes read the image config via `skopeo` and run with
+  `--network=host --cgroups=disabled`; no container start is required
+  (RHIDP-18915).
+- **A weekly PR/MR bumps nothing but a date** — this is fixed: the
+  `.nvm/releases/README.adoc` version line is dateless; see the Node-headers
+  rule in `workflows/update-base-images.md`.
+- **`git push` rejected as non-fast-forward on a `chore/automated-*` branch** —
+  a previous run pushed the same bot branch against an older base; the script
+  replaces the tip with `--force-with-lease` on that ref only, never rewriting
+  reviewed branches.
 
 ## Completion
 
