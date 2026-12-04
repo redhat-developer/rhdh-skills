@@ -12,12 +12,11 @@ permissions:
 
 jobs:
   tier1:
-    # Keyless static gate. Fails on ANY finding (INFO harness advisories
-    # stay advisory — they describe harness behavior, not defects). T2 needs
-    # an LLM provider secret and T3 also needs an agent CLI plus evals/
-    # datasets per skill; neither exists yet. Raise to `--llm --tiers 1,2`
-    # once a provider secret is set, and add an advisory Tier 3 job once
-    # skills carry evals/evals.json.
+    # Keyless static gate. Fails on LOW or higher findings; INFO harness
+    # advisories stay advisory. T2 needs an LLM provider secret and T3 also
+    # needs an agent CLI plus evals/ datasets per skill; neither exists yet.
+    # Raise to `--llm --tiers 1,2` once a provider secret is set, and add an
+    # advisory Tier 3 job once skills carry evals/evals.json.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -71,31 +70,40 @@ jobs:
       - name: Post findings as a PR review
         if: always()
         uses: actions/github-script@v8
+        env:
+          # Passed through env: template interpolation of a multi-line
+          # output would break the script's string literal.
+          CHANGED: ${{ steps.changed.outputs.changed }}
         with:
           script: |
             const dismissStale = async () => {
-              const { data: reviews } = await github.rest.pulls.listReviews({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                pull_number: context.issue.number,
-                per_page: 100,
-              });
-              for (const r of reviews.filter(r =>
-                r.user.type === 'Bot' && r.user.login === 'github-actions[bot]' &&
-                r.state === 'CHANGES_REQUESTED')) {
-                await github.rest.pulls.dismissReview({
+              try {
+                const { data: reviews } = await github.rest.pulls.listReviews({
                   owner: context.repo.owner,
                   repo: context.repo.repo,
                   pull_number: context.issue.number,
-                  review_id: r.id,
-                  message: 'Superseded by a newer SkillEvaluator run.',
+                  per_page: 100,
                 });
+                for (const r of reviews.filter(r =>
+                  r.user.type === 'Bot' && r.user.login === 'github-actions[bot]' &&
+                  r.state === 'CHANGES_REQUESTED')) {
+                  await github.rest.pulls.dismissReview({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    pull_number: context.issue.number,
+                    review_id: r.id,
+                    message: 'Superseded by a newer SkillEvaluator run.',
+                  });
+                }
+              } catch (e) {
+                // Read-only token (fork PR); nothing we can clear.
+                core.warning(`Could not dismiss stale reviews: ${e.message}`);
               }
             };
 
             // No changed skills: reports were never written; just clear any
             // stale review an earlier (buggy or broader) run left behind.
-            if ('${{ steps.changed.outputs.changed }}' === 'none') {
+            if (process.env.CHANGED === 'none') {
               await dismissStale();
               core.info('No changed skills; no review posted.');
               return;
@@ -120,9 +128,19 @@ jobs:
               const root = path.relative(process.cwd(), r.target_path || '.').split(path.sep).join('/');
               for (const g of r.finding_groups || []) {
                 const severity = String(g.severity || 'info').toUpperCase();
+                const skillName = root.split('/').pop();
                 for (const o of g.occurrences || []) {
-                  let fp = o.file_path || '';
-                  if (path.isAbsolute(fp)) fp = path.relative(r.target_path || '.', fp);
+                  // Normalize file paths: reports have produced absolute
+                  // paths, paths relative to other roots, and even URLs.
+                  // Resolve to a path under the evaluated skill dir, or
+                  // fall back to its SKILL.md so links stay valid.
+                  let fp = String(o.file_path || '');
+                  const m = fp.indexOf('/' + skillName + '/');
+                  if (m >= 0) fp = fp.slice(m + skillName.length + 2);
+                  else if (fp.startsWith(skillName + '/')) fp = fp.slice(skillName.length + 1);
+                  else if (fp !== 'SKILL.md' && !fp.startsWith('scripts/') &&
+                    !fp.startsWith('references/') && !fp.startsWith('templates/') &&
+                    !fp.startsWith('assets/') && !fp.startsWith('evals/')) fp = 'SKILL.md';
                   const file = path.posix.join(root, fp);
                   const key = `${severity}|${file}|${g.message}`;
                   if (!byKey.has(key)) {
@@ -297,19 +315,21 @@ jobs:
             // Dismiss any stale review from a previous run of this workflow.
             await dismissStale();
 
-            // Gate: any non-INFO finding fails the job, regardless of the
-            // CLI's own severity threshold.
+            // Gate: LOW or higher findings fail the job, regardless of the
+            // CLI's own severity threshold. INFO harness advisories stay
+            // advisory, matching what the review blocks on.
             const gate = findings.filter(f => f.severity !== 'INFO');
             if (gate.length) {
-              core.setFailed(`SkillEvaluator found ${gate.length} finding${gate.length > 1 ? 's' : ''}.`);
+              core.setFailed(`SkillEvaluator found ${gate.length} blocking finding${gate.length > 1 ? 's' : ''}.`);
             }
 
-            // No findings at all: clean state, nothing to post.
-            if (findings.length === 0) {
-              core.info('No findings; no review posted.');
+            // Nothing blocking: clean state, nothing to post.
+            if (gate.length === 0) {
+              core.info('No blocking findings; no review posted.');
               return;
             }
 
+            try {
             try {
               await github.rest.pulls.createReview({
                 owner: context.repo.owner,
@@ -336,4 +356,20 @@ jobs:
                 event: 'REQUEST_CHANGES',
                 body: lines.join('\n'),
               });
+              }
+            } catch (e) {
+              // Review posting can fail on fork PRs, where GITHUB_TOKEN is
+              // read-only even with pull-requests: write. The check result
+              // stands; the report artifact carries the findings.
+              core.warning(`Could not post a review (${e.message}); ` +
+                'see the skillevaluator-reports artifact.');
             }
+
+      - name: Upload reports
+        # Fallback for fork PRs, where the token cannot post a review, and
+        # a durable copy of the findings for anyone debugging the gate.
+        if: always() && steps.changed.outputs.changed != 'none'
+        uses: actions/upload-artifact@v7
+        with:
+          name: skillevaluator-reports
+          path: skillevaluator-reports/
