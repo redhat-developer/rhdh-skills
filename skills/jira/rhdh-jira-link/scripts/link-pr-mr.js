@@ -126,8 +126,9 @@ Auth: JIRA_API_TOKEN + ~/.config/.jira/.config.yml, or .jira-token next to acli
 RHDHPLAN Epic/Story/Task issues are moved to RHIDP before defaults.
 
 After link (unless --no-comment), posts/updates a Jira comment:
-  PR: <a href="{url}">{url}</a>   (GitHub)
-  MR: <a href="{url}">{url}</a>   (GitLab)
+  <a href="{url}">{repo #id: title [base]}</a>   (GitHub PR title as link text)
+  <a href="{url}">{repo !id: title [base]}</a>   (GitLab MR title as link text)
+  PR: <a href="{url}">{url}</a>                  (fallback when no title is known)
   Adjusted fields:   (only newly set fields; omitted if none)
 `);
   process.exit(exitCode);
@@ -549,7 +550,21 @@ function adfBulletList(items) {
   };
 }
 
-function adfPrOrMrLine(url, host) {
+function adfPrOrMrLine(url, host, title) {
+  // Prefer the PR/MR title ("repo #id: summary [base]") as the link text; fall
+  // back to the legacy "PR: <url>" / "MR: <url>" line when no title is known.
+  if (title) {
+    return {
+      type: 'paragraph',
+      content: [
+        {
+          type: 'text',
+          text: title,
+          marks: [{ type: 'link', attrs: { href: url } }],
+        },
+      ],
+    };
+  }
   const label = detectHost(url, host) === 'github' ? 'PR: ' : 'MR: ';
   return {
     type: 'paragraph',
@@ -564,8 +579,8 @@ function adfPrOrMrLine(url, host) {
   };
 }
 
-function buildLinkCommentAdf({ url, status, defaults, host }) {
-  const content = [adfPrOrMrLine(url, host)];
+function buildLinkCommentAdf({ url, status, defaults, host, webLink }) {
+  const content = [adfPrOrMrLine(url, host, webLink?.title)];
   const adjusted = collectAdjustedFieldLines(defaults, status);
   if (adjusted.length > 0) {
     content.push(adfParagraph('Adjusted fields:'));
@@ -618,11 +633,20 @@ async function postLinkComment(cfg, issue, { url, webLink, status, defaults, hos
 async function cmdLink(args, cfg) {
   let issue = args.issue;
   const url = args.url;
-  const title = args.title;
-  if (!issue || !url || !title) {
+  if (!args.issue || !url || !args.title) {
     throw new Error('link requires --issue, --url, and --title');
   }
   const host = detectHost(url, args.host);
+  // Enforce the forge marker in the title: `repo !N:` for GitLab merge
+  // requests, `repo #N:` for GitHub pull requests, whatever the caller passed.
+  const mrId = (url.match(/\/merge_requests\/(\d+)/i) || [])[1];
+  const prId = (url.match(/\/pull\/(\d+)/i) || [])[1];
+  let title = args.title;
+  if (mrId) {
+    title = title.replace(` #${mrId}`, ` !${mrId}`);
+  } else if (prId) {
+    title = title.replace(` !${prId}`, ` #${prId}`);
+  }
   const moveResult = await maybeMoveRhdhplanDeliveryIssue(cfg, issue);
   issue = moveResult.issue;
 

@@ -3,7 +3,8 @@ name: rhdh-jira-link
 description: >-
   Ties a GitHub pull request or GitLab merge request to an RHDH Jira issue in
   RHIDP, RHDHPLAN, RHDHBUGS, or RHDHSUPP: attach the Jira Web link titled
-  `repo #N: <title>`, post or update the structured comment, fill empty issue
+  `repo #N: <title>` for GitHub PRs and `repo !N: <title>` for GitLab MRs,
+  post or update the structured comment, fill empty issue
   fields, move an RHDHPLAN Epic, Story, or Task to RHIDP, and mark a Web link
   merged or closed. Raises the PR or MR first when one does not exist yet. Use
   for "link this PR to RHIDP-1234", "attach the MR to the Jira issue", "mark the
@@ -37,7 +38,7 @@ After the feature branch is committed:
 
 Compose the reviewer-facing PR or MR title and body, then invoke
 `/prose-editing` once on both in the **flavored** register. Preserve Jira keys,
-closing syntax, headings, checklists, links, and the required `Generated-by`
+closing syntax, headings, checklists, links, and the required `Assisted-By`
 line. Pass the edited strings to `create-pr-mr.js`; it is a transport layer and
 must not edit them. The structured Jira link comment created later is a protocol
 payload and does not receive this prose pass.
@@ -53,8 +54,6 @@ node "$SKILL/scripts/create-pr-mr.js" \
 
 ## Test plan
 - [ ] …
-
-Generated-by: cursor
 EOF
 )"
 ```
@@ -78,9 +77,12 @@ Either works (same token either way):
    `/rhdh-jira-api` uses. Invoke `/rhdh-jira-api` by name for the authoritative auth
    setup instead of duplicating it here.
 
-`create-pr-mr.js` appends `Ref: https://redhat.atlassian.net/browse/KEY` and
-`Generated-by: cursor` to the **PR/MR body** when missing. It skips the Jira
-`Ref:` line for `community-plugins` remotes (or when `--no-jira-ref` is set) so
+`create-pr-mr.js` appends `Ref: https://redhat.atlassian.net/browse/KEY` and an
+attribution trailer to the **PR/MR body** when missing — `Assisted-By: pi
+(<model>, thinking: <level>)` when `PI_MODEL` / `PI_REASONING_LEVEL` identify the
+harness, and nothing at all when they do not (never a guessed tool). It adds
+nothing when the body already carries an `Assisted-By:`/`Generated-by:` line. It
+skips the Jira `Ref:` line for `community-plugins` remotes (or when `--no-jira-ref` is set) so
 that repo stays free of Jira browse URLs in git history / PR text.
 
 ## Link-only: `link-pr-mr.js`
@@ -110,17 +112,23 @@ RHDHPLAN types are left alone.
 
 Stdout includes `move: …` and the post-move `issue:` key.
 
-Comment shape (only **newly set** fields; omit `kept` values):
+Comment shape (only **newly set** fields; omit `kept` values) — the first
+line is the PR/MR title (the same string as the Web link) linking to the URL:
 
 ```
-PR: https://github.com/org/repo/pull/123
+[org/repo #123: fix: widget [main]](https://github.com/org/repo/pull/123)
 ```
+
+```
+[org/repo !123: fix: widget [main]](https://gitlab.example.com/org/repo/-/merge_requests/123)
 
 or, for GitLab:
 
 ```
-MR: https://gitlab.cee.redhat.com/group/repo/-/merge_requests/817
+[rhdh-plugin-catalog #1003: fix: … [release-2.1]](https://gitlab.cee.redhat.com/rhidp/rhdh-plugin-catalog/-/merge_requests/1003)
 ```
+
+When no title is known, the line falls back to `PR: <url>` / `MR: <url>`.
 
 Then, when any defaults were newly set:
 
@@ -130,7 +138,8 @@ Adjusted fields:
 * Status: In Progress
 ```
 
-The Web link title remains `repo #N: <title>` (unchanged).
+The Web link title keeps its forge marker (`repo #N:` GitHub PRs,
+`repo !N:` GitLab MRs; unchanged by the prefix).
 
 ### Mark merged / closed
 
@@ -155,11 +164,12 @@ When summarizing to the user, use markdown links (`[<title>](<url>)`).
 ## Title format (for `link --title`)
 
 ```
-<repo-short-name> #<id>: <full PR/MR title>
+<repo-short-name> #<id>: <full PR title>        (GitHub)
+<repo-short-name> !<id>: <full MR title>        (GitLab)
 ```
 
-Merged: `[x] merged: <repo-short-name> #<id>: <full PR/MR title>`
-Closed (not merged): `[!] closed: <repo-short-name> #<id>: <full PR/MR title>`
+Merged: `[x] merged: <repo-short-name> <marker><id>: <full title>`
+Closed (not merged): `[!] closed: <repo-short-name> <marker><id>: <full title>`
 
 ## Defaults `link` applies (only if empty)
 
@@ -214,8 +224,9 @@ free to transition the issue to **Review** (see
 ## Agent checklist
 
 1. Resolve Jira key. Ask if missing (unless user skipped Jira).
-2. Commit on a feature branch. Put the Jira browse URL and `Generated-by: cursor`
-   in the **PR/MR body** (`create-pr-mr.js` appends them when missing; skips
+2. Commit on a feature branch. Put the Jira browse URL and an attribution trailer
+   (`Assisted-By: <tool> (<model>, thinking: <level>)`, dropping the parts you do
+   not know) in the **PR/MR body** (`create-pr-mr.js` appends them when missing; skips
    `Ref:` for community-plugins).
 3. Run **`create-pr-mr.js`** once. Report `url:` / `diffs:` / `browserOpened:` /
    `jiraLink:` from its stdout (`browserOpened: true` or `--no-open` means the

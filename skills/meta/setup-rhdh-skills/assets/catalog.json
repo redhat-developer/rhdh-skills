@@ -10,11 +10,38 @@
     "plugins",
     "ci",
     "release",
+    "security",
     "refinement",
     "reference",
     "meta"
   ],
   "skills": [
+    {
+      "name": "rhdh-cve-pr-jira-link",
+      "category": "security",
+      "invocation": "model",
+      "requiresSkills": [
+        "mutation-gate"
+      ]
+    },
+    {
+      "name": "rhdh-bug-triage",
+      "category": "jira",
+      "invocation": "model",
+      "requiresSkills": [
+        "rhdh-jira-api",
+        "rhdh-jira-authoring",
+        "rhdh-context",
+        "rhdh-forge",
+        "prose-editing"
+      ],
+      "optionalSkills": [
+        "mutation-gate",
+        "rhdh-plugin-bug-fix",
+        "rhdh-jira-refine",
+        "rhdh-jira-update"
+      ]
+    },
     {
       "name": "rhdh-jira-create",
       "category": "jira",
@@ -298,6 +325,31 @@
       "category": "release",
       "invocation": "model",
       "requiresSkills": []
+    },
+    {
+      "name": "rhdh-package-impact",
+      "category": "security",
+      "invocation": "model",
+      "requiresSkills": [
+        "mutation-gate",
+        "rhdh-pr-mr"
+      ]
+    },
+    {
+      "name": "cve-pr-review",
+      "category": "security",
+      "invocation": "model",
+      "requiresSkills": []
+    },
+    {
+      "name": "dependency-risk-rating",
+      "category": "security",
+      "invocation": "model",
+      "requiresSkills": [
+        "mutation-gate",
+        "prose-editing"
+      ],
+      "requiresExternalSkills": []
     },
     {
       "name": "rhdh-platform-lifecycle",
