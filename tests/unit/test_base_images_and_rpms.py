@@ -417,6 +417,30 @@ class TestBaseImagesAndRpmsScript:
         # digest is stripped: the README examples carry tag-only refs
         assert "@sha256" not in updated
         assert "v24.22.3" in updated
+        # the dated legacy line migrates to the dateless form
+        assert "As of the last commit, this version is `v24.22.3`" in updated
+        assert "2026/10/01" not in updated
+
+    def test_update_nvm_releases_readme_is_idempotent(self, tmp_path: Path) -> None:
+        """A dateless README with the current version rewrites to no diff (!1070)."""
+        function = _extract_bash_function(MAIN_SCRIPT, "update_nvm_releases_readme")
+        readme = tmp_path / "README.adoc"
+        original = (
+            "As of the last commit, this version is `v24.22.3`\nThe latest RPM is `v24.22.3`.\n"
+        )
+        readme.write_text(original, encoding="utf-8")
+        result = subprocess.run(
+            [
+                "bash",
+                "-c",
+                f"cd {tmp_path} && {function}\nupdate_nvm_releases_readme README.adoc v24.22.3",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        assert readme.read_text(encoding="utf-8") == original
 
     def test_update_nvm_releases_readme_without_image_keeps_tags(self, tmp_path: Path) -> None:
         """No image passed (legacy callers): example tags stay untouched."""
@@ -441,6 +465,7 @@ class TestBaseImagesAndRpmsScript:
         updated = readme.read_text(encoding="utf-8")
         assert "ubi9/nodejs-22:9.6-123" in updated
         assert "v22.6.0" in updated
+        assert "As of the last commit, this version is `v22.6.0`" in updated
 
     def test_nvm_readme_documents_image_detects_stale_tag(self, tmp_path: Path) -> None:
         """A README pinned to an old UBI tag is stale even when the node version matches."""
@@ -466,6 +491,25 @@ class TestBaseImagesAndRpmsScript:
                 check=False,
             )
             assert result.returncode == expected, result.stderr
+        # The dated legacy form is stale for the version check: it rewrites on
+        # every run (!1070), so only the dateless line counts.
+        result = subprocess.run(
+            [
+                "bash",
+                "-c",
+                f"cd {tmp_path} && {version_fn}\n"
+                "nvm_readme_documents_version README.adoc v24.22.3; exit $?",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 1, result.stderr
+        readme.write_text(
+            "podman run registry.access.redhat.com/ubi10/nodejs-24:10.2-1794203173\n"
+            "As of the last commit, this version is `v24.22.3`\n",
+            encoding="utf-8",
+        )
         result = subprocess.run(
             [
                 "bash",
