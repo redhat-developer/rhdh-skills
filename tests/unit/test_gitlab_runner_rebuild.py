@@ -51,6 +51,13 @@ def _fake_checkout(tmp_path: Path, name: str, branch: str) -> Path:
     """Create a minimal git checkout on the named branch."""
     repo = tmp_path / name
     repo.mkdir()
+    if "catalog" in name:
+        bc = repo / "build" / "containerfiles"
+        bc.mkdir(parents=True)
+        (bc / "builder.Containerfile").write_text('LABEL version="2.1"\n')
+    if "rhdh" == name or "catalog" in name:
+        version = "1.10" if "1.10" in branch else branch.removeprefix("release-")
+        (repo / ".gitlab-ci.yml").write_text(f"image: quay.io/rhdh/gitlab-runner:{version}\n")
     subprocess.run(["git", "init", "-q", "-b", branch, str(repo)], check=True)
     (repo / ".gitkeep").write_text("")
     subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
@@ -101,7 +108,10 @@ class TestRebuildGitlabRunnerScript:
         (rhdh / "build" / "containerfiles" / "gitlab-runner.Containerfile").write_text(
             "FROM quay.io/rhdh/plugin-catalog-builder-rhel10:2.1\n"
         )
-        result = _run("--rhdh", str(rhdh), "-b", "main", "--version", "2.2")
+        catalog = _fake_checkout(tmp_path, "rhdh-plugin-catalog", "release-2.1")
+        result = _run(
+            "--rhdh", str(rhdh), "--catalog", str(catalog), "-b", "main", "--version", "2.2"
+        )
         assert result.returncode != 0
         assert "is on branch 'release-2.1', not 'main'" in result.stdout + result.stderr
 
@@ -145,7 +155,7 @@ class TestRebuildGitlabRunnerScript:
                 "release-2.1",
                 "--version",
                 "2.1",
-                "--bump-ci",
+                "--catalog",
                 str(catalog),
                 "--dry-run",
             ),
@@ -194,7 +204,7 @@ class TestRebuildGitlabRunnerScript:
                 "release-2.1",
                 "--version",
                 "2.1",
-                "--bump-ci",
+                "--catalog",
                 str(catalog),
                 "--dry-run",
             ),
@@ -242,7 +252,8 @@ class TestRebuildGitlabRunner110Script:
         (cf_dir / "gitlab-runner.Containerfile").write_text(
             "FROM quay.io/rhdh/plugin-catalog-builder-rhel9:1.10\n"
         )
-        result = _run110("--rhdh", str(rhdh))
+        catalog = _fake_checkout(tmp_path, "rhdh-plugin-catalog", "rhdh-1.10-rhel-9")
+        result = _run110("--rhdh", str(rhdh), "--catalog", str(catalog))
         assert result.returncode != 0
         assert "is on branch 'release-2.1', not 'rhdh-1.10-rhel-9'" in result.stdout + result.stderr
 
@@ -268,8 +279,11 @@ class TestRebuildGitlabRunner110Script:
             (bin_dir / shim).chmod(0o755)
         run_env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
 
+        catalog = _fake_checkout(tmp_path, "rhdh-plugin-catalog", "rhdh-1.10-rhel-9")
         result = subprocess.run(
-            _shell_script_cmd(RUNNER110_SCRIPT, "--rhdh", str(rhdh), "--dry-run"),
+            _shell_script_cmd(
+                RUNNER110_SCRIPT, "--rhdh", str(rhdh), "--catalog", str(catalog), "--dry-run"
+            ),
             capture_output=True,
             text=True,
             env=run_env,
@@ -308,10 +322,13 @@ class TestRebuildGitlabRunner110Script:
         for shim in ("skopeo", "podman"):
             (bin_dir / shim).chmod(0o755)
         run_env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+        catalog = _fake_checkout(tmp_path, "rhdh-plugin-catalog", branch)
         target = RUNNER110_SCRIPT if script == "110" else RUNNER_SCRIPT
         extra = ["-b", branch, "--version", version] if script == "main" else []
         result = subprocess.run(
-            _shell_script_cmd(target, "--rhdh", str(rhdh), *extra, "--dry-run"),
+            _shell_script_cmd(
+                target, "--rhdh", str(rhdh), "--catalog", str(catalog), *extra, "--dry-run"
+            ),
             capture_output=True,
             text=True,
             env=run_env,

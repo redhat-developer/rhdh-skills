@@ -1,7 +1,9 @@
 """Command-line surface for the RHDH bug triage skill.
 
-Every command is read-only. ``run`` refuses to accept an apply flag because no
-write path exists; proposed actions are files under the output directory.
+Every command gathers, checks and drafts; none writes to Jira or a forge.
+Delivery is the workflow's delivery step — performed by default and routed
+through ``/mutation-gate``, or withheld when the prompt asks for a dry run
+or a read-only run.
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ from .jira import (
     export_from_acli,
     load_tickets_from_acli,
     search_acli,
+    search_priority_ordered_bug_keys,
     write_acli_probe,
 )
 from .layout import fix_outcome
@@ -48,7 +51,7 @@ from .run import (
     parse_as_of,
     run,
 )
-from .selection import Control, SelectionConfig
+from .selection import Control, SelectionConfig, bug_priority_jqls
 from .verification import collect_verification
 
 
@@ -166,13 +169,17 @@ def command_progress(args):
 
 def command_inventory(args):
     path = Path(args.out)
-    jql = (
-        default_jql()
-        if args.project == "RHDHBUGS"
-        else "project = RHDHSUPP AND statusCategory != Done ORDER BY updated ASC, key ASC"
-    )
-    rows = search_acli(jql, fields="key,status")
-    keys = [row["key"] for row in rows]
+    if args.project == "RHDHBUGS":
+        # The inventory orders keys across three server-side partitions;
+        # record them so the frozen order is reproducible from the file.
+        jql = "priority-ordered partitions: " + " ; ".join(
+            partition for partition, _ in bug_priority_jqls()
+        )
+        keys = search_priority_ordered_bug_keys()
+    else:
+        jql = "project = RHDHSUPP AND statusCategory != Done ORDER BY updated ASC, key ASC"
+        rows = search_acli(jql, fields="key,status")
+        keys = [row["key"] for row in rows]
     if len(set(keys)) != len(keys) or any(
         not re.fullmatch(args.project + r"-\d+", key) for key in keys
     ):
@@ -312,6 +319,8 @@ def command_run(args: argparse.Namespace) -> int:
             release_evidence=args.release_evidence,
             evidence_dir=args.evidence or "",
             verification_dir=args.verification or "",
+            feature_freeze=args.feature_freeze,
+            code_freeze=args.code_freeze,
             require_investigation=args.require_investigation,
             require_fix_plan=args.require_fix_plan,
         )
@@ -343,8 +352,11 @@ def command_run(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(summary, indent=2))
     else:
-        print(f"Dry run finished: {counts['packets']} bug(s) in {result.output_dir}")
-        print("Nothing was posted to Jira; no bugs were closed and no PRs were created.")
+        print(f"Drafting finished: {counts['packets']} bug(s) in {result.output_dir}")
+        print("Nothing has been posted to Jira yet; no bugs were closed and no PRs were created.")
+        print(
+            "Deliver through the workflow's delivery step, or stop here when asked to stay read-only."
+        )
         for packet in result.packets:
             print(
                 f"  {packet.key}  {packet.verdict}  delivery={packet.comment_plan.get('status', 'unknown')}"
@@ -564,7 +576,7 @@ def command_check(args: argparse.Namespace) -> int:
             f"{probe.get('detail', '')}".rstrip()
         )
         print(f"gh: installed={bool(gh_path)}")
-        print("Write path: none (dry run only)")
+        print("Write path: none in these commands (delivery follows the workflow)")
         print(report["nextStep"])
     return 0 if probe.get("readable") or args.allow_missing else 1
 
@@ -572,9 +584,9 @@ def command_check(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="triage",
-        description="Read-only oldest-first RHDHBUGS triage: select, collect, assess, report.",
+        description="Priority-ordered RHDHBUGS triage: select, collect, assess, report; deliver through the workflow.",
     )
-    parser.add_argument("--version", action="version", version="rhdh-bug-triage policy 5")
+    parser.add_argument("--version", action="version", version="rhdh-bug-triage policy 6")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     advance = subparsers.add_parser(
@@ -750,6 +762,16 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=DEFAULT_COOLDOWN_DAYS,
         help="minimum days between comments on one bug; unchanged advice is never repeated",
+    )
+    run_parser.add_argument(
+        "--feature-freeze",
+        default="",
+        help="Feature Freeze date for the release under review (YYYY-MM-DD); recorded in the audit",
+    )
+    run_parser.add_argument(
+        "--code-freeze",
+        default="",
+        help="Code Freeze date for the release under review (YYYY-MM-DD); a critical customer bug still gets a fix proposal during Code Freeze",
     )
     run_parser.add_argument("--as-of", default="")
     run_parser.add_argument(

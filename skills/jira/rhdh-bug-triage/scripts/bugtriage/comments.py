@@ -1,4 +1,5 @@
-"""Plan comments without posting them. Jira comments, not dry runs, are history."""
+"""Plan comments without posting them; the workflow's delivery step posts.
+Jira comments, not local drafts, are history."""
 
 from __future__ import annotations
 
@@ -196,7 +197,7 @@ def plan_comment(
 
     The fingerprint ignores prose/ordering changes. Different evidence is not
     permission to repeat a pending request: a cited follow-up is also required.
-    This is a dry-run plan, never authorization or an atomic posting lock.
+    This is a local plan, never authorization or an atomic posting lock.
     """
     if cooldown_days < 0:
         raise ValueError("comment cooldown must be nonnegative")

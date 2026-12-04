@@ -170,6 +170,7 @@ def test_patch_and_backport_check_without_changing_checkout(
                     {
                         "key": "RHDHBUGS-1",
                         "priority": "Blocker",
+                        "fixVersions": ["2.1.0"],
                         "verdict": "needs_repro" if kind else "still_valid",
                         "investigation": {"status": "blocked" if kind else "completed"},
                         "handoff": {"outcome": "docs" if kind else "pull_request"},
@@ -245,7 +246,7 @@ def test_inventory_batches_and_progress(tmp_path, monkeypatch, capsys):
     from bugtriage import cli
 
     keys = [f"RHDHBUGS-{number}" for number in range(1, 8)]
-    monkeypatch.setattr(cli, "search_acli", lambda jql, fields: [{"key": k} for k in keys])
+    monkeypatch.setattr(cli, "search_priority_ordered_bug_keys", lambda: keys)
     fetched = []
 
     def fetch(jql, field_names):
@@ -370,7 +371,7 @@ def test_comment_review_requires_full_thread_and_grounded_excerpts(tmp_path):
         "impact": "unknown",
         "workaround": "costly",
     }
-    assert evidenced_backport(record, seen, False, tmp_path, priority="Blocker")[0] == "propose"
+    assert evidenced_backport(record, seen, False, tmp_path, fix_versions=["2.1.0"])[0] == "propose"
     for override, expected in [
         ({"supportStatus": "unsupported"}, "skip"),
         ({"supportSource": ""}, "human_review"),
@@ -380,17 +381,17 @@ def test_comment_review_requires_full_thread_and_grounded_excerpts(tmp_path):
         for docs in (False, True):
             assert (
                 evidenced_backport(
-                    {**record, **override}, seen, docs, tmp_path, priority="Blocker"
+                    {**record, **override}, seen, docs, tmp_path, fix_versions=["2.1.0"]
                 )[0]
                 == expected
             )
     assert (
         evidenced_backport(
-            record, [{**row, "scope": "older"}], False, tmp_path, priority="Blocker"
+            record, [{**row, "scope": "older"}], False, tmp_path, fix_versions=["2.1.0"]
         )[0]
         == "human_review"
     )
-    assert evidenced_backport(record, seen, True, tmp_path, priority="Blocker")[0] == (
+    assert evidenced_backport(record, seen, True, tmp_path, fix_versions=["2.1.0"])[0] == (
         "human_review"
     )
     assert (
@@ -403,11 +404,12 @@ def test_comment_review_requires_full_thread_and_grounded_excerpts(tmp_path):
     path.write_text(json.dumps([{"key": key, "fields": {"comment": thread}}]))
     assert reviewed_comments(event, key, tmp_path) is None
     assert (
-        evidenced_backport(record, None, False, tmp_path, priority="Blocker")[0] == "human_review"
+        evidenced_backport(record, None, False, tmp_path, fix_versions=["2.1.0"])[0]
+        == "human_review"
     )
 
 
-def test_backport_proposals_require_blocker_or_critical_priority(tmp_path):
+def test_backport_proposals_require_fix_versions(tmp_path):
     from bugtriage.events import evidenced_backport
 
     record = {
@@ -422,17 +424,20 @@ def test_backport_proposals_require_blocker_or_critical_priority(tmp_path):
         "workaround": "none_verified",
         "impactEvidence": "Every install on this branch fails.",
     }
-    for priority in ("Blocker", "Critical", "blocker", "critical"):
-        assert evidenced_backport(record, [], False, tmp_path, priority=priority)[0] == "propose"
-    for priority in ("Major", "Minor", "Trivial", "", None):
-        action, reason = evidenced_backport(record, [], False, tmp_path, priority=priority)
-        assert action == "human_review"
-        assert "Blocker and Critical" in reason
+    # Any priority with fix versions set is eligible for a backport.
+    for versions in (["2.1.0"], ["2.1.0", "2.2.0"]):
+        assert evidenced_backport(record, [], False, tmp_path, fix_versions=versions)[0] == (
+            "propose"
+        )
+    for versions in ([], None, ["", "  "]):
+        action, reason = evidenced_backport(record, [], False, tmp_path, fix_versions=versions)
+        assert action == "skip"
+        assert "Fix Versions" in reason
     action, reason = evidenced_backport(record, [], False, tmp_path)
-    assert action == "human_review"
-    assert "not established" in reason
+    assert action == "skip"
+    assert "Fix Versions" in reason
     assert (
-        evidenced_backport({**record, "decision": "skip"}, [], False, tmp_path, priority="Major")[0]
+        evidenced_backport({**record, "decision": "skip"}, [], False, tmp_path, fix_versions=[])[0]
         == "skip"
     )
 
@@ -465,7 +470,7 @@ def test_next_resumes_until_finish_then_advances(tmp_path, monkeypatch, capsys, 
 
     keys = [f"RHDHBUGS-{i}" for i in range(1, 11)]
     live = list(keys)
-    monkeypatch.setattr(cycle, "search_acli", lambda *a, **kw: [{"key": k} for k in live])
+    monkeypatch.setattr(cycle, "search_priority_ordered_bug_keys", lambda: live)
     fetched = []
 
     def fetch(jql, **kwargs):
@@ -677,3 +682,29 @@ def test_upstream_fix_is_attached_to_jira_not_proposed_as_pr(tmp_path, monkeypat
     assert not list((tmp_path / "run").rglob("BACKPORT*"))
     # RHDH release backports do not apply to an upstream patch.
     assert consume(tmp_path, {**event, "revision": "2", "backports": [{"branch": "master"}]}) == 2
+
+
+def test_fix_requested_is_refused_for_the_docs_team(tmp_path, capsys):
+    audit = tmp_path / "review/01-triage/audit"
+    audit.mkdir(parents=True)
+    (audit / "packets.json").write_text(
+        json.dumps(
+            {
+                "packets": [
+                    {
+                        "key": "RHDHBUGS-1",
+                        "team": "RHDH Documentation",
+                        "verdict": "still_valid",
+                    }
+                ]
+            }
+        )
+    )
+    event = dict(
+        type="fix.requested",
+        key="RHDHBUGS-1",
+        revision="1",
+        triageRun="review",
+    )
+    assert consume(tmp_path, event) == 2
+    assert "RHDH Documentation team" in capsys.readouterr().err

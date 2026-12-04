@@ -11,7 +11,7 @@ from .comments import comment_footer, render_adf
 from .cycle import render_cycle_index
 from .events import required
 from .layout import refresh_review
-from .model import TRIAGED_LABEL, UNSET_PRIORITIES, as_text
+from .model import TRIAGED_LABEL, UNSET_PRIORITIES, as_text, is_docs_team
 from .policy import CLOSE_ACTIONS, _linked_text, is_upstream_repository, ref_link
 
 
@@ -204,6 +204,37 @@ def priority_plan(packet):
     return [f"Priority is unset. The evidence supports {level}: {reason}"]
 
 
+def story_points_plan(packet):
+    """Estimate story points only when Jira has none. Triage never revises a team's estimate.
+
+    Like priority, the estimate is a suggestion the human reviewer applies. An
+    issue that already carries points keeps them: a second opinion would
+    overrule the team's deliberate call.
+    """
+    observed = packet.get("storyPoints")
+    suggestion = packet.get("storyPointsSuggestion") or {}
+    if observed is not None:
+        if suggestion:
+            raise ValueError(
+                f"{packet.get('key')} already has story points ({_points_label(observed)}); "
+                "triage only estimates story points when the field is unset"
+            )
+        return []
+    if not suggestion:
+        return [
+            "Story points are unset. The investigator should record an estimate, or the "
+            "team sizes it in refinement."
+        ]
+    points = suggestion.get("points")
+    reason = as_text(suggestion.get("reason")).strip()
+    return [f"Story points are unset. The evidence supports {_points_label(points)}: {reason}"]
+
+
+def _points_label(value):
+    points = float(value)
+    return str(int(points)) if points.is_integer() else str(points)
+
+
 def jira_field_plan(packet, stage, row, proposals, inputs):
     """Build a local field preview from the issue snapshot and verified fix targets."""
     # The routing proposal is stage-independent: an untriaged bug missing its
@@ -335,6 +366,7 @@ def command_finish(args):
         if key not in findings or key in cases:
             raise ValueError("unexpected or duplicate issue: " + key)
         packet = findings[key]
+        docs_issue = is_docs_team(packet.get("team", ""))
         case = {
             field: required(row, field) for field in ("stage", "finding", "verification", "next")
         }
@@ -347,7 +379,33 @@ def command_finish(args):
             raise ValueError(f"{key} requires human classification review")
         fix_link = ""
         if stage == "patch":
-            if not any(
+            if docs_issue:
+                # The docs team works in AEM; the fix ships as a suggested-fix
+                # file attached to the ticket, never a pull request.
+                suggested = row.get("suggestedFix")
+                if not isinstance(suggested, str) or not suggested.strip():
+                    raise ValueError(
+                        f"{key} is on the RHDH Documentation team; the fix is suggested in "
+                        "a file attached to the Jira ticket, not a pull request. Supply "
+                        "suggestedFix with the path to the Markdown or text file inside "
+                        "the review directory instead of a patch receipt."
+                    )
+                target = (run / suggested).resolve()
+                if (
+                    Path(suggested).is_absolute()
+                    or not target.is_relative_to(run.resolve())
+                    or not target.is_file()
+                    or target.suffix.lower() not in {".md", ".txt"}
+                ):
+                    raise ValueError(
+                        f"{key} suggestedFix must name a Markdown or text file inside "
+                        "the review directory"
+                    )
+                case["proposedAttachment"] = {
+                    "path": target.relative_to(run.resolve()).as_posix(),
+                    "fileName": target.name,
+                }
+            elif not any(
                 (path.parent / "change.patch").is_file()
                 and json.loads(path.read_bytes()).get("outcome") == "review_patch"
                 for path in (run / "02-fixes/events" / key).glob("*/receipt.json")
@@ -459,6 +517,7 @@ def command_finish(args):
         proposals = [json.loads(path.read_bytes()) for path in proposal_paths]
         fields, messages = jira_field_plan(packet, stage, row, proposals, source.parent)
         messages.extend(priority_plan(packet))
+        messages.extend(story_points_plan(packet))
         for path, proposal in zip(proposal_paths, proposals):
             if not proposal.get("upstream"):
                 continue
@@ -673,15 +732,20 @@ def command_finish(args):
             )
         observed = packet.get("status") or "Unknown"
         transition = {"observed": observed, "applied": False}
-        if observed.casefold() == "in review":
-            transition["state"] = "already_in_review"
+        if docs_issue:
+            transition["state"] = "no_action"
+            transition["reason"] = (
+                "on the RHDH Documentation team; status stays untouched and the fix ships as an attached file"
+            )
+        elif observed.casefold() == "review":
+            transition["state"] = "already_review"
         elif (
             case.get("proposedComment")
             and case["delivery"] != "suppress"
             and stage not in {"blocked", "classification_review"}
             and observed != "Unknown"
         ):
-            transition.update(state="proposed_after_comment", target="In Review")
+            transition.update(state="proposed_after_comment", target="Review")
         else:
             transition["state"] = "no_action"
         case["jiraTransition"] = transition

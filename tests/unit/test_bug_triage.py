@@ -1,4 +1,4 @@
-"""Behavior tests for the read-only RHDH aged-bug triage skill."""
+"""Behavior tests for the RHDH aged-bug triage skill."""
 
 from __future__ import annotations
 
@@ -579,10 +579,10 @@ class TestReport:
             },
             thresholds={"duplicate": 0.85, "fixed": 0.80, "obsolete": 0.80},
         )
-        assert "Dry run" in rendered
+        assert "Draft stage" in rendered
         assert "control bugs" in rendered
         assert "0.85" in rendered
-        assert "nothing was posted" in rendered.lower()
+        assert "nothing has been posted" in rendered.lower()
 
     def test_manifest_declares_no_writes(self):
         packet = self._packet()

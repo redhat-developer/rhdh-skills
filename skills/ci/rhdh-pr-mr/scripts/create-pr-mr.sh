@@ -20,6 +20,7 @@ ATTRIBUTION="${RHDH_ATTRIBUTION:-${RHDH_ASSISTED_BY:-}}"
 LABEL=""
 NO_OPEN=1
 DRY_RUN=0
+AUTO_MERGE=""
 
 usage() {
   cat <<'EOF'
@@ -27,7 +28,7 @@ Usage:
   create-pr-mr.sh --cwd DIR --base BRANCH --head BRANCH --title TITLE
                   [--body TEXT | --body-file FILE]
                   [--issue KEY] --attribution ATTR
-                  [--label LABEL] [--open] [--dry-run]
+                  [--label LABEL] [--open] [--dry-run] [--auto-merge | --no-auto-merge]
 
 Caller owns the commit. This script pushes --head and opens a GitHub PR or
 GitLab CEE MR. It verifies the latest commit carries an Assisted-By trailer,
@@ -42,6 +43,14 @@ the tool name: write what is known, then stop.
 Env: GITHUB_TOKEN|GH_TOKEN; PRIVATE_TOKEN (git)|PRIVATE_API_TOKEN (REST); CI_SERVER_HOST; GITLAB_PIPELINE;
      JIRA_ISSUE; RHDH_ATTRIBUTION (RHDH_ASSISTED_BY accepted); JIRA_API_TOKEN;
      RHDH_JIRA_LINK_SCRIPTS; PI_MODEL and PI_REASONING_LEVEL as a fallback.
+
+--auto-merge requests a merge as soon as checks allow: GitHub auto-merge
+(squash + delete branch, held until required checks pass), GitLab
+merge-when-pipeline-succeeds (merges immediately when the MR carries no
+pipeline). By default it applies only to chore/automated-bump-* heads
+(pinned digest and tag bumps) submitted by a bot account
+(RHDH_BOT_LOGINS, or a GitLab group access token service user);
+--auto-merge forces it on for any branch, --no-auto-merge forces it off.
 EOF
 }
 
@@ -59,6 +68,8 @@ while [[ $# -gt 0 ]]; do
     --label) LABEL="${2:?}"; shift 2 ;;
     --no-open) NO_OPEN=1; shift ;;
     --open) NO_OPEN=0; shift ;;
+    --auto-merge) AUTO_MERGE=1; shift ;;
+    --no-auto-merge) AUTO_MERGE=0; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     *) echo "Unknown: $1" >&2; exit 1 ;;
   esac
@@ -234,6 +245,7 @@ fi
 rm -f "${push_err}"
 
 url=""
+mr_author=""
 if [[ "${host}" == "github" ]]; then
   command -v gh >/dev/null || { echo "[ERROR] gh required for GitHub" >&2; exit 1; }
   existing=$(gh pr list --base "${BASE}" --head "${HEAD}" --state open --json url -q '.[0].url // empty' 2>/dev/null || true)
@@ -312,6 +324,7 @@ else
     | jq -c '.[0] // empty' 2>/dev/null || true)
   if [[ -n "${existing_json}" ]]; then
     url=$(jq -r '.web_url // empty' <<<"${existing_json}")
+    mr_author=$(jq -r '.author.username // empty' <<<"${existing_json}")
     mr_iid=$(jq -r '.iid // empty' <<<"${existing_json}")
     BODY=$(jq -r '.description // ""' <<<"${existing_json}")
     [[ -n "${url}" && -n "${mr_iid}" ]] || {
@@ -335,6 +348,7 @@ else
         '{source_branch:$s,target_branch:$t,title:$title,description:$body,remove_source_branch:true,force_remove_source_branch:true}')" \
       "https://${glab_host}/api/v4/projects/${enc}/merge_requests" || true)
     url=$(jq -r '.web_url // empty' <<<"${created_json}" 2>/dev/null || true)
+    mr_author=$(jq -r '.author.username // empty' <<<"${created_json}" 2>/dev/null || true)
     [[ -n "${url}" ]] || { echo "[ERROR] GitLab MR create failed" >&2; exit 1; }
     mr_iid=$(jq -r '.iid // empty' <<<"${created_json}" 2>/dev/null || true)
     if ! mr_removes_source_branch "${mr_iid}"; then
@@ -346,6 +360,62 @@ else
 fi
 
 echo "url: ${url}"
+
+# Extract numeric id from URL: repo #N (PRs) / repo !N (MRs). Used by the
+# auto-merge request and the Jira link title.
+pr_id=""
+pr_mark="#"
+if [[ "${url}" =~ /pull/([0-9]+) ]]; then
+  pr_id="${BASH_REMATCH[1]}"
+elif [[ "${url}" =~ /merge_requests/([0-9]+) ]]; then
+  pr_id="${BASH_REMATCH[1]}"
+  pr_mark="!"
+fi
+
+# True when the PR/MR was submitted by a bot account: one of the configured
+# bot logins (RHDH_BOT_LOGINS, comma-separated; GitHub default rhdh-bot) or
+# a GitLab group access token service user (group_<id>_bot_<hash>).
+mr_author_is_bot() {
+  local logins="${RHDH_BOT_LOGINS:-rhdh-bot}" author
+  if [[ "${host}" == "github" ]]; then
+    author=$(gh pr view "${url}" --json author --jq .author.login 2>/dev/null || true)
+  else
+    author="${mr_author}"
+  fi
+  [[ -n "${author}" ]] || return 1
+  [[ ",${logins}," == *",${author},"* ]] || [[ "${author}" =~ ^group_[0-9]+_bot_ ]]
+}
+
+# Auto-merge runs before the Jira-link section's early exits, and before the
+# link itself: a merged MR can still be linked and marked merged afterwards,
+# but a skipped auto-merge would never run again. Default scope: only
+# chore/automated-bump-* heads (pinned digest and tag bumps) submitted by a
+# bot; a human-submitted MR waits for review on those branches too.
+# --auto-merge forces it on, --no-auto-merge forces it off.
+if [[ -z "${AUTO_MERGE}" ]]; then
+  if [[ "${HEAD}" =~ ^chore/automated-bump- ]] && mr_author_is_bot; then
+    AUTO_MERGE=1
+  fi
+fi
+if [[ "${AUTO_MERGE}" -eq 1 ]]; then
+  if [[ "${host}" == "github" ]]; then
+    if gh pr merge "${url}" --squash --delete-branch --auto 2>/dev/null; then
+      echo "[INFO] auto-merge requested for ${url} (GitHub holds it until checks pass)"
+    else
+      echo "[WARN] could not request GitHub auto-merge for ${url}; merge manually" >&2
+    fi
+  else
+    merge_json=$(curl -fsS --request PUT --header "PRIVATE-TOKEN: ${tok}" \
+      "https://${glab_host}/api/v4/projects/${enc}/merge_requests/${pr_id}/merge" \
+      --data-urlencode "merge_when_pipeline_succeeds=true" \
+      --data-urlencode "should_remove_source_branch=true" 2>/dev/null || true)
+    if [[ -n "${merge_json}" ]]; then
+      echo "[INFO] auto-merge requested for ${url} (GitLab merges when the pipeline succeeds, or immediately without one)"
+    else
+      echo "[WARN] could not request GitLab auto-merge for ${url}; merge manually" >&2
+    fi
+  fi
+fi
 
 if [[ -z "${ISSUE}" ]]; then
   echo "[INFO] no --issue given; opened without Jira linkage"
@@ -362,15 +432,7 @@ if [[ -z "${JIRA_API_TOKEN:-}" ]]; then
   exit 0
 fi
 
-# Extract numeric id from URL for title: repo #N: title (PRs) / repo !N: title (MRs)
-pr_id=""
-pr_mark="#"
-if [[ "${url}" =~ /pull/([0-9]+) ]]; then
-  pr_id="${BASH_REMATCH[1]}"
-elif [[ "${url}" =~ /merge_requests/([0-9]+) ]]; then
-  pr_id="${BASH_REMATCH[1]}"
-  pr_mark="!"
-fi
+# Title for the Jira web link, from the id extracted above.
 link_title="${repo_short}"
 if [[ -n "${pr_id}" ]]; then
   link_title="${repo_short} ${pr_mark}${pr_id}: ${TITLE}"

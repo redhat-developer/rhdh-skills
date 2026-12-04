@@ -1,0 +1,393 @@
+name: SkillEvaluator review
+
+# Posts the SkillEvaluator findings as a PR review. Runs via workflow_run,
+# in the base repo's context, so its GITHUB_TOKEN can write to pull requests
+# even when the PR comes from a fork (fork-triggered pull_request runs get a
+# read-only token and no secrets by design). This file must live on the
+# default branch to trigger.
+
+on:
+  workflow_run:
+    workflows: [SkillEvaluator]
+    types: [completed]
+
+permissions:
+  contents: read
+  actions: write
+  pull-requests: write
+
+# Tool versions live in .github/skillevaluator-versions.env, loaded in
+# the first step so both workflows share one reviewable source.
+
+concurrency:
+  # Keyed by head repository + branch (the PR's identity), not head SHA:
+  # SHA-keyed groups would never cancel same-PR runs.
+  group: skillevaluator-review-${{ github.event.workflow_run.head_repository.full_name }}/${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion != 'cancelled'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The head commit the evaluation ran against; anchors and
+          # frontmatter lookups read files from it.
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - name: Load tool versions
+        # Read into GITHUB_ENV, never interpolated via ${{ }}: the file is
+        # fork-controlled on PRs, and interpolation would be script
+        # injection.
+        run: grep -E "^[A-Z_]+=" .github/skillevaluator-versions.env >> "$GITHUB_ENV"
+
+      - name: Download reports
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: skillevaluator-reports
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Post findings as a PR review
+        uses: actions/github-script@v8
+        env:
+          # The evaluation run's conclusion: a failure usually means the
+          # gate blocked on findings, but it can also mean the run died
+          # before writing reports; only a success proves "no changed
+          # skills".
+          EVAL_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+        with:
+          script: |
+            const dismissStale = async (pull_number) => {
+              try {
+                const reviews = await github.paginate(github.rest.pulls.listReviews, {
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  pull_number,
+                  per_page: 100,
+                });
+                for (const r of reviews.filter(r =>
+                  r.user.type === 'Bot' && r.user.login === 'github-actions[bot]' &&
+                  r.state === 'CHANGES_REQUESTED')) {
+                  await github.rest.pulls.dismissReview({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    pull_number,
+                    review_id: r.id,
+                    message: 'Superseded by a newer SkillEvaluator run.',
+                  });
+                }
+              } catch (e) {
+                core.warning(`Could not dismiss stale reviews: ${e.message}`);
+              }
+            };
+
+            // Find the PR this evaluation ran against. The workflow_run
+            // payload's pull_requests array is empty for fork PRs, so look
+            // the PR up by head SHA instead.
+            const headSha = context.payload.workflow_run.head_sha;
+            const prs = await github.paginate(github.rest.pulls.list, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              per_page: 100,
+            });
+            const pr = prs.find(p => p.head.sha === headSha);
+            if (!pr) {
+              core.info('No open PR matches this run; nothing to post.');
+              return;
+            }
+
+            // No reports: either no changed skills (evaluation succeeded)
+            // or the run died before writing anything. Only the first is
+            // safe to treat as clean; dismissing on the second would wipe
+            // a valid blocking review while the gate is red.
+            const fs = require('fs');
+            if (!fs.existsSync('skillevaluator-reports')) {
+              if (process.env.EVAL_CONCLUSION !== 'success') {
+                core.warning('Evaluation run did not complete cleanly and ' +
+                  'wrote no reports; leaving any existing review in place.');
+                return;
+              }
+              await dismissStale(pr.number);
+              core.info('No changed skills; no review posted.');
+              return;
+            }
+
+            const path = require('path');
+
+            // Collect distinct findings from every JSON report the CLI
+            // wrote, deduped by severity+file+message with all occurrence
+            // lines kept. Schema: finding_groups[] (severity, category,
+            // message, suggestion, occurrences[] with file_path/line_number).
+            const byKey = new Map();
+            const summaries = [];
+            let cliVersion;
+            const dir = 'skillevaluator-reports';
+            for (const f of fs.readdirSync(dir, { recursive: true })) {
+              if (!String(f).endsWith('.json')) continue;
+              let r;
+              try {
+                r = JSON.parse(fs.readFileSync(path.join(dir, String(f)), 'utf8'));
+              } catch (e) {
+                core.warning(`Skipping unreadable report ${f}: ${e.message}`);
+                continue;
+              }
+              if (!r || r.overall_passed === undefined) continue;
+              cliVersion = r.version || cliVersion;
+              const root = path.relative(process.cwd(), r.target_path || '.').split(path.sep).join('/');
+              for (const g of r.finding_groups || []) {
+                const severity = String(g.severity || 'info').toUpperCase();
+                const skillName = root.split('/').pop();
+                for (const o of g.occurrences || []) {
+                  // Normalize file paths: reports have produced absolute
+                  // paths, paths relative to other roots, and even URLs.
+                  // Resolve to a path under the evaluated skill dir, or
+                  // fall back to its SKILL.md so links stay valid.
+                  let fp = String(o.file_path || '');
+                  const m = fp.indexOf('/' + skillName + '/');
+                  if (m >= 0) fp = fp.slice(m + skillName.length + 2);
+                  else if (fp.startsWith(skillName + '/')) fp = fp.slice(skillName.length + 1);
+                  else if (fp !== 'SKILL.md' && !fp.startsWith('scripts/') &&
+                    !fp.startsWith('references/') && !fp.startsWith('templates/') &&
+                    !fp.startsWith('assets/') && !fp.startsWith('evals/')) fp = 'SKILL.md';
+                  const file = path.posix.join(root, fp);
+                  const key = `${severity}|${file}|${g.message}`;
+                  if (!byKey.has(key)) {
+                    byKey.set(key, {
+                      severity,
+                      category: g.category || 'GENERAL',
+                      file,
+                      lines: [],
+                      message: g.message,
+                      suggestion: g.suggestion || '',
+                      metadata: g.metadata || {},
+                    });
+                  }
+                  const cur = byKey.get(key);
+                  cur.lines.push(o.line_number || null);
+                  if (g.category && !cur.category.includes(g.category)) cur.category += `/${g.category}`;
+                }
+              }
+              const q = (r.quality_summary || [])[0] || {};
+              const dims = Object.entries(q.dimensions || {})
+                .map(([k, v]) => `${k} ${Math.round(v.score)}`).join(' · ');
+              summaries.push({
+                name: q.skill_name || (r.skills || [{}])[0].name || root,
+                passed: r.overall_passed,
+                score: q.overall_score,
+                grade: q.grade,
+                dims,
+                severity: r.severity_counts || {},
+                dir: root,
+                incomplete: r.incomplete_scans || [],
+                publication: r.publication_status,
+                failedChecks: (r.results || []).filter(v => v.status === 'failed')
+                  .map(v => v.validator),
+                skippedChecks: (r.results || []).filter(v => v.skipped)
+                  .map(v => `${v.validator} (${v.skip_reason || 'skipped'})`),
+              });
+            }
+
+            // Merge cross-validator duplicates: same file and severity whose
+            // messages are near-identical after dropping generic words
+            // (e.g. QUALITY "Description contains XML tags" vs SCHEMA
+            // "Field 'description': Value error, Skill description must not
+            // contain XML tags" are one fix).
+            const generic = new Set(['a', 'an', 'the', 'field', 'value', 'error', 'skill',
+              'must', 'not', 'be', 'contains', 'contain', 'missing', 'recommended',
+              'according', 'to', 'schema', 'requirements', 'documented', 'no', 'in',
+              'of', 'or', 'and', 'is', 'very', 'it']);
+            const tokens = m => new Set(String(m).toLowerCase().replace(/[^a-z0-9\s]/g, ' ')
+              .split(/\s+/).filter(w => w && !generic.has(w)));
+            const jaccard = (a, b) => {
+              let i = 0; for (const w of a) if (b.has(w)) i++;
+              return i / (a.size + b.size - i || 1);
+            };
+            const raw = [...byKey.values()];
+            for (const f of raw) f._tok = tokens(f.message);
+            const findings = [];
+            for (const f of raw) {
+              const target = f.metadata.skillspector_evidence?.target_path || '';
+              const dup = findings.find(x =>
+                x.file === f.file && x.severity === f.severity &&
+                (x.metadata.skillspector_evidence?.target_path || '') === target &&
+                jaccard(x._tok, f._tok) >= 0.6);
+              if (dup) {
+                dup.lines.push(...f.lines);
+                if (!dup.category.includes(f.category)) dup.category += `/${f.category}`;
+                // Union metadata so the merged entry keeps what either
+                // validator recorded (e.g. SCHEMA names the frontmatter field).
+                dup.metadata = { ...dup.metadata, ...f.metadata };
+              } else {
+                findings.push(f);
+              }
+            }
+            const rank = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3, INFO: 4 };
+            findings.sort((a, b) =>
+              (rank[a.severity] ?? 9) - (rank[b.severity] ?? 9) || a.file.localeCompare(b.file));
+
+            // Findings without a line number anchor at the frontmatter field
+            // they name (metadata.field), or at line 1.
+            const anchor = f => {
+              const real = f.lines.filter(Number.isInteger);
+              if (real.length) return real[0];
+              const field = f.metadata && f.metadata.field;
+              if (field) {
+                try {
+                  const text = fs.readFileSync(f.file, 'utf8');
+                  const m = text.match(new RegExp(`^${field}:`, 'm'));
+                  if (m) return text.slice(0, m.index).split('\n').length;
+                } catch (e) { /* file gone; fall through */ }
+              }
+              return 1;
+            };
+
+            // Surface the scanner evidence the CLI records, so a reviewer can
+            // act on "partial analysis" flags instead of guessing.
+            const evidence = f => {
+              const ev = f.metadata && f.metadata.skillspector_evidence;
+              if (!ev) return '';
+              const reasons = (ev.reasons || []).map(r =>
+                `${r.reason_code} (${(r.analyzers || []).join(', ')})` +
+                (r.start_line ? ` at lines ${r.start_line}-${r.end_line}` : ''));
+              let out = `\n\n🧪 Scanner evidence: \`${ev.target_path}\` (${ev.target_disposition}) — ` +
+                (reasons.join('; ') || 'no detail recorded') + '.';
+              if ((ev.reasons || []).some(r => r.reason_code === 'static_parse_limit')) {
+                out += '\nThis is a scanner parsing limit, not a proven issue: review the lines above, ' +
+                  'split or simplify the flagged expression, then rerun.';
+              }
+              return out;
+            };
+
+            // The evaluation job already gated on LOW+; mirror it here.
+            const gate = findings.filter(f => f.severity !== 'INFO');
+            if (gate.length === 0) {
+              await dismissStale(pr.number);
+              core.info('No blocking findings; no review posted.');
+              return;
+            }
+
+            // Inline comments must sit inside the PR diff, and only HIGH and
+            // CRITICAL findings earn one; the rest are summarized in the body.
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: pr.number,
+              per_page: 100,
+            });
+            const changed = new Set(files.map(f => f.filename));
+
+            const firstSentence = s => (s || '').split(/(?<=[.!?])\s/)[0];
+            const comments = [];
+            const inBody = [];
+            for (const f of findings) {
+              const intLines = f.lines.filter(Number.isInteger);
+              const rest = intLines.slice(1).length
+                ? ` (also at line${intLines.length > 2 ? 's' : ''} ${intLines.slice(1).join(', ')})` : '';
+              const body = `**[${f.severity} · ${f.category}]** ${f.message}${rest}` +
+                (f.suggestion ? `\n> ${firstSentence(f.suggestion)}` : '') + evidence(f);
+              if ((f.severity === 'HIGH' || f.severity === 'CRITICAL') && changed.has(f.file)) {
+                comments.push({ path: f.file, line: anchor(f), side: 'RIGHT', body });
+              } else {
+                inBody.push({ f, body });
+              }
+            }
+
+            const icon = s => ({ CRITICAL: '🔴', HIGH: '🟠', MEDIUM: '🟡', LOW: '🔵', INFO: '⚪️' }[s] || '⚪️');
+            const link = f => `[\`${f.file}:${anchor(f)}\`](/${context.repo.owner}/${context.repo.repo}/blob/${headSha}/${f.file}#L${anchor(f)})`;
+            const failed = summaries.filter(s => !s.passed);
+            const highCount = findings.filter(f => f.severity === 'HIGH' || f.severity === 'CRITICAL').length;
+            const blocking = findings.filter(f => f.severity !== 'INFO').length;
+            const lines = [
+              `${failed.length ? '🔴 **SkillEvaluator: changes requested**' : '🟢 **SkillEvaluator: passed**'} — ` +
+                `${failed.length}/${summaries.length} skills failed · ${blocking} blocking findings (LOW and up), ` +
+                `${highCount} of them high/critical`,
+            ];
+            for (const s of summaries) {
+              lines.push(`- ${s.passed ? '✅' : '❌'} **${s.name}** — quality ${s.grade ?? '?'} (${s.score ?? 'n/a'}/100${s.dims ? `: ${s.dims}` : ''}) · ` +
+                `${s.severity.critical || 0} critical / ${s.severity.high || 0} high / ${s.severity.medium || 0} medium / ${s.severity.low || 0} low`);
+            }
+            // Account for everything else the CLI reports: failed or
+            // skipped checks, incomplete scans, publication eligibility.
+            const failedChecks = [...new Set(summaries.flatMap(s => s.failedChecks))];
+            const skippedChecks = [...new Set(summaries.flatMap(s => s.skippedChecks))];
+            const incomplete = [...new Set(summaries.flatMap(s => s.incomplete))];
+            const publication = [...new Set(summaries.map(s => s.publication).filter(Boolean))];
+            if (failedChecks.length) lines.push(`- ✗ Failed checks: ${failedChecks.join(', ')}`);
+            if (skippedChecks.length) lines.push(`- ⚠️ Skipped checks: ${skippedChecks.join(', ')}`);
+            if (incomplete.length) lines.push(`- ⚠️ Incomplete scans: ${incomplete.join(', ')} — findings may be partial`);
+            if (publication.length) lines.push(`- ℹ️ Publication eligibility: ${publication.join(', ')} (Tier 2/3 not run — expected)`);
+            if (inBody.length) {
+              lines.push('', `<details><summary>Findings not shown inline (${inBody.length})</summary>`, '');
+              for (const { f, body } of inBody) lines.push(`${icon(f.severity)} ${link(f)} ${body.replace(/\n/g, ' ')}`);
+              lines.push('', '</details>');
+            }
+            lines.push('', '---',
+              '*To reproduce locally:*',
+              ...[...new Set(summaries.map(s => s.dir))].map(d =>
+                `\`uvx --python "${process.env.SKILLEVALUATOR_PYTHON}" --from "skillevaluator[all]==${process.env.SKILLEVALUATOR_VERSION}" skillevaluator validate ${d} --profile default --tiers 1 -r cli\``),
+              '',
+              `*SkillEvaluator ${cliVersion ? `v${cliVersion} · ` : ''}[workflow run](${context.payload.workflow_run.html_url})*`);
+
+            // Dismiss any stale review from a previous run of this workflow.
+            await dismissStale(pr.number);
+
+            let posted = false;
+            try {
+              try {
+                await github.rest.pulls.createReview({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  pull_number: pr.number,
+                  event: 'REQUEST_CHANGES',
+                  body: lines.join('\n'),
+                  comments,
+                });
+                posted = true;
+              } catch (e) {
+                // A comment line outside the diff rejects the whole review;
+                // fall back to putting the failed inline comments in the
+                // body. inBody entries are already in the details section.
+                const fallback = [];
+                for (const c of comments) {
+                  const f = findings.find(x => x.file === c.path && x.lines.includes(c.line));
+                  if (!f) continue;
+                  fallback.push(`${icon(f.severity)} ${link(f)} ${String(c.body).replace(/\n/g, ' ')}`);
+                }
+                lines.unshift(...fallback);
+                await github.rest.pulls.createReview({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  pull_number: pr.number,
+                  event: 'REQUEST_CHANGES',
+                  body: lines.join('\n'),
+                });
+                posted = true;
+              }
+            } catch (e) {
+              core.warning(`Could not post a review (${e.message}).`);
+            }
+
+            // The artifact's job ends when the review is posted; it stays
+            // only as the fallback when posting failed.
+            if (posted) {
+              try {
+                const { data: artifacts } = await github.rest.actions.listWorkflowRunArtifacts({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  run_id: context.payload.workflow_run.id,
+                });
+                for (const a of artifacts.artifacts.filter(x => x.name === 'skillevaluator-reports')) {
+                  await github.rest.actions.deleteArtifact({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    artifact_id: a.id,
+                  });
+                }
+              } catch (e) {
+                core.warning(`Could not delete the reports artifact: ${e.message}`);
+              }
+            }

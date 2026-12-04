@@ -1073,6 +1073,96 @@ def test_routing_plan_proposes_team_and_components_outside_the_fix_stage_guard(t
         jira_field_plan(packet, "blocked", {"proposedRouting": {"components": []}}, [], tmp_path)
 
 
+def test_story_points_plan_proposes_only_when_jira_has_none():
+    from bugtriage.finish import story_points_plan
+
+    suggestion = {
+        "points": 5,
+        "reason": "The fix spans the validator and its error copy; comparable changes landed at five.",
+        "ref": "RHDHBUGS-1",
+    }
+    packet = {"key": "RHDHBUGS-1", "storyPoints": None}
+
+    assert story_points_plan({**packet, "storyPointsSuggestion": suggestion}) == [
+        "Story points are unset. The evidence supports 5: The fix spans the validator and "
+        "its error copy; comparable changes landed at five."
+    ]
+    assert story_points_plan(packet) == [
+        "Story points are unset. The investigator should record an estimate, or the "
+        "team sizes it in refinement."
+    ]
+    assert story_points_plan({**packet, "storyPoints": 8.0}) == []
+    with pytest.raises(ValueError):
+        story_points_plan({**packet, "storyPoints": 8.0, "storyPointsSuggestion": suggestion})
+
+
+def test_story_points_suggestion_needs_a_cited_estimate():
+    evidence = [
+        {
+            "type": "jira",
+            "ref": "RHDHBUGS-1",
+            "why": "The report shows every catalog import losing its entries.",
+            "strength": "direct",
+        }
+    ]
+    document = {
+        "key": "RHDHBUGS-1",
+        "verdict": "still_valid",
+        "evidence": evidence,
+        "storyPointsSuggestion": {
+            "points": 5,
+            "reason": "Comparable validator changes landed at five.",
+            "ref": "RHDHBUGS-1",
+        },
+    }
+    assert parse_assessment(document).story_points_suggestion["points"] == 5
+
+    for change in (
+        {"points": 0, "reason": "Too small to estimate.", "ref": "RHDHBUGS-1"},
+        {"points": -3, "reason": "Too small to estimate.", "ref": "RHDHBUGS-1"},
+        {"points": "five", "reason": "Comparable changes.", "ref": "RHDHBUGS-1"},
+        {"points": True, "reason": "Comparable changes.", "ref": "RHDHBUGS-1"},
+        {"points": 5, "reason": "  ", "ref": "RHDHBUGS-1"},
+        {"points": 5, "reason": "Comparable changes.", "ref": "RHDHBUGS-2"},
+    ):
+        with pytest.raises(ValueError):
+            parse_assessment({**document, "storyPointsSuggestion": change})
+    with pytest.raises(ValueError):
+        parse_assessment({**document, "storyPointsSuggestion": 5})
+
+
+def test_run_records_feature_and_code_freeze_dates(inputs, tmp_path):
+    from dataclasses import replace
+
+    config = replace(
+        inputs,
+        output_dir=str(tmp_path / "review-frozen"),
+        feature_freeze="2026-10-01",
+        code_freeze="2026-11-01",
+    )
+    result = run(config)
+    freeze = result.manifest["releaseFreeze"]
+    assert freeze["featureFreeze"] == "2026-10-01"
+    assert freeze["codeFreeze"] == "2026-11-01"
+    assert freeze["featureFreezeInEffect"] is True
+    assert freeze["codeFreezeInEffect"] is True
+    release_md = (result.output_dir / "01-triage" / "audit" / "release.md").read_text()
+    assert "Code Freeze: 2026-11-01" in release_md
+    assert "critical customer-facing bug is still investigated" in release_md
+
+
+def test_run_rejects_an_unparseable_freeze_date(inputs, tmp_path):
+    from dataclasses import replace
+
+    config = replace(
+        inputs,
+        output_dir=str(tmp_path / "review-badfreeze"),
+        code_freeze="next friday",
+    )
+    with pytest.raises(RunError):
+        run(config)
+
+
 def test_priority_plan_proposes_only_when_jira_has_none():
     from bugtriage.finish import priority_plan
 
@@ -1286,3 +1376,66 @@ def test_upstream_pull_request_detection():
     assert upstream_pull_request("https://github.com/backstage/community-plugins/pull/2")
     assert upstream_pull_request("https://github.com/knex/knex/pull/4")
     assert not upstream_pull_request("https://github.com/redhat-developer/rhdh/pull/3")
+
+
+def test_docs_team_bug_ships_suggested_fix_attachment_and_never_moves_status(inputs, tmp_path):
+    review = run(inputs).output_dir
+    packet_file = review / "01-triage/audit/packets.json"
+    audit = json.loads(packet_file.read_text())
+    key = audit["packets"][0]["key"]
+    audit["packets"][0]["team"] = "RHDH Documentation"
+    packet_file.write_text(json.dumps(audit))
+    case_dir = review / "02-fixes/pull-requests" / key
+    case_dir.mkdir(parents=True)
+    suggested = case_dir / "SUGGESTED-FIX.md"
+    suggested.write_text(
+        "# Suggested fix\n\nReplace the AEM page wording with the corrected text.\n"
+    )
+    log = tmp_path / "fixture.log"
+    log.write_text("Checked the published documentation against the released build.\n")
+    relative = suggested.relative_to(review).as_posix()
+    row = dict(
+        key=key,
+        stage="patch",
+        finding="The documentation states the wrong default.",
+        resolution="The suggested wording is in the attached file.",
+        verification="Checked the published documentation against the released build.",
+        next="The RHDH Documentation team applies the suggested wording in AEM.",
+        evidence=log.name,
+        suggestedFix=relative,
+        releaseNote={
+            "decision": "internal",
+            "reason": "Documentation-only change; no user-facing release note needed.",
+        },
+        nextActions=[
+            {
+                "owner": "RHDH Documentation team",
+                "action": "Apply the suggested wording in AEM.",
+                "links": [{"label": "Suggested fix", "path": relative}],
+            }
+        ],
+    )
+    args = ["finish", "--input", str(source := tmp_path / "results.json"), "--out", str(review)]
+
+    def finish(rows):
+        source.write_text(json.dumps(rows))
+        return cli.main(args)
+
+    initial = (review / "run.json").read_bytes() if (review / "run.json").exists() else None
+    # A docs-team patch without suggestedFix is refused.
+    assert finish([{key: value for key, value in row.items() if key != "suggestedFix"}]) == 2
+    assert finish([{**row, "suggestedFix": "../outside.md"}]) == 2
+    assert finish([{**row, "suggestedFix": relative.replace(".md", ".py")}]) == 2
+    if initial is not None:
+        assert (review / "run.json").read_bytes() == initial
+    assert finish([row]) == 0
+    completed = json.loads((review / "run.json").read_bytes())
+    case = completed["cases"][key]
+    assert case["proposedAttachment"]["fileName"] == "SUGGESTED-FIX.md"
+    assert case["proposedAttachment"]["path"] == relative
+    assert case["jiraTransition"]["state"] == "no_action"
+    assert not case["jiraTransition"]["applied"]
+    index = (review / "START-HERE.md").read_text()
+    assert "**Attachment.**" in index
+    assert "SUGGESTED-FIX.md" in index
+    assert "Proposed move to **Review**" not in index

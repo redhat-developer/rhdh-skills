@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 from .duplicates import DUPLICATE_CLOSE_THRESHOLD, DuplicateCandidate
 from .model import JIRA_KEY_RE, PRIORITY_LEVELS, Ticket, parse_datetime
 
-POLICY_VERSION = 5
+POLICY_VERSION = 6
 FIXED_CLOSE_THRESHOLD = 0.80
 VERDICTS = {
     "duplicate",
@@ -114,6 +114,7 @@ class Assessment:
     fix_plan: Dict[str, Any] = field(default_factory=dict)
     handoff: Dict[str, Any] = field(default_factory=dict)
     priority_suggestion: Dict[str, Any] = field(default_factory=dict)
+    story_points_suggestion: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -155,6 +156,8 @@ class Packet:
     fix_plan: Dict[str, Any] = field(default_factory=dict)
     handoff: Dict[str, Any] = field(default_factory=dict)
     priority_suggestion: Dict[str, Any] = field(default_factory=dict)
+    story_points_suggestion: Dict[str, Any] = field(default_factory=dict)
+    story_points: Optional[float] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -163,6 +166,8 @@ class Packet:
             "status": self.status,
             "priority": self.priority,
             "prioritySuggestion": self.priority_suggestion,
+            "storyPoints": self.story_points,
+            "storyPointsSuggestion": self.story_points_suggestion,
             "verdict": self.verdict,
             "confidence": round(self.confidence, 3),
             "confidenceBasis": self.confidence_basis,
@@ -298,6 +303,17 @@ def parse_assessment(document: Dict[str, Any]) -> Assessment:
             raise ValueError("prioritySuggestion needs a reason")
         if priority_suggestion.get("ref") not in {item.ref for item in evidence}:
             raise ValueError("prioritySuggestion needs an assessment evidence ref")
+    story_points_suggestion = document.get("storyPointsSuggestion")
+    if "storyPointsSuggestion" in document and not isinstance(story_points_suggestion, dict):
+        raise ValueError("storyPointsSuggestion must be an object")
+    if story_points_suggestion:
+        points = story_points_suggestion.get("points")
+        if isinstance(points, bool) or not isinstance(points, (int, float)) or points <= 0:
+            raise ValueError("storyPointsSuggestion.points must be a positive number")
+        if not str(story_points_suggestion.get("reason") or "").strip():
+            raise ValueError("storyPointsSuggestion needs a reason")
+        if story_points_suggestion.get("ref") not in {item.ref for item in evidence}:
+            raise ValueError("storyPointsSuggestion needs an assessment evidence ref")
     classification = document.get("investigation", {}).get("classification")
     if "classification" in document.get("investigation", {}) and (
         not isinstance(classification, dict)
@@ -343,6 +359,7 @@ def parse_assessment(document: Dict[str, Any]) -> Assessment:
         fix_plan=document.get("fixPlan") if isinstance(document.get("fixPlan"), dict) else {},
         handoff=document.get("handoff") if isinstance(document.get("handoff"), dict) else {},
         priority_suggestion=priority_suggestion or {},
+        story_points_suggestion=story_points_suggestion or {},
     )
 
 
@@ -1266,6 +1283,7 @@ def evaluate(
         summary=ticket.summary,
         status=ticket.status,
         priority=ticket.priority,
+        story_points=ticket.story_points,
         verdict=verdict,
         confidence=confidence,
         confidence_basis=basis,
@@ -1300,6 +1318,7 @@ def evaluate(
         packet.fix_plan = dict(assessment.fix_plan)
         packet.handoff = dict(assessment.handoff)
         packet.priority_suggestion = dict(assessment.priority_suggestion)
+        packet.story_points_suggestion = dict(assessment.story_points_suggestion)
         packet.repro = {"result": assessment.repro_result, "release": assessment.repro_release}
         packet.invalid_evidence = assessment.invalid_evidence
         packet.independent_passes, packet.agreement = (

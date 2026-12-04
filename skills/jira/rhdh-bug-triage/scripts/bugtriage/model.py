@@ -18,6 +18,10 @@ from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import urlsplit
 
 TRIAGED_LABEL = "rhdh-bug-triaged"
+# Bugs on this team ship fixes as a suggested-fix file attached to the Jira
+# ticket (the docs team works in AEM, not in GitHub repositories) and never
+# move Jira status.
+DOCS_TEAM = "RHDH Documentation"
 # The RHDH Jira priority scheme, plus the "Undefined" name Jira gives an unset
 # field. Triage suggests a level; it never edits one.
 PRIORITY_LEVELS = ("Blocker", "Critical", "Major", "Normal", "Minor")
@@ -53,6 +57,11 @@ JIRA_KEY_RE = re.compile(r"\b([A-Z][A-Z0-9_]*-\d+)\b")
 
 DONE_CATEGORIES = {"done", "closed", "complete", "completed"}
 DONE_STATUSES = {"closed", "done", "resolved", "released"}
+
+
+def is_docs_team(team: str) -> bool:
+    """True for bugs assigned to the RHDH Documentation team."""
+    return (team or "").strip().casefold() == DOCS_TEAM.casefold()
 
 
 def as_text(value: Any) -> str:
@@ -395,12 +404,41 @@ class Ticket:
     affects_versions_ambiguous: bool = False
     customer_fields_complete: bool = False
     former_keys: List[str] = field(default_factory=list)
+    story_points: Optional[float] = None
 
     @property
     def search_text(self) -> str:
         return "\n".join(
             [self.summary, self.description, *[comment.body for comment in self.comments]]
         )
+
+
+def _as_float(value: Any) -> Optional[float]:
+    """Parse a Jira number or numeric string; anything else stays unknown."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value.strip())
+        except ValueError:
+            return None
+    return None
+
+
+def _story_points(
+    payload: Dict[str, Any], field_names: Optional[Dict[str, str]]
+) -> Optional[float]:
+    """Read story points by resolved name, never a guessed tenant field id."""
+    direct = _first(payload, "storyPoints", "story_points", "storypoints")
+    if direct is not None:
+        return _as_float(direct)
+    if field_names:
+        for field_id, name in field_names.items():
+            if str(name).strip().casefold() == "story points" and field_id in payload:
+                return _as_float(payload[field_id])
+    return None
 
 
 def _former_keys(issue: Dict[str, Any], payload: Dict[str, Any], key: str) -> List[str]:
@@ -512,6 +550,7 @@ def normalize_issue(issue: Dict[str, Any], field_names: Optional[Dict[str, str]]
         is_done=is_done,
         raw=issue,
         former_keys=_former_keys(issue, payload, key),
+        story_points=_story_points(payload, field_names),
     )
     if ticket.assignee.lower() in ("unassigned", "none"):
         ticket.assignee = ""

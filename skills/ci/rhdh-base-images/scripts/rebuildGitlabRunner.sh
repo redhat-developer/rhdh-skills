@@ -17,28 +17,35 @@
 
 set -euo pipefail
 
-RHDH_CHECKOUT=""
+RHDH_CHECKOUT="${RHDH_CHECKOUT:-}"
 BUILDER_REPO="quay.io/rhdh/plugin-catalog-builder-rhel10"
 RUNNER_REPO="quay.io/rhdh/gitlab-runner"
+CATALOG_CHECKOUT="${RHDH_PLUGIN_CATALOG_CHECKOUT:-}"
 STREAM=""
 BUILDER_TAG=""
 BUILDER_DIGEST=""
 DATED_TAG=""
 DO_PUSH=0
 EXPIRES="150d"
-declare -a CI_CHECKOUTS=()
 
 usage() {
   cat <<EOF
-Usage: $0 --rhdh /path/to/rhdh -b main|release-2.Y [OPTIONS]
+Usage: $0 --rhdh /path/to/rhdh --catalog /path/to/rhdh-plugin-catalog -b main|release-2.Y [OPTIONS]
 
-Rebuild the gitlab-runner image for one RHDH stream and optionally re-pin
-.gitlab-ci.yml files to the new dated tag.
+Both paths can be omitted when discoverable: RHDH_CHECKOUT / RHDH_PLUGIN_CATALOG_CHECKOUT
+env vars, running from inside an rhdh checkout, or a rhdh-plugin-catalog* sibling
+of the rhdh checkout. Explicit flags always win.
+
+Rebuild the gitlab-runner image for one RHDH stream and re-pin the dated
+runner tag in BOTH repos' .gitlab-ci.yml (both repos pin the runner, so
+they are always re-pinned together).
 
 Required:
   --rhdh PATH       rhdh checkout (holds build/containerfiles/gitlab-runner.Containerfile)
-  -b, --branch SEL  stream branch: main or release-2.Y (rhdh and rhdh-plugin-catalog
-                    must both have this branch checked out when --bump-ci is used)
+  --catalog PATH    rhdh-plugin-catalog checkout (build/containerfiles/builder.Containerfile
+                    is used for version auto-detect; its .gitlab-ci.yml is re-pinned)
+  -b, --branch SEL  stream branch: main or release-2.Y (both checkouts must
+                    have this branch checked out)
 
 Options:
   --builder-tag TAG  published builder tag to build from, e.g. 2.1-10;
@@ -50,8 +57,6 @@ Options:
                      default: read version="X.Y" from the plugin-catalog
                      builder.Containerfile on the branch, when --catalog is given
   --catalog PATH     rhdh-plugin-catalog checkout, used to auto-detect --version
-  --bump-ci PATH     rhdh-plugin-catalog and/or rhdh checkout(s) whose .gitlab-ci.yml
-                     image: line should be re-pinned to the new dated tag; repeatable
   --push             push the built tags (default: build locally only)
   --expires D        quay.expires-after label (default: ${EXPIRES})
   --no-open          do not open the quay tag pages in a browser when done
@@ -91,7 +96,6 @@ while [[ $# -gt 0 ]]; do
     '--builder-repo') BUILDER_REPO="$2"; shift 1;;
     '--version') STREAM_VERSION="$2"; shift 1;;
     '--catalog') CATALOG_CHECKOUT="$2"; shift 1;;
-    '--bump-ci') CI_CHECKOUTS+=("$2"); shift 1;;
     '--push') DO_PUSH=1;;
     '--expires') EXPIRES="$2"; shift 1;;
     '--no-open') NO_OPEN=1;;
@@ -102,11 +106,32 @@ while [[ $# -gt 0 ]]; do
   shift 1
 done
 
-[[ -n "$RHDH_CHECKOUT" ]] || { usage; die "--rhdh is required"; }
+# Defaults so a habitual run needs no paths: the RHDH_CHECKOUT and
+# RHDH_PLUGIN_CATALOG_CHECKOUT env vars, then $PWD when it is an rhdh
+# checkout, then a rhdh-plugin-catalog* sibling of the rhdh checkout.
+# Explicit flags always win.
+if [[ -z "${RHDH_CHECKOUT:-}" ]] && [[ -f "$PWD/build/containerfiles/gitlab-runner.Containerfile" ]]; then
+  RHDH_CHECKOUT="$PWD"
+fi
+if [[ -z "${CATALOG_CHECKOUT:-}" ]]; then
+  if [[ -n "${RHDH_CHECKOUT:-}" ]]; then
+    for sibling in "$(dirname "$RHDH_CHECKOUT")"/rhdh-plugin-catalog*; do
+      if [[ -f "$sibling/build/containerfiles/builder.Containerfile" ]]; then
+        CATALOG_CHECKOUT="$sibling"
+        break
+      fi
+    done
+  fi
+fi
+
+[[ -n "$RHDH_CHECKOUT" ]] || { usage; die "--rhdh is required (or run from an rhdh checkout, or set RHDH_CHECKOUT)"; }
 [[ -n "$STREAM" ]] || { usage; die "-b main|release-2.Y is required"; }
 [[ -d "$RHDH_CHECKOUT/build/containerfiles" ]] || die "not an rhdh checkout: $RHDH_CHECKOUT"
 CONTAINERFILE="$RHDH_CHECKOUT/build/containerfiles/gitlab-runner.Containerfile"
 [[ -f "$CONTAINERFILE" ]] || die "missing $CONTAINERFILE"
+[[ -n "$CATALOG_CHECKOUT" ]] || { usage; die "--catalog /path/to/rhdh-plugin-catalog is required (both repos pin the runner and are re-pinned together; or set RHDH_PLUGIN_CATALOG_CHECKOUT, or place the checkout next to the rhdh one)"; }
+[[ -f "$CATALOG_CHECKOUT/build/containerfiles/builder.Containerfile" ]] \
+  || die "not an rhdh-plugin-catalog checkout: $CATALOG_CHECKOUT (missing build/containerfiles/builder.Containerfile)"
 
 command -v skopeo >/dev/null 2>&1 || die "skopeo is required"
 command -v podman >/dev/null 2>&1 || die "podman is required"
@@ -124,11 +149,6 @@ fi
 
 # Guard: every checkout must be on the stream branch so edits land in the right place.
 for co in "$RHDH_CHECKOUT" "${CATALOG_CHECKOUT:-}"; do
-  [[ -d "$co" ]] || continue
-  branch=$(git -C "$co" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "?")
-  [[ "$branch" == "$STREAM" ]] || die "$co is on branch '$branch', not '$STREAM'; check out the stream branch first"
-done
-for co in "${CI_CHECKOUTS[@]}"; do
   [[ -d "$co" ]] || continue
   branch=$(git -C "$co" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "?")
   [[ "$branch" == "$STREAM" ]] || die "$co is on branch '$branch', not '$STREAM'; check out the stream branch first"
@@ -184,8 +204,8 @@ else
   log "not pushing (pass --push to publish)"
 fi
 
-# Re-pin .gitlab-ci.yml in the named checkouts.
-for co in "${CI_CHECKOUTS[@]}"; do
+# Re-pin .gitlab-ci.yml in both repos' checkouts.
+for co in "$RHDH_CHECKOUT" "$CATALOG_CHECKOUT"; do
   ci="$co/.gitlab-ci.yml"
   [[ -f "$ci" ]] || die "no .gitlab-ci.yml in $co"
   # Match the bare stream tag and any per-build derivative of it (dated
@@ -204,6 +224,15 @@ for co in "${CI_CHECKOUTS[@]}"; do
     out "ci|${ci}|SKIPPED (no image: ${RUNNER_REPO}:${STREAM_VERSION} line; check manually)"
   fi
 done
+
+# Guard: a SKIPPED checkout above means its pin did not advance; refuse to
+# end the run with rhdh and rhdh-plugin-catalog disagreeing on the runner tag.
+if [[ -z "${DRYRUN:-}" ]]; then
+  for co in "$RHDH_CHECKOUT" "$CATALOG_CHECKOUT"; do
+    grep -q "image: ${RUNNER_REPO}:${DATED_TAG}" "$co/.gitlab-ci.yml" \
+      || die "$co was not re-pinned to ${DATED_TAG}; fix its image: line so both repos agree on the runner tag"
+  done
+fi
 
 log "done. dated tag: ${DATED_TAG}"
 out "summary|builder=${BUILDER_TAG}@${BUILDER_DIGEST}|runner=${DATED_TAG}"

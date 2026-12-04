@@ -784,16 +784,22 @@ rhdh_nodejs_builder_image() {
         | grep -v minimal | head -1 | awk '{print $2}'
 }
 
-# Container-free node version: extract the image's rpmdb the same way
-# rpm-lockfile-prototype does (skopeo copy to a dir: layout, untar the known
-# rpmdb locations from every layer in manifest order) and query it with the
-# local rpm. CI runner pods cannot start any container (crun: mount proc:
-# Permission denied, RHIDP-18915), so this is the primary source and the
-# podman path below stays only as a fallback for runtime-capable hosts.
-node_version_from_image_rpmdb() {
-    local image="$1" inspect_ref tmp dest dbdir version digest candidate
+# Copy an image to a dir: layout with skopeo and untar the given --wildcards
+# patterns from every layer in manifest order, so later layers overwrite
+# earlier ones, matching how the container filesystem is assembled. Prints the
+# extraction root on success (the caller owns cleanup); returns 1 when the
+# copy or the manifest read fails, cleaning up after itself.
+# CI runner pods cannot start any container (crun: mount proc: Permission
+# denied, RHIDP-18915), so image contents — the node rpmdb, the go-toolset
+# GOROOT — are read this way instead of running a container.
+image_extract_paths() {
+    local image="$1"
+    shift
+    local -a wildcards=("$@")
+    local inspect_ref tmp dest digest
     command -v skopeo >/dev/null 2>&1 || return 1
-    command -v rpm >/dev/null 2>&1 || return 1
+    command -v jq >/dev/null 2>&1 || return 1
+    command -v tar >/dev/null 2>&1 || return 1
     # skopeo rejects tag@digest refs; FROM lines carry digests
     inspect_ref=$(printf '%s' "${image}" | sed -E 's/:[^:@/]+(@sha256:[0-9a-f]+)$/\1/')
     tmp=$(mktemp -d)
@@ -802,14 +808,23 @@ node_version_from_image_rpmdb() {
         rm -rf "${tmp}" "${dest}"
         return 1
     fi
-    # extract in manifest order so later layers overwrite earlier ones,
-    # matching how the container filesystem is assembled
     while IFS= read -r digest; do
         [[ -f "${tmp}/${digest}" ]] || continue
-        tar -xf "${tmp}/${digest}" -C "${dest}" \
-            --wildcards '*var/lib/rpm*' '*usr/lib/sysimage/rpm*' 2>/dev/null || true
+        tar -xf "${tmp}/${digest}" -C "${dest}" --wildcards "${wildcards[@]}" 2>/dev/null || true
     done < <(jq -r '.layers[].digest | split(":")[1]' "${tmp}/manifest.json" 2>/dev/null)
     rm -rf "${tmp}"
+    printf '%s\n' "${dest}"
+}
+
+# Container-free node version: extract the image's rpmdb (see
+# image_extract_paths) and query it with the local rpm. This is the primary
+# source and the podman path below stays only as a fallback for
+# runtime-capable hosts.
+node_version_from_image_rpmdb() {
+    local image="$1" dest dbdir version candidate
+    command -v rpm >/dev/null 2>&1 || return 1
+    dest=$(image_extract_paths "${image}" '*var/lib/rpm*' '*usr/lib/sysimage/rpm*') || return 1
+    [[ -n "${dest}" ]] || return 1
     # ubi10 keeps the rpmdb under usr/lib/sysimage/rpm; ubi9 under var/lib/rpm
     dbdir=""
     for candidate in "${dest}/var/lib/rpm" "${dest}/usr/lib/sysimage/rpm"; do
@@ -972,14 +987,16 @@ update_nvm_releases_readme() {
     local readme="$1"
     local node_version="$2"
     local image="${3:-}"
-    local today
-    today=$(date +%Y/%m/%d)
 
     [[ -f "${readme}" ]] || return 0
 
-    sed -i \
-        -e "s|^As of [0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9], this version is \`v[^']*\`|As of ${today}, this version is \`${node_version}\`|" \
-        -e "s|^The latest RPM is \`v[^']*\`\.|The latest RPM is \`${node_version}\`.|" \
+    # The version line carries no date: a dated line changes on every run and
+    # opens MRs/PRs that only move the date (catalog !1070). "As of the last
+    # commit" changes only when the version changes; the same sed migrates
+    # the legacy dated form on the first fixed run.
+    sed -i -E \
+        -e "s@^As of (the last commit|[0-9]{4}/[0-9]{2}/[0-9]{2}), this version is \`v[^\`]*\`@As of the last commit, this version is \`${node_version}\`@" \
+        -e "s|^The latest RPM is \`v[^\`]*\`\.|The latest RPM is \`${node_version}\`.|" \
         -e "s|^NODE_HEADERS_VERSION=v[0-9].*|NODE_HEADERS_VERSION=${node_version}|" \
         "${readme}"
     # Example `node --version` output in the first code block.
@@ -995,7 +1012,10 @@ nvm_readme_documents_version() {
     local readme="$1"
     local node_version="$2"
     [[ -f "${readme}" ]] || return 1
-    grep -q "this version is \`${node_version}\`" "${readme}" 2>/dev/null
+    # The dated legacy form is always stale: it would rewrite on every run
+    # (catalog !1070), so only the dateless line counts as documenting the
+    # version. This is also what migrates a dated README on the first run.
+    grep -q "As of the last commit, this version is \`${node_version}\`" "${readme}" 2>/dev/null
 }
 
 nvm_readme_documents_image() {
@@ -1525,14 +1545,112 @@ go_version_gte() {
     [[ "$(printf '%s\n%s\n' "${left}" "${right}" | sort -V | tail -n1)" == "${left}" ]]
 }
 
+# Normalize a Go version or pin ("1.26.4", "go1.26", "1.26") to "X.Y".
+# Empty output when the operand is not a go version.
+go_version_minor_line() {
+    local v="${1#go}" major minor _
+    [[ -n "${v}" ]] || return 0
+    IFS=. read -r major minor _ <<< "${v}"
+    [[ -n "${major}" && -n "${minor}" ]] || return 0
+    echo "${major}.${minor}"
+}
+
+# Return 0 when both versions share a major.minor line (go1.26.11, 1.26.0).
+# Accepts optional "go" prefix and Renovate pins ("1.26"). Empty operands
+# never share a line.
+go_version_same_minor() {
+    local left right
+    left=$(go_version_minor_line "${1}")
+    right=$(go_version_minor_line "${2}")
+    [[ -n "${left}" && -n "${right}" && "${left}" == "${right}" ]]
+}
+
+# The repo's declared Go line from Renovate constraints.go ("1.26"), or empty
+# when .github/renovate.json has no pin. Run inside the repo directory.
+go_mod_renovate_go_line() {
+    jq -r '.constraints.go // empty' .github/renovate.json 2>/dev/null
+}
+
+# Set the Renovate constraints.go pin to "X.Y" in .github/renovate.json.
+# Run inside the repo directory; main only (go-version-policy.md TL;DR:
+# Renovate reads the pin from the default branch only).
+write_renovate_go_pin() {
+    local tmp
+    tmp=$(mktemp)
+    jq --arg go "$1" '.constraints.go = $go' .github/renovate.json > "${tmp}" \
+        && mv "${tmp}" .github/renovate.json
+}
+
+# Extract the go-toolset image's GOROOT without a container runtime (see
+# image_extract_paths): untar usr/lib/golang and hand the tree to go mod tidy,
+# which runs it natively because CI runner pods cannot start any container
+# (crun: mount `proc` to `proc`: Permission denied, RHIDP-18915). Prints the
+# extracted root directory on success; the caller owns cleanup.
+go_toolchain_root_from_image() {
+    local image="$1" dest
+    # RHEL go-toolset installs the toolchain under /usr/lib/golang
+    dest=$(image_extract_paths "${image}" '*usr/lib/golang*') || return 1
+    [[ -n "${dest}" ]] || return 1
+    if [[ ! -x "${dest}/usr/lib/golang/bin/go" ]]; then
+        rm -rf "${dest}"
+        return 1
+    fi
+    printf '%s\n' "${dest}"
+}
+
 # Run `go mod tidy` with the toolset image's Go, so go.mod and go.sum agree
-# after a directive edit. Uses the invoking uid with caches under /tmp, so the
-# checkout keeps its ownership. Returns non-zero when no container runtime is
-# available; the caller then restores go.mod / go.sum instead of committing an
-# untidied module.
+# after a directive edit. Prefers the container-free path above (CI runner
+# pods cannot start containers, RHIDP-18915); falls back to running tidy in
+# the toolset container on hosts that can. Returns non-zero when neither
+# path works; the caller then restores go.mod / go.sum instead of committing
+# an untidied module.
 go_mod_tidy() {
+    # go mod tidy with cold caches downloads the whole module graph, so one
+    # transient proxy error (proxy.golang.org stream errors on large zips)
+    # must not cost the component its bump: retry, and keep the output for
+    # the job log when every attempt fails (RHIDP-18915).
     local image="$1"
     local repo_dir="$2"
+    local attempt tidy_log
+    for attempt in 1 2 3; do
+        tidy_log=$(mktemp)
+        if go_mod_tidy_once "${image}" "${repo_dir}" > "${tidy_log}" 2>&1; then
+            rm -f "${tidy_log}"
+            return 0
+        fi
+        if [[ ${attempt} -lt 3 ]]; then
+            log "Go toolchain: go mod tidy failed (attempt ${attempt}); retrying after 10s"
+            sed -e 's/^/    /' "${tidy_log}" | tail -n 3
+            rm -f "${tidy_log}"
+            sleep 10
+        else
+            log "Go toolchain: go mod tidy failed after ${attempt} attempts; last output:"
+            sed -e 's/^/    /' "${tidy_log}" | head -n 20
+            rm -f "${tidy_log}"
+            return 1
+        fi
+    done
+}
+
+go_mod_tidy_once() {
+    local image="$1"
+    local repo_dir="$2"
+    local extract_root
+    extract_root=$(go_toolchain_root_from_image "${image}") || extract_root=""
+    if [[ -n "${extract_root}" ]]; then
+        local goroot="${extract_root}/usr/lib/golang"
+        # GOTOOLCHAIN=local: never download another toolchain; go.mod already
+        # pins this image's version. Caches stay under /tmp, and the invoking
+        # uid keeps the checkout's ownership (no userns mapping needed).
+        if ( cd "${repo_dir}" && \
+             GOROOT="${goroot}" GOTOOLCHAIN=local HOME=/tmp \
+             GOCACHE=/tmp/go-cache GOPATH=/tmp/go-pkg \
+             "${goroot}/bin/go" mod tidy ); then
+            rm -rf "${extract_root}"
+            return 0
+        fi
+        rm -rf "${extract_root}"
+    fi
     local runner=podman
     command -v podman >/dev/null 2>&1 || runner=docker
     command -v "${runner}" >/dev/null 2>&1 || return 1
@@ -1579,8 +1697,9 @@ update_operator_go_mod() {
         return 0
     fi
 
-    if ! command -v podman >/dev/null 2>&1 && ! command -v docker >/dev/null 2>&1; then
-        status_fail "${kind}" "${branch}" go "Go toolchain: podman or docker required; skipping go.mod update"
+    if ! command -v podman >/dev/null 2>&1 && ! command -v docker >/dev/null 2>&1 \
+        && ! command -v skopeo >/dev/null 2>&1; then
+        status_fail "${kind}" "${branch}" go "Go toolchain: podman, docker or skopeo required; skipping go.mod update"
         return 0
     fi
 
@@ -1604,6 +1723,29 @@ update_operator_go_mod() {
     # (for example from Renovate) is valid in Konflux local-toolchain mode.
     # The go directive moves on main only; on a release branch the gap to the
     # image is expected and only the toolchain directive follows the image.
+
+    # The Go line rules follow rhdh-operator docs/go-version-policy.md (see
+    # its TL;DR). On main the go directive tracks the go-toolset image and the
+    # Renovate pin (.github/renovate.json constraints.go, for example "1.26")
+    # must match it — a minor bump on main updates both in the same commit.
+    # On a release-* branch the go directive is frozen and the toolchain never
+    # crosses the Go line: the cap is the newer of the Renovate pin and the
+    # current go directive (RHIDP-18915). Hermeto resolves gomod dependencies
+    # against the branch's go line and rejects a newer-minor toolchain
+    # ("Required/recommended Go toolchain version 'x' is not supported yet"),
+    # and Renovate itself pins golang-version to patch updates within
+    # constraints.go. The cap also implements the exception path: when a
+    # security fix raises a release branch's go line (and the pin with it),
+    # later runs keep aligning the toolchain to patch releases of that new,
+    # larger line — otherwise the .y value never moves on a release branch.
+    local cap_line renovate_line
+    cap_line=$(go_version_minor_line "${current_go}")
+    renovate_line=$(go_version_minor_line "$(go_mod_renovate_go_line)")
+    if [[ -n "${renovate_line}" ]] && { [[ -z "${cap_line}" ]] || \
+        [[ "$(printf '%s\n%s\n' "${cap_line}" "${renovate_line}" | sort -V | tail -n1)" == "${renovate_line}" ]]; }; then
+        cap_line="${renovate_line}"
+    fi
+
     if go_directive_bump_allowed "${branch}"; then
         if [[ -z "${current_go}" ]] || ! go_version_gte "${current_go}" "${go_lang}"; then
             bump_go=1
@@ -1611,8 +1753,42 @@ update_operator_go_mod() {
     elif [[ -n "${current_go}" ]] && ! go_version_gte "${current_go}" "${go_lang}"; then
         log "Go toolchain: keeping go ${current_go} on ${branch} (go directive is main-only; toolchain only)"
     fi
+
+    local expected_go="${current_go}"
+    if [[ ${bump_go} -eq 1 ]]; then
+        expected_go="${go_lang}"
+    fi
+
+    # On main the toolchain follows the (possibly just-bumped) go directive;
+    # on a release branch it stays within the cap — the newer of the Renovate
+    # pin and the frozen go directive. Patch releases within the line are how
+    # the branch keeps standard-library security fixes; when the image's Go
+    # is a newer minor than the allowed line, keep the toolchain pin and let
+    # the Dockerfile FROM bump ship alone.
+    local toolchain_line="${expected_go}"
+    if ! go_directive_bump_allowed "${branch}"; then
+        toolchain_line="${cap_line}"
+    fi
     if [[ -z "${current_plain}" ]] || ! go_version_gte "${current_plain}" "${go_full}"; then
-        bump_toolchain=1
+        if go_version_same_minor "${toolchain_line}" "${go_full}"; then
+            bump_toolchain=1
+        else
+            log "Go toolchain: not bumping toolchain on ${branch} (image go${go_full} crosses the Go line ${toolchain_line}; the .y value never moves on a release branch; RHIDP-18915)"
+        fi
+    fi
+
+    # On main the Renovate pin must equal the go directive's minor, so a minor
+    # bump includes .github/renovate.json constraints.go in the same commit.
+    # This also repairs a pin left behind by an earlier bump (go 1.27.0 + pin
+    # "1.26"). Release branches never edit the pin: Renovate reads it from
+    # the default branch only (go-version-policy.md TL;DR).
+    local bump_pin=0
+    if go_directive_bump_allowed "${branch}" && [[ -f .github/renovate.json ]]; then
+        local wanted_line
+        wanted_line=$(go_version_minor_line "${expected_go}")
+        if [[ -n "${wanted_line}" && "${renovate_line}" != "${wanted_line}" ]]; then
+            bump_pin=1
+        fi
     fi
 
     # On main the pin must equal the go directive, so it moves with it. This also
@@ -1628,7 +1804,7 @@ update_operator_go_mod() {
         fi
     fi
 
-    if [[ ${bump_go} -eq 0 && ${bump_toolchain} -eq 0 && ${bump_godebug} -eq 0 ]]; then
+    if [[ ${bump_go} -eq 0 && ${bump_toolchain} -eq 0 && ${bump_godebug} -eq 0 && ${bump_pin} -eq 0 ]]; then
         if [[ "${current_plain}" == "${go_full}" ]]; then
             log "Go toolchain: already aligned with go${go_full}"
         else
@@ -1636,11 +1812,6 @@ update_operator_go_mod() {
         fi
         popd >/dev/null
         return 0
-    fi
-
-    local expected_go="${current_go}"
-    if [[ ${bump_go} -eq 1 ]]; then
-        expected_go="${go_lang}"
     fi
 
     local changes=""
@@ -1653,14 +1824,20 @@ update_operator_go_mod() {
     if [[ ${bump_godebug} -eq 1 ]]; then
         changes="${changes} godebug default=$(go_mod_godebug_default "${expected_go}")"
     fi
+    if [[ ${bump_pin} -eq 1 ]]; then
+        changes="${changes} renovate constraints.go $(go_version_minor_line "${expected_go}")"
+    fi
     log "Go toolchain: updating go.mod (${changes# }) (forward only)"
     write_go_mod_versions "${go_lang}" "${go_full}" "${bump_go}" "${bump_toolchain}" "${bump_godebug}"
+    if [[ ${bump_pin} -eq 1 ]]; then
+        write_renovate_go_pin "$(go_version_minor_line "${expected_go}")"
+    fi
 
     # go.mod and go.sum must agree after a directive edit, so tidy before the
     # commit and refuse to push a module that could not be tidied.
     if ! go_mod_tidy "${image}" "${repo_dir}"; then
         log "Go toolchain: go mod tidy failed; restoring go.mod / go.sum"
-        git checkout -- go.mod go.sum 2>/dev/null || true
+        git checkout -- go.mod go.sum .github/renovate.json 2>/dev/null || true
         status_fail "${kind}" "${branch}" go "Go toolchain: go mod tidy failed after editing go.mod"
         popd >/dev/null
         return 0
@@ -1673,13 +1850,17 @@ update_operator_go_mod() {
     post_go=$(grep -E '^go ' go.mod 2>/dev/null | awk '{print $2}' || true)
     if [[ -n "${expected_go}" && "${post_go}" != "${expected_go}" ]]; then
         log "Go toolchain: go mod tidy moved the go directive to ${post_go}; restoring go.mod / go.sum"
-        git checkout -- go.mod go.sum 2>/dev/null || true
+        git checkout -- go.mod go.sum .github/renovate.json 2>/dev/null || true
         status_fail "${kind}" "${branch}" go "Go toolchain: go mod tidy changed the go directive from ${expected_go} to ${post_go}"
         popd >/dev/null
         return 0
     fi
 
-    commit_push_paths "${branch}" "chore: align go.mod with ${image%%:*} go${go_full} [skip-build]" go.mod go.sum
+    local -a mod_paths=(go.mod go.sum)
+    if [[ ${bump_pin} -eq 1 ]]; then
+        mod_paths+=(.github/renovate.json)
+    fi
+    commit_push_paths "${branch}" "chore: align go.mod with ${image%%:*} go${go_full} [skip-build]" "${mod_paths[@]}"
     popd >/dev/null
 }
 

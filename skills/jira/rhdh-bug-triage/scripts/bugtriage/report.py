@@ -15,9 +15,10 @@ from typing import Any, Dict, List, Optional
 from .model import Ticket
 from .policy import CLOSE_ACTIONS, Packet, investigation_outcome
 
-DRY_RUN_BANNER = (
-    "**Dry run.** Nothing was posted, transitioned, linked, or written to Jira. "
-    "No bugs were closed and no PRs were created. Comments below are previews, not posting receipts."
+DRAFT_BANNER = (
+    "**Draft stage.** Nothing has been posted, transitioned, linked, or written to Jira yet. "
+    "No bugs were closed and no PRs were created. The comments below are the exact bodies to "
+    "deliver; a run asked to stay read-only stops here."
 )
 
 
@@ -30,8 +31,8 @@ def _delivery(packet: Packet) -> List[str]:
     if not plan:
         return []
     plain_status = {
-        "propose": "ready for a human to review and post",
-        "review_required": "on hold until someone checks the ticket's past comments",
+        "propose": "ready to deliver in this run, through the gate",
+        "review_required": "on hold until the ticket's past comments are checked",
         "suppress": "not repeated — the same advice was already given earlier",
     }.get(plan["status"], plan["status"])
     return [f"**Posting this comment:** {plain_status} — {plan['reason']}", ""]
@@ -78,7 +79,7 @@ def render_report(
     lines = [
         f"# RHDH bug triage — {as_of.date().isoformat()}",
         "",
-        DRY_RUN_BANNER,
+        DRAFT_BANNER,
         "",
         "Every bug we reviewed appears below, including the ones where a check could not be finished. "
         "A draft comment is not permission to post it. Suppressed drafts (advice already given earlier) "
@@ -291,7 +292,7 @@ def render_manifest(
             "customerLinked": sum(bool(p.customer_signals) for p in packets),
         },
         "writes": [],
-        "writePolicy": "dry-run comment previews only; no Jira mutations, closures, PRs or backports",
+        "writePolicy": "local drafts and verified proposals only; Jira comments and fields, PRs, backports and attachments are delivered by the workflow's delivery step, or withheld when the run is asked to stay read-only",
     }
 
 

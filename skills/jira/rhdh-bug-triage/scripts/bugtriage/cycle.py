@@ -1,4 +1,4 @@
-"""Resume unfinished work or reserve the oldest eligible bugs from Jira."""
+"""Resume unfinished work or reserve the next eligible bugs from Jira."""
 
 import fcntl
 import hashlib
@@ -8,12 +8,12 @@ import re
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
-from .jira import export_from_acli, search_acli
+from .jira import export_from_acli, search_priority_ordered_bug_keys
 from .model import DEFAULT_SAMPLE_SIZE, normalize_export
 from .report import now_iso
 from .review_queue import batch_counts, exclusion_lines
-from .run import RunError, build_sample_manifest, default_jql, parse_as_of
-from .selection import SelectionConfig
+from .run import RunError, build_sample_manifest, parse_as_of
+from .selection import SelectionConfig, bug_priority_jqls
 
 
 def _publish(path, data):
@@ -185,11 +185,13 @@ def _resume(root, private, release, source, field_names):
     else:
         if first.exists():
             raise RunError("supply the original --inventory when adopting an existing review")
-        jql = default_jql()
+        jql = "priority-ordered partitions: " + " ; ".join(
+            partition for partition, _ in bug_priority_jqls()
+        )
         data = json.dumps(
             {
                 "project": "RHDHBUGS",
-                "keys": [row["key"] for row in search_acli(jql, fields="key,status")],
+                "keys": search_priority_ordered_bug_keys(),
                 "jql": jql,
                 "observedAt": now_iso(),
             },
@@ -238,13 +240,14 @@ def _resume(root, private, release, source, field_names):
         if not _finished(review, batch, digest, bool(source)):
             break
     else:
-        # Jira orders the full eligible list, so a newly eligible older issue
-        # goes ahead of newer work. A ticket leaving this query releases the
-        # local hold; if it later returns it can be reviewed again.
+        # The live list carries the priority order, so a newly eligible
+        # high-priority or customer-labelled issue takes its tier's place.
+        # A ticket leaving this query releases the local hold; if it later
+        # returns it can be reviewed again.
         if new_inventory and not queue["batches"]:
             live = keys
         else:
-            live = [row["key"] for row in search_acli(default_jql(), fields="key,status")]
+            live = search_priority_ordered_bug_keys()
         if len(set(live)) != len(live) or not all(re.fullmatch(r"RHDHBUGS-\d+", k) for k in live):
             raise RunError("invalid live queue")
         held = set(queue["held"]).intersection(live)

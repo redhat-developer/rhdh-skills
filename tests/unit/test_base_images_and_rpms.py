@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -416,6 +417,30 @@ class TestBaseImagesAndRpmsScript:
         # digest is stripped: the README examples carry tag-only refs
         assert "@sha256" not in updated
         assert "v24.22.3" in updated
+        # the dated legacy line migrates to the dateless form
+        assert "As of the last commit, this version is `v24.22.3`" in updated
+        assert "2026/10/01" not in updated
+
+    def test_update_nvm_releases_readme_is_idempotent(self, tmp_path: Path) -> None:
+        """A dateless README with the current version rewrites to no diff (!1070)."""
+        function = _extract_bash_function(MAIN_SCRIPT, "update_nvm_releases_readme")
+        readme = tmp_path / "README.adoc"
+        original = (
+            "As of the last commit, this version is `v24.22.3`\nThe latest RPM is `v24.22.3`.\n"
+        )
+        readme.write_text(original, encoding="utf-8")
+        result = subprocess.run(
+            [
+                "bash",
+                "-c",
+                f"cd {tmp_path} && {function}\nupdate_nvm_releases_readme README.adoc v24.22.3",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        assert readme.read_text(encoding="utf-8") == original
 
     def test_update_nvm_releases_readme_without_image_keeps_tags(self, tmp_path: Path) -> None:
         """No image passed (legacy callers): example tags stay untouched."""
@@ -440,6 +465,7 @@ class TestBaseImagesAndRpmsScript:
         updated = readme.read_text(encoding="utf-8")
         assert "ubi9/nodejs-22:9.6-123" in updated
         assert "v22.6.0" in updated
+        assert "As of the last commit, this version is `v22.6.0`" in updated
 
     def test_nvm_readme_documents_image_detects_stale_tag(self, tmp_path: Path) -> None:
         """A README pinned to an old UBI tag is stale even when the node version matches."""
@@ -465,6 +491,25 @@ class TestBaseImagesAndRpmsScript:
                 check=False,
             )
             assert result.returncode == expected, result.stderr
+        # The dated legacy form is stale for the version check: it rewrites on
+        # every run (!1070), so only the dateless line counts.
+        result = subprocess.run(
+            [
+                "bash",
+                "-c",
+                f"cd {tmp_path} && {version_fn}\n"
+                "nvm_readme_documents_version README.adoc v24.22.3; exit $?",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 1, result.stderr
+        readme.write_text(
+            "podman run registry.access.redhat.com/ubi10/nodejs-24:10.2-1794203173\n"
+            "As of the last commit, this version is `v24.22.3`\n",
+            encoding="utf-8",
+        )
         result = subprocess.run(
             [
                 "bash",
@@ -840,6 +885,44 @@ class TestBaseImagesAndRpmsScript:
         script = MAIN_SCRIPT.read_text(encoding="utf-8")
         assert "will not downgrade" in script
 
+    def test_skill_caps_toolchain_at_renovate_go_pin(self) -> None:
+        """The toolchain never crosses the renovate go pin (RHIDP-18915)."""
+        skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+        assert "Respect the Renovate Go pin" in skill
+        assert "`constraints.go`" in skill
+        assert "docs/go-version-policy.md#tldr" in skill
+        repos = (SKILL_DIR / "references" / "repos.md").read_text(encoding="utf-8")
+        assert "never raise `go` or `toolchain` past it on a release branch" in repos
+        assert "docs/go-version-policy.md#tldr" in repos
+        workflow = (SKILL_DIR / "workflows" / "update-base-images.md").read_text(encoding="utf-8")
+        assert "Never bump `toolchain` across a Go minor" in workflow
+        assert "Go line — the Renovate pin, respected on every branch" in workflow
+        assert "docs/go-version-policy.md#tldr" in workflow
+        script = MAIN_SCRIPT.read_text(encoding="utf-8")
+        assert "go_version_same_minor " in script
+        assert "$(go_mod_renovate_go_line)" in script
+        # The gates must sit inside the bump decision, not beside it.
+        decision = script.split("bump_toolchain=1", 1)[0]
+        assert "go_version_same_minor" in decision
+        assert "go_mod_renovate_go_line" in decision
+
+    def test_skill_moves_renovate_pin_with_main_go_bumps(self) -> None:
+        """A .y bump on main carries the renovate pin in the same commit."""
+        skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+        assert "pin in the same commit" in skill
+        workflow = (SKILL_DIR / "workflows" / "update-base-images.md").read_text(encoding="utf-8")
+        assert "updates the pin in the same commit" in workflow
+        script = MAIN_SCRIPT.read_text(encoding="utf-8")
+        assert "write_renovate_go_pin " in script
+        assert "mod_paths+=(.github/renovate.json)" in script
+
+    def test_skill_documents_release_exception_path(self) -> None:
+        """An exception-raised release go line keeps receiving patch updates."""
+        repos = (SKILL_DIR / "references" / "repos.md").read_text(encoding="utf-8")
+        assert "when an exception raises the line (1.26 → 1.27.1)" in repos
+        workflow = (SKILL_DIR / "workflows" / "update-base-images.md").read_text(encoding="utf-8")
+        assert "later weekly runs then align `toolchain` to patch releases" in workflow
+
     def test_catalog_git_branch_for_maps_release_line(self) -> None:
         function = _extract_bash_function(MAIN_SCRIPT, "catalog_git_branch_for")
         cases = (
@@ -1086,6 +1169,249 @@ class TestGoVersionGte:
         assert self._gte("", "1.26.5") == 1
 
 
+class TestGoVersionSameMinor:
+    """The toolchain never crosses the renovate go pin (RHIDP-18915)."""
+
+    @staticmethod
+    def _same_minor(left: str, right: str) -> int:
+        helpers = (
+            _extract_bash_function(MAIN_SCRIPT, "go_version_minor_line")
+            + "\n"
+            + _extract_bash_function(MAIN_SCRIPT, "go_version_same_minor")
+        )
+        quoted_left = "''" if left == "" else left
+        quoted_right = "''" if right == "" else right
+        result = subprocess.run(
+            ["bash", "-c", f"{helpers}\ngo_version_same_minor {quoted_left} {quoted_right}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return result.returncode
+
+    def test_same_minor_patch_gap_shares_line(self) -> None:
+        assert self._same_minor("go1.26.11", "1.26.0") == 0
+
+    def test_equal_shares_line(self) -> None:
+        assert self._same_minor("1.26.5", "1.26.5") == 0
+
+    def test_renovate_pin_matches_patch_versions(self) -> None:
+        assert self._same_minor("1.26", "go1.26.11") == 0
+
+    def test_cross_minor_does_not_share_line(self) -> None:
+        assert self._same_minor("go1.27.4", "1.26.0") == 1
+
+    def test_renovate_pin_rejects_newer_minor(self) -> None:
+        assert self._same_minor("1.26", "go1.27.4") == 1
+
+    def test_major_gap_does_not_share_line(self) -> None:
+        assert self._same_minor("2.0.0", "1.26.0") == 1
+
+    def test_empty_never_shares_line(self) -> None:
+        assert self._same_minor("", "1.26.0") == 1
+
+
+class TestGoModRenovateGoLine:
+    """The renovate constraints.go pin is the repo's declared go line."""
+
+    @staticmethod
+    def _go_line(tmp_path: Path, renovate_json: str) -> str:
+        helpers = _extract_bash_function(MAIN_SCRIPT, "go_mod_renovate_go_line")
+        (tmp_path / ".github").mkdir()
+        (tmp_path / ".github" / "renovate.json").write_text(renovate_json, encoding="utf-8")
+        result = subprocess.run(
+            ["bash", "-c", f"cd {tmp_path} && {helpers}\ngo_mod_renovate_go_line"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return result.stdout.strip()
+
+    def test_reads_constraints_go(self, tmp_path: Path) -> None:
+        assert self._go_line(tmp_path, '{"constraints": {"go": "1.26"}}') == "1.26"
+
+    def test_empty_when_no_pin(self, tmp_path: Path) -> None:
+        assert self._go_line(tmp_path, '{"constraints": {}}') == ""
+
+    def test_empty_when_no_renovate_file(self, tmp_path: Path) -> None:
+        result = subprocess.run(
+            [
+                "bash",
+                "-c",
+                (
+                    _extract_bash_function(MAIN_SCRIPT, "go_mod_renovate_go_line")
+                    + f"\ncd {tmp_path} && go_mod_renovate_go_line"
+                ),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.stdout.strip() == ""
+
+
+class TestWriteRenovateGoPin:
+    """A main-branch go bump rewrites constraints.go, preserving the rest."""
+
+    def test_rewrites_pin_and_keeps_other_keys(self, tmp_path: Path) -> None:
+        function = _extract_bash_function(MAIN_SCRIPT, "write_renovate_go_pin")
+        (tmp_path / ".github").mkdir()
+        (tmp_path / ".github" / "renovate.json").write_text(
+            '{"constraints": {"go": "1.26"}, "labels": ["kind/dependency upgrade"]}',
+            encoding="utf-8",
+        )
+        result = subprocess.run(
+            [
+                "bash",
+                "-c",
+                f"cd {tmp_path} && {function}\nwrite_renovate_go_pin 1.27",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        data = json.loads((tmp_path / ".github" / "renovate.json").read_text(encoding="utf-8"))
+        assert data["constraints"]["go"] == "1.27"
+        assert data["labels"] == ["kind/dependency upgrade"]
+
+
+class TestGoModTidyContainerFree:
+    """go mod tidy must work where no container can start (RHIDP-18915)."""
+
+    IMAGE = "registry.access.redhat.com/ubi10/go-toolset:10.3-1796214065@sha256:8ebb0f0f"
+
+    @staticmethod
+    def _install_fake_skopeo(bin_dir: Path, layer_tar: Path, digest: str = "golayer") -> None:
+        """A skopeo stub whose `copy ... dir:DEST` materializes a dir: layout."""
+        skopeo = bin_dir / "skopeo"
+        skopeo.write_text(
+            "#!/usr/bin/env bash\n"
+            'dest="${@: -1}"\n'
+            '[[ "${dest}" == dir:* ]] || exit 1\n'
+            'dest="${dest#dir:}"\n'
+            'mkdir -p "${dest}"\n'
+            'printf \'{"schemaVersion":2,"layers":[{"digest":"sha256:' + digest + "\"}]}\\n'"  # noqa: E501
+            '  > "${dest}/manifest.json"\n'
+            f"cp '{layer_tar}' \"${{dest}}/{digest}\"\n",
+            encoding="utf-8",
+        )
+        skopeo.chmod(0o755)
+
+    @staticmethod
+    def _make_golang_layer(root: Path) -> Path:
+        """Layer tarball carrying a stub /usr/lib/golang/bin/go."""
+        goroot = root / "usr/lib/golang/bin"
+        goroot.mkdir(parents=True)
+        go_bin = goroot / "go"
+        go_bin.write_text(
+            '#!/usr/bin/env bash\necho "goroot=$GOROOT cwd=$(pwd) args=$*" > "$GO_MARKER"\n',
+            encoding="utf-8",
+        )
+        go_bin.chmod(0o755)
+        layer = root.parent / "layer.tar"
+        subprocess.run(
+            ["tar", "-cf", str(layer), "-C", str(root), "usr"],
+            check=True,
+        )
+        return layer
+
+    def test_go_toolchain_root_from_image_extracts_goroot(self, tmp_path: Path) -> None:
+        function = (
+            _extract_bash_function(MAIN_SCRIPT, "image_extract_paths")
+            + "\n"
+            + (_extract_bash_function(MAIN_SCRIPT, "go_toolchain_root_from_image"))
+        )
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        layer = self._make_golang_layer(tmp_path / "layer-root")
+        self._install_fake_skopeo(bin_dir, layer)
+        result = subprocess.run(
+            [
+                "bash",
+                "-c",
+                f"{function}\ngo_toolchain_root_from_image '{self.IMAGE}'",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={**_clean_rhdh_env(), "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"},
+        )
+        assert result.returncode == 0, result.stderr
+        extracted = Path(result.stdout.strip())
+        assert os.access(extracted / "usr/lib/golang/bin/go", os.X_OK)
+
+    def test_go_toolchain_root_from_image_rejects_image_without_golang(
+        self, tmp_path: Path
+    ) -> None:
+        function = (
+            _extract_bash_function(MAIN_SCRIPT, "image_extract_paths")
+            + "\n"
+            + (_extract_bash_function(MAIN_SCRIPT, "go_toolchain_root_from_image"))
+        )
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        empty_layer = tmp_path / "layer.tar"
+        empty_layer.write_bytes(b"")
+        self._install_fake_skopeo(bin_dir, empty_layer)
+        result = subprocess.run(
+            [
+                "bash",
+                "-c",
+                f"{function}\ngo_toolchain_root_from_image '{self.IMAGE}'",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={**_clean_rhdh_env(), "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"},
+        )
+        assert result.returncode == 1
+
+    def test_go_mod_tidy_runs_native_extracted_go_first(self, tmp_path: Path) -> None:
+        """The extracted toolset go runs natively, before any runtime fallback."""
+        extract_fn = (
+            _extract_bash_function(MAIN_SCRIPT, "image_extract_paths")
+            + "\n"
+            + (_extract_bash_function(MAIN_SCRIPT, "go_toolchain_root_from_image"))
+        )
+        tidy_fn = (
+            _extract_bash_function(MAIN_SCRIPT, "go_mod_tidy")
+            + "\n"
+            + (_extract_bash_function(MAIN_SCRIPT, "go_mod_tidy_once"))
+        )
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        layer = self._make_golang_layer(tmp_path / "layer-root")
+        self._install_fake_skopeo(bin_dir, layer)
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        marker = tmp_path / "marker.txt"
+        # PATH holds only the stub dir and the coreutils dirs the functions need
+        # (mktemp, sed, jq, tar, grep) — deliberately no podman or docker.
+        coreutils = str(Path("/usr/bin").resolve())
+        result = subprocess.run(
+            [
+                "bash",
+                "-c",
+                f"log() {{ :; }}\n{extract_fn}\n{tidy_fn}\ngo_mod_tidy '{self.IMAGE}' '{repo}'",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={
+                **_clean_rhdh_env(),
+                "PATH": f"{bin_dir}{os.pathsep}{coreutils}",
+                "GO_MARKER": str(marker),
+            },
+        )
+        assert result.returncode == 0, result.stderr
+        marker_text = marker.read_text(encoding="utf-8")
+        assert "args=mod tidy" in marker_text
+        assert f"cwd={repo}" in marker_text
+        assert "goroot=" in marker_text
+        assert "/usr/lib/golang" in marker_text
+
+
 class TestGoModUpdateApplies:
     """Operator is in scope on every branch. Must-gather Go starts at release-2.* and main."""
 
@@ -1188,8 +1514,10 @@ class TestGoDirectiveReleaseBranchScope:
         function = _extract_bash_function(MAIN_SCRIPT, "update_operator_go_mod")
         assert 'go_mod_tidy "${image}" "${repo_dir}"' in function
         assert "git checkout -- go.mod go.sum" in function
+        assert "mod_paths=(go.mod go.sum)" in function
+        assert "mod_paths+=(.github/renovate.json)" in function
         assert (
-            'chore: align go.mod with ${image%%:*} go${go_full} [skip-build]" go.mod go.sum'
+            'chore: align go.mod with ${image%%:*} go${go_full} [skip-build]" "${mod_paths[@]}"'
             in function
         )
 
@@ -1200,9 +1528,51 @@ class TestGoDirectiveReleaseBranchScope:
         assert function.index("expected_go") < function.index('go_mod_tidy "${image}"')
 
     def test_tidy_runs_in_the_toolset_image(self) -> None:
-        function = _extract_bash_function(MAIN_SCRIPT, "go_mod_tidy")
+        function = _extract_bash_function(MAIN_SCRIPT, "go_mod_tidy_once")
         assert "--entrypoint go" in function
         assert "mod tidy" in function
+
+    def test_go_mod_tidy_retries_transient_failures(self) -> None:
+        """A proxy hiccup on the first attempts must not cost the bump."""
+        script = (
+            "calls=0\n"
+            'log() { echo "log: $*"; }\n'
+            "sleep() { :; }\n"
+            "go_mod_tidy_once() { calls=$((calls + 1)); "
+            "if [ \"$calls\" -lt 3 ]; then echo 'stream error' >&2; return 1; fi; }\n"
+            + _extract_bash_function(MAIN_SCRIPT, "go_mod_tidy")
+            + "\ngo_mod_tidy img /repo; rc=$?; "
+            + '[ "$calls" -eq 3 ] && [ "$rc" -eq 0 ]\n'
+        )
+        result = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=_clean_rhdh_env(),
+        )
+        assert result.returncode == 0, result.stderr
+        assert "retrying" in result.stdout
+
+    def test_go_mod_tidy_reports_last_failure(self) -> None:
+        """Every attempt failing logs the output instead of swallowing it."""
+        script = (
+            'log() { echo "log: $*"; }\n'
+            "sleep() { :; }\n"
+            "go_mod_tidy_once() { echo 'stream error: x/net zip' >&2; return 1; }\n"
+            + _extract_bash_function(MAIN_SCRIPT, "go_mod_tidy")
+            + '\ngo_mod_tidy img /repo; rc=$?; [ "$rc" -eq 1 ]\n'
+        )
+        result = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=_clean_rhdh_env(),
+        )
+        assert result.returncode == 0, result.stderr
+        assert "3 attempts" in result.stdout
+        assert "stream error: x/net zip" in result.stdout
 
 
 class TestGoModGodebugPin:

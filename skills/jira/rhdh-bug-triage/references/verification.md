@@ -1,4 +1,4 @@
-# Verify dry-run, comment-first triage
+# Verify draft-first triage
 
 Python 3.9+; the deterministic policy/report path is stdlib-only and can run
 offline. Optional Jira/GitHub adapters perform reads only. Fixture scores prove
@@ -30,7 +30,7 @@ definitive gate or become a command to post, close, fix, or backport.
 | Positive fixed | Matching incorporated artifact covers the whole issue, shipped carrying release and exact target ancestry, cited validation and independent agreement produce the correct fixed recommendation. |
 | Hard negatives | Similar title/different trigger or fix; inward duplicate link; newer/undated/customer target; duplicate chain; conflicting cluster; partial fix; closed-unmerged or unreleased PR; older-stream fix absent from target; contradictory runtime evidence; copied review flags. |
 | Current validity | Cited exact-release `persists` succeeds; cited `resolved` plus whole-scope removal supports obsolete. Open status, no PR hit, missing/wrong-release/uncited validation or non-repro without cause must not become definitive validity. |
-| Selection | Open bugs ordered by creation time and numeric Jira key, across teams and priorities. Skip already-triaged bugs and Done issues. Verify queue refresh, resume and local label proposals. |
+| Selection | Open bugs in the priority order — `RHDH-Customer`-labelled oldest first, then non-customer Blocker/Critical/Major newest first, then the rest oldest first, ties by Jira key — across teams. Skip already-triaged bugs and Done issues. Verify queue refresh, resume and local label proposals. |
 | Investigation gate | Missing directory/file, mismatched key, blank/unknown verdict and malformed inputs fail before a successful report. An honestly investigated uncertainty is supported; a template is not adjudication. |
 | Requirement verification | `--require-investigation` rejects absent/not-started records, missing observations/citations, mismatched release and false completion with unknown requirements. Positive/negative checks need direct method-matching evidence. A specific blocked check is visible; a valid source diagnosis survives unrelated closure gates. |
 | Read adapters | Search-to-full-view fallback, pagination/partial envelope rejection, deployment-specific customer mappings, missing fields, ADF hidden Jira/PR/support links, and exact Jira-key boundaries. |
@@ -74,7 +74,7 @@ release-record read occurred.
 6. Assert `audit/manifest.json` has `writes: []`; CLI help exposes no `post`, apply or
    other mutation command. Mock external calls and assert only read operations.
    End-to-end agent review must also confirm no remote writer or cluster mutation
-   is invoked through a composed skill.
+   is invoked outside the workflow's gated delivery step.
 7. Verify general diagnosis follows the owning
    [bug-verification loop](bug-verification.md) for every bug type. Verify
    `/rhdh-context`, `/rhdh-jira-api`, `/rhdh-forge` and any available inspection-only
@@ -97,13 +97,14 @@ query limits for the comparison list, input hashes, read/collection errors, inde
 where the data came from, any disagreement, and a safety review of the exact comments. Use a fresh local
 output directory outside the PR; do not commit private Jira dumps or tracking
 reports. Review every selected bug, not just apparent positives. A live shadow
-report measures this snapshot; it is not grounds to certify universal accuracy,
-autonomous posting/closing or the future fix/PR/backport loop.
+report measures this snapshot; it is not grounds to certify universal accuracy
+or autonomous closure. Delivered writes still go through `/mutation-gate`
+with fresh reads of the issue, its customer fields and its history.
 
-Any future writer needs separate fresh-read/customer/history checks, per-issue
+Delivery needs fresh-read/customer/history checks before each write, per-issue
 serialization, exact approved-body preservation through ADF/readback and
-uncertain-delivery reconciliation tests. Those behaviors are neither implemented
-nor certified by this dry-run milestone.
+uncertain-delivery reconciliation. Those checks live in the workflow's
+delivery step, not in these commands.
 
 ## Discovery regression coverage
 

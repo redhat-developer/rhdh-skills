@@ -1,3 +1,3 @@
-"""RHDH aged-bug triage: read-only evidence packets for RHDHBUGS."""
+"""RHDH aged-bug triage: evidence packets and drafts for RHDHBUGS; delivery follows the workflow."""
 
 __version__ = "1.0.0"

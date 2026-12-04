@@ -148,12 +148,24 @@ def refresh_review(output_dir: Path):
             if transition:
                 status = transition["observed"]
                 if transition["state"] == "proposed_after_comment":
-                    handoff = f"Observed **{status}**. Proposed move to **In Review** after the reviewed comment is posted and confirmed. Read-only preview."
-                elif transition["state"] == "already_in_review":
+                    handoff = f"Observed **{status}**. Proposed move to **Review** after the reviewed comment is posted and confirmed. Read-only preview."
+                elif transition["state"] == "already_review":
                     handoff = f"Observed **{status}**. No transition needed."
                 else:
-                    handoff = f"Observed **{status}**. No transition proposed."
+                    reason = transition.get("reason")
+                    handoff = f"Observed **{status}**. No transition proposed" + (
+                        f" — {reason}." if reason else "."
+                    )
                 lines.extend(["", f"**Jira handoff.** {handoff}"])
+            attachment = current.get("proposedAttachment")
+            if attachment:
+                lines.extend(
+                    [
+                        "",
+                        f"**Attachment.** {link(attachment['fileName'], attachment['path'])} — attach to the ticket after approval; "
+                        "the RHDH Documentation team applies the fix in AEM, not in a repository. Read-only preview.",
+                    ]
+                )
             if current.get("verification"):
                 lines.extend(["", f"**Checks.** {current['verification']}"])
             if current.get("blocker"):

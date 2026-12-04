@@ -44,14 +44,12 @@ SKILL=/path/to/installed/rhdh-base-images
 "${SKILL}/scripts/rebuildGitlabRunner.sh" \
   --rhdh /path/to/rhdh -b release-2.1 \
   --catalog /path/to/rhdh-plugin-catalog \
-  --bump-ci /path/to/rhdh --bump-ci /path/to/rhdh-plugin-catalog \
   --dry-run
 
 # real run: pin + build + push + re-pin both .gitlab-ci.yml files
 "${SKILL}/scripts/rebuildGitlabRunner.sh" \
   --rhdh /path/to/rhdh -b release-2.1 \
   --catalog /path/to/rhdh-plugin-catalog \
-  --bump-ci /path/to/rhdh --bump-ci /path/to/rhdh-plugin-catalog \
   --push
 ```
 
@@ -79,7 +77,6 @@ thin wrapper over the main script that pins the rhel9 builder repo, the
 "${SKILL}/scripts/rebuildGitlabRunner110.sh" \
   --rhdh /path/to/rhdh \   # checked out on rhdh-1.10-rhel-9
   --catalog /path/to/rhdh-plugin-catalog \   # same branch
-  --bump-ci /path/to/rhdh --bump-ci /path/to/rhdh-plugin-catalog \
   --push
 ```
 
@@ -94,6 +91,46 @@ pin can share one MR in rhdh):
 
 - `rhdh`: `build/containerfiles/gitlab-runner.Containerfile` + `.gitlab-ci.yml`
 - `rhdh-plugin-catalog`: `.gitlab-ci.yml`
+
+Commit and push as the bot, not the driving human, so the DCO signoff and the
+MR author stay `rhdh-bot <rhdh-bot@redhat.com>` (the skill's other bump
+scripts do the same):
+
+```bash
+git -c user.name="rhdh-bot" -c user.email="rhdh-bot@redhat.com" \
+  commit -s -m "chore(runner): bump to X.Y-<yyyymmdd-hhmm> from builder X.Y-N [<branch>]"
+```
+
+One title shape for **both** repos: the rhdh runner-rebuild commit and the
+catalog runner-pin commit use the same subject, so the MR pair reads as one
+logical bump — dated runner tag and the builder it came from, both in the
+subject. Do not fall back to the older per-repo shapes (`chore: rebuild
+gitlab-runner from builder …` in rhdh, `chore: pin gitlab-runner to …` in
+rhdh-plugin-catalog); they make the pair hard to match in history searches.
+
+Use the branch `chore/automated-bump-gitlab-runner-<X.Y>-<N>`: the
+`chore/automated-bump-*` prefix is what `create-pr-mr.sh` auto-merges when
+the MR is submitted by a bot account. A session submitting with a human
+token gets no auto-merge — merge it in the same session instead.
+
+**Both repos, same session, no exceptions.** Every stream you rebuild must
+end the session with rhdh *and* rhdh-plugin-catalog pinned to the same dated
+tag — the script takes `--rhdh` and `--catalog` (both required) and re-pins
+both `.gitlab-ci.yml` files unconditionally; open both MRs before doing
+anything else. The 2.2 stream once landed only the rhdh side and the catalog
+ran a stale runner for a day before anyone noticed. Before ending the turn,
+verify per stream:
+
+```bash
+for b in main release-2.1 rhdh-1.10-rhel-9; do
+  r=$(git -C /path/to/rhdh show origin/$b:.gitlab-ci.yml | grep -m1 -oP 'gitlab-runner:\K[0-9.]+-\d{8}-\d{4}')
+  c=$(git -C /path/to/rhdh-plugin-catalog show origin/$b:.gitlab-ci.yml | grep -m1 -oP 'gitlab-runner:\K[0-9.]+-\d{8}-\d{4}')
+  echo "$b: rhdh=$r catalog=$c"
+done
+```
+
+Every pair must match (after both MRs merge; a just-opened counterpart MR
+counts only once merged).
 
 After CI passes, merge both MRs in the same session so the two repos never
 disagree on the runner tag. The merge-push itself triggers a pipeline that runs
