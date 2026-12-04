@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional
 
 from .model import (
+    CANDIDATE_LABEL,
     Ticket,
     extract_issues,
     merge_field_names,
@@ -115,15 +116,23 @@ def search_priority_ordered_bug_keys(*, timeout: int = 180) -> List[str]:
 
     The ordering comes from three server-side-ordered partition queries (this
     deployment refuses ``created`` in search output). Every returned row is
-    checked against its partition, and duplicates fail loudly, so a drift
-    between Jira's label/priority matching and the local classification can
-    never silently scramble the queue.
+    checked against its partition and must carry the
+    ``rhdh-auto-triage-candidate`` opt-in label, and duplicates fail loudly,
+    so a drift between Jira's label/priority matching and the local
+    classification can never silently scramble the queue or break the opt-in
+    gate.
     """
     keys: List[str] = []
     for jql, tier in bug_priority_jqls():
         rows = search_acli(jql, timeout=timeout, fields="key,status,priority,labels")
         for row in rows:
             ticket = normalize_issue(row)
+            if CANDIDATE_LABEL not in ticket.labels:
+                raise JiraAdapterError(
+                    f"{ticket.key} was returned by an opt-in partition query "
+                    f"but does not carry the {CANDIDATE_LABEL} label; refusing "
+                    "to freeze an inventory the opt-in gate did not produce"
+                )
             actual = priority_tier(ticket)
             if actual != tier:
                 raise JiraAdapterError(

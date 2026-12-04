@@ -92,7 +92,9 @@ class RunResult:
 def default_jql(aged_days=None, scope="all-open") -> str:
     return (
         "project = RHDHBUGS AND issuetype = Bug AND statusCategory != Done "
-        'AND (labels IS EMPTY OR labels NOT IN ("rhdh-bug-triaged")) ORDER BY created ASC, key ASC'
+        'AND labels = "rhdh-auto-triage-candidate" '
+        'AND labels NOT IN ("rhdh-bug-triaged") '
+        "ORDER BY created ASC, key ASC"
     )
 
 

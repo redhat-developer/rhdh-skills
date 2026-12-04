@@ -18,6 +18,10 @@ from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import urlsplit
 
 TRIAGED_LABEL = "rhdh-bug-triaged"
+# The opt-in gate: v1 only picks bugs a person has labelled, so a scheduled
+# run is safe against prod Jira at any coverage level. Rollout widens by
+# labelling more bugs, not by changing code; only humans add or remove it.
+CANDIDATE_LABEL = "rhdh-auto-triage-candidate"
 # Bugs on this team ship fixes as a suggested-fix file attached to the Jira
 # ticket (the docs team works in AEM, not in GitHub repositories) and never
 # move Jira status.
