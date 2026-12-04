@@ -9,53 +9,51 @@ merged `builder.Containerfile` declares (Konflux publishes it 5–25 min after
 merge; the tag can appear before the run's remaining tests finish), rebuilds
 the runner, pushes the `X.Y-<yyyymmdd-hhmm>` / `X.Y-yarn4-node24` / `X.Y`
 tags, and re-pins `.gitlab-ci.yml` in rhdh **and** rhdh-plugin-catalog as
-rhdh-bot. The drift gate (`build/ci/check-runner-image-digest.sh`, RHIDP-18753)
-in every pipeline fails loudly when a pin lags the newest published runner.
+rhdh-bot. The drift gate (`build/ci/check-runner-image-digest.sh`,
+RHIDP-18753) in every pipeline fails loudly when a pin lags the newest
+published runner.
 
-A manual run is **break-glass**: run it when the CI job is red.
+A manual run is **break-glass**: run it when the CI job is red. This skill
+carries no script of its own — run the repo script against the checkouts you
+already have (the same ones every other rhdh-base-images operation uses).
 
 ## Prerequisites
 
-- `podman`, `skopeo`, `jq`, `git`, a `quay.io` login with push rights to
-  `rhdh/gitlab-runner`, and SSH access to `gitlab.cee.redhat.com`
+- On the VPN with `gitlab.cee.redhat.com` access; rhdh checked out on the
+  stream branch with a clean tree, and a sibling `rhdh-plugin-catalog*`
+  checkout on the same branch (or pass `--catalog`)
+- `podman`, `skopeo`, `jq`, `git`, and a `quay.io` login with push rights to
+  `rhdh/gitlab-runner`
 - Nothing else: the script derives the stream version from the pinned image
   line and the rhel9/rhel10 builder repo from the branch name
-  (`rhdh-1.Y-rhel-9` → `plugin-catalog-builder-rhel9`)
 
 ## Run
 
-Execute [scripts/rebuildGitlabRunner.sh](../scripts/rebuildGitlabRunner.sh);
-do not reimplement. It is a thin wrapper: it clones `rhidp/rhdh` at the
-stream branch over SSH (caching the clone under
-`~/.cache/rhdh-runner-refresh/`) and execs the repo script in human mode.
+From the rhdh checkout, on the stream branch:
 
 ```bash
-SKILL=/path/to/installed/rhdh-base-images
-
 # see the pin, tags and re-pin plan without touching anything
-"${SKILL}/scripts/rebuildGitlabRunner.sh" -b main --dry-run
+./build/ci/refresh-runner-image.sh --dry-run
 
 # real run: build + push 3 tags, re-pin both repos on
 # chore/automated-bump-gitlab-runner-<tag> branches
-"${SKILL}/scripts/rebuildGitlabRunner.sh" -b main --push
+./build/ci/refresh-runner-image.sh --push
 
 # build from a specific published builder tag, skipping the publish wait
-"${SKILL}/scripts/rebuildGitlabRunner.sh" -b release-2.1 --builder-tag 2.1-12 --push
+./build/ci/refresh-runner-image.sh -b release-2.1 --builder-tag 2.1-12 --push
 ```
 
-Run from your own rhdh checkout instead of the wrapper when you prefer:
-check out the stream branch (clean tree) and run
-`./build/ci/refresh-runner-image.sh --push` from it. The catalog comes from
-a sibling `rhdh-plugin-catalog*` checkout on the same branch, or an SSH
-clone. `--catalog /path` overrides the sibling lookup.
+The same script runs on `rhdh-1.10-rhel-9` (rhel9 builder, stream version
+1.10) — no separate 1.10 variant anymore. Retire the 1.10 handling when
+`node build/scripts/utils/lifecycle.ts is-eol 1.10` exits 0; no hardcoded
+dates.
 
 Human mode never pushes to the stream branch: the re-pin commits land on
 `chore/automated-bump-gitlab-runner-<dated-tag>` branches in both repos —
 the `chore/automated-bump-*` prefix is what `create-pr-mr.sh` auto-merges
 for bot accounts — and the MR-open URLs are printed. Commits are made as
 `rhdh-bot <rhdh-bot@redhat.com>` so the DCO signoff and MR author stay the
-bot's, same as the CI job. Without `--push` everything stays local in the
-clone (re-running keeps un-pushed work; the wrapper reuses its cache).
+bot's, same as the CI job.
 
 ## Land the changes
 
