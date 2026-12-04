@@ -1565,6 +1565,14 @@ go_version_same_minor() {
     [[ -n "${left}" && -n "${right}" && "${left}" == "${right}" ]]
 }
 
+# True when $1 sits on a Go minor ABOVE line $2 (for example 1.27.4 over 1.26).
+go_version_above_line() {
+    local v="${1#go}" pin="${2#go}"
+    [[ -n "${v}" && -n "${pin}" ]] || return 1
+    go_version_gte "${v}" "${pin}.0" && ! go_version_same_minor "${v}" "${pin}"
+}
+
+
 # The repo's declared Go line from Renovate constraints.go ("1.26"), or empty
 # when .github/renovate.json has no pin. Run inside the repo directory.
 go_mod_renovate_go_line() {
@@ -1746,9 +1754,70 @@ update_operator_go_mod() {
         cap_line="${renovate_line}"
     fi
 
+    # Repair drift above the Go line (RHIDP-18915): the Renovate pin is the
+    # source of truth for the go 1.y version on every branch, main included,
+    # so a go/toolchain/godebug sitting above it comes back down to the pin.
+    # (must-gather #674 and operator #4292 raised the pin to match drifted
+    # go.mod lines instead — the opposite of the policy.) Lowering to the pin
+    # is repair; lowering to match an older image stays forbidden.
+    if [[ -n "${renovate_line}" ]] \
+        && { go_version_above_line "${current_go}" "${renovate_line}" \
+             || go_version_above_line "${current_plain}" "${renovate_line}" \
+             || go_version_above_line "$(go_mod_godebug_pin)" "${renovate_line}"; }; then
+        local repair_go=0 repair_toolchain=0 repair_godebug=0 target_go="${current_go}" target_tc="${current_plain}"
+        if go_version_above_line "${current_go}" "${renovate_line}"; then
+            repair_go=1
+            target_go="${renovate_line}.0"
+        fi
+        if go_version_above_line "${current_plain}" "${renovate_line}"; then
+            repair_toolchain=1
+            # The toolchain lands on the image's Go when the image carries the
+            # pin's line, else on the pin's .0; Renovate raises the patch from
+            # there within the line.
+            if go_version_same_minor "${go_full}" "${renovate_line}"; then
+                target_tc="${go_full}"
+            else
+                target_tc="${renovate_line}.0"
+            fi
+        fi
+        if go_version_above_line "$(go_mod_godebug_pin)" "${renovate_line}" \
+            || { [[ ${repair_go} -eq 1 ]] && [[ -z "$(go_mod_godebug_pin)" ]]; }; then
+            repair_godebug=1
+        fi
+        log "Go toolchain: repairing go.mod back to the Go line ${renovate_line} on ${branch} (go ${current_go} / ${current_toolchain:-none} / godebug $(go_mod_godebug_pin || echo none) sit above the pin; RHIDP-18915)"
+        write_go_mod_versions "${target_go}" "${target_tc}" "${repair_go}" "${repair_toolchain}" "${repair_godebug}"
+        if ! go_mod_tidy "${image}" "${repo_dir}"; then
+            log "Go toolchain: go mod tidy failed; restoring go.mod / go.sum"
+            git checkout -- go.mod go.sum .github/renovate.json 2>/dev/null || true
+            status_fail "${kind}" "${branch}" go "Go toolchain: go mod tidy failed after repairing go.mod"
+            popd >/dev/null
+            return 0
+        fi
+        local post_repair_go
+        post_repair_go=$(grep -E '^go ' go.mod 2>/dev/null | awk '{print $2}' || true)
+        if [[ -n "${target_go}" && "${post_repair_go}" != "${target_go}" ]]; then
+            log "Go toolchain: go mod tidy moved the go directive to ${post_repair_go}; restoring go.mod / go.sum"
+            git checkout -- go.mod go.sum .github/renovate.json 2>/dev/null || true
+            status_fail "${kind}" "${branch}" go "Go toolchain: go mod tidy changed the go directive from ${target_go} to ${post_repair_go} during repair"
+            popd >/dev/null
+            return 0
+        fi
+        commit_push_paths "${branch}" "chore: repair go.mod to the Renovate go line ${renovate_line} [skip-build]" go.mod go.sum
+        popd >/dev/null
+        return 0
+    fi
+
     if go_directive_bump_allowed "${branch}"; then
         if [[ -z "${current_go}" ]] || ! go_version_gte "${current_go}" "${go_lang}"; then
             bump_go=1
+        fi
+        # The pin is the ceiling on main too: an image whose Go crosses the
+        # pin's line does not move the directive. Raise constraints.go
+        # deliberately to take a new minor.
+        if [[ ${bump_go} -eq 1 && -n "${renovate_line}" ]] \
+            && go_version_above_line "${go_lang}" "${renovate_line}"; then
+            bump_go=0
+            log "Go toolchain: not raising go to ${go_lang} on ${branch} (image crosses the Renovate pin ${renovate_line})"
         fi
     elif [[ -n "${current_go}" ]] && ! go_version_gte "${current_go}" "${go_lang}"; then
         log "Go toolchain: keeping go ${current_go} on ${branch} (go directive is main-only; toolchain only)"
