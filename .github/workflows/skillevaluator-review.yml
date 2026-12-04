@@ -30,17 +30,25 @@ jobs:
     if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion != 'cancelled'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-        with:
-          # The head commit the evaluation ran against; anchors and
-          # frontmatter lookups read files from it.
-          ref: ${{ github.event.workflow_run.head_sha }}
-
+      # No checkout of the PR head: on fork PRs that is fork code, and
+      # this workflow runs with the base repo's write-scoped token.
+      # Head files (anchors, frontmatter) are read over the GitHub
+      # contents API at the pinned head SHA instead — bytes, not code.
+      # The PR refs live in this repo (refs/pull/*/head), so the API
+      # resolves fork head SHAs here.
       - name: Load tool versions
-        # Read into GITHUB_ENV, never interpolated via ${{ }}: the file is
-        # fork-controlled on PRs, and interpolation would be script
+        # Read the base repo's own versions file (default branch), never
+        # interpolated via ${{ }}: values land in GITHUB_ENV and the review
+        # body, and interpolation of fork-controlled text would be script
         # injection.
-        run: grep -E "^[A-Z_]+=" .github/skillevaluator-versions.env >> "$GITHUB_ENV"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh api "repos/${GITHUB_REPOSITORY}/contents/.github/skillevaluator-versions.env" --jq .content | base64 -d | grep -E "^[A-Z_]+=" >> "$GITHUB_ENV"; then
+            echo "versions loaded"
+          else
+            echo "::warning::skillevaluator-versions.env not readable; review footer will lack pinned tool versions"
+          fi
 
       - name: Download reports
         continue-on-error: true
@@ -92,6 +100,29 @@ jobs:
             // payload's pull_requests array is empty for fork PRs, so look
             // the PR up by head SHA instead.
             const headSha = context.payload.workflow_run.head_sha;
+            // Read a file at the head SHA via the contents API. Reading
+            // bytes is not executing them; the fork's tree is never
+            // checked out in this write-scoped job.
+            const headFileCache = new Map();
+            const readHeadFile = async (p) => {
+              if (headFileCache.has(p)) return headFileCache.get(p);
+              let text = null;
+              try {
+                const { data } = await github.rest.repos.getContent({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  path: p,
+                  ref: headSha,
+                });
+                if (data && !Array.isArray(data) && data.encoding === 'base64' && data.content) {
+                  text = Buffer.from(data.content, 'base64').toString('utf8');
+                }
+              } catch (e) {
+                core.info(`Could not read ${p} at ${headSha.slice(0, 7)}: ${e.message}`);
+              }
+              headFileCache.set(p, text);
+              return text;
+            };
             const prs = await github.paginate(github.rest.pulls.list, {
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -234,20 +265,20 @@ jobs:
               (rank[a.severity] ?? 9) - (rank[b.severity] ?? 9) || a.file.localeCompare(b.file));
 
             // Findings without a line number anchor at the frontmatter field
-            // they name (metadata.field), or at line 1.
-            const anchor = f => {
+            // they name (metadata.field), or at line 1. Files are read from
+            // the PR head via the contents API (never checked out).
+            const escapeRe = s => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            await Promise.all(findings.map(async (f) => {
               const real = f.lines.filter(Number.isInteger);
-              if (real.length) return real[0];
+              if (real.length) { f._anchor = real[0]; return; }
               const field = f.metadata && f.metadata.field;
               if (field) {
-                try {
-                  const text = fs.readFileSync(f.file, 'utf8');
-                  const m = text.match(new RegExp(`^${field}:`, 'm'));
-                  if (m) return text.slice(0, m.index).split('\n').length;
-                } catch (e) { /* file gone; fall through */ }
+                const text = await readHeadFile(f.file);
+                const m = text && text.match(new RegExp(`^${escapeRe(field)}:`, 'm'));
+                if (m) { f._anchor = text.slice(0, m.index).split('\n').length; return; }
               }
-              return 1;
-            };
+              f._anchor = 1;
+            }));
 
             // Surface the scanner evidence the CLI records, so a reviewer can
             // act on "partial analysis" flags instead of guessing.
@@ -294,14 +325,14 @@ jobs:
               const body = `**[${f.severity} · ${f.category}]** ${f.message}${rest}` +
                 (f.suggestion ? `\n> ${firstSentence(f.suggestion)}` : '') + evidence(f);
               if ((f.severity === 'HIGH' || f.severity === 'CRITICAL') && changed.has(f.file)) {
-                comments.push({ path: f.file, line: anchor(f), side: 'RIGHT', body });
+                comments.push({ path: f.file, line: f._anchor, side: 'RIGHT', body });
               } else {
                 inBody.push({ f, body });
               }
             }
 
             const icon = s => ({ CRITICAL: '🔴', HIGH: '🟠', MEDIUM: '🟡', LOW: '🔵', INFO: '⚪️' }[s] || '⚪️');
-            const link = f => `[\`${f.file}:${anchor(f)}\`](/${context.repo.owner}/${context.repo.repo}/blob/${headSha}/${f.file}#L${anchor(f)})`;
+            const link = f => `[\`${f.file}:${f._anchor}\`](/${context.repo.owner}/${context.repo.repo}/blob/${headSha}/${f.file}#L${f._anchor})`;
             const failed = summaries.filter(s => !s.passed);
             const highCount = findings.filter(f => f.severity === 'HIGH' || f.severity === 'CRITICAL').length;
             const blocking = findings.filter(f => f.severity !== 'INFO').length;
