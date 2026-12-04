@@ -62,7 +62,6 @@ class RunConfig:
     sample_path: str = ""
     assessments_dir: str = ""
     as_of: str = ""
-    aged_days: int = 90
     size: int = DEFAULT_SAMPLE_SIZE
     seed: int = 18094
     controls: List[Control] = field(default_factory=list)
@@ -89,7 +88,7 @@ class RunResult:
     output_dir: Path
 
 
-def default_jql(aged_days=None, scope="all-open") -> str:
+def default_jql(scope="all-open") -> str:
     return (
         "project = RHDHBUGS AND issuetype = Bug AND statusCategory != Done "
         'AND (labels IS EMPTY OR labels NOT IN ("rhdh-bug-triaged")) ORDER BY created ASC, key ASC'
@@ -225,7 +224,6 @@ def run(config: RunConfig) -> RunResult:
     else:
         selection_config = SelectionConfig(
             size=config.size,
-            aged_days=config.aged_days,
             seed=config.seed,
             controls=config.controls,
             current_release=config.current_release,
@@ -246,7 +244,6 @@ def run(config: RunConfig) -> RunResult:
         tickets,
         SelectionConfig(
             size=config.size,
-            aged_days=config.aged_days,
             seed=config.seed,
             current_release=config.current_release,
             scope=config.scope,

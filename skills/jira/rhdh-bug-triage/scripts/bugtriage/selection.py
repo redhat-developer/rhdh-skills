@@ -13,7 +13,6 @@ from typing import Dict, Iterable, List, Optional
 
 from .model import (
     CUSTOMER_LABELS,
-    DEFAULT_AGED_DAYS,
     DEFAULT_SAMPLE_SIZE,
     DEFAULT_SEED,
     TRIAGED_LABEL,
@@ -36,7 +35,6 @@ class Control:
 @dataclass
 class SelectionConfig:
     size: int = DEFAULT_SAMPLE_SIZE
-    aged_days: int = DEFAULT_AGED_DAYS
     seed: int = DEFAULT_SEED
     controls: List[Control] = field(default_factory=list)
     current_release: str = ""

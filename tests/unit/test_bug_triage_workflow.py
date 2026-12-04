@@ -60,7 +60,7 @@ def inputs(tmp_path):
         load_export(str(export)),
         SelectionConfig(current_release=RELEASE, all_tickets=True),
         NOW,
-        default_jql(90),
+        default_jql(),
     )
     sample_path = tmp_path / "sample.json"
     sample_path.write_text(json.dumps(sample))
@@ -127,7 +127,7 @@ def test_sample_size_counts_every_reviewed_bug_not_only_aged_ones(inputs, scope)
         load_export(inputs.input_path),
         SelectionConfig(current_release=RELEASE, all_tickets=True, scope=scope),
         NOW,
-        default_jql(90, scope),
+        default_jql(scope),
     )
     Path(inputs.sample_path).write_text(json.dumps(sample))
     inputs.scope = scope
@@ -227,11 +227,6 @@ def test_empty_saved_sample_cannot_silently_skip_currently_eligible_issue(inputs
         run(inputs)
 
 
-def test_legacy_age_setting_does_not_limit_selection(inputs):
-    inputs.aged_days = 30
-    run(inputs)
-
-
 @pytest.mark.parametrize(
     "change",
     [{"labels": ["RHDH-Customer"]}, {"status": {"name": "Closed"}}],
@@ -245,7 +240,7 @@ def test_saved_controls_recheck_customer_and_done_exclusions(inputs, change):
         load_export(str(path)),
         SelectionConfig(current_release=RELEASE, controls=[Control("RHDHBUGS-101")]),
         NOW,
-        default_jql(90),
+        default_jql(),
     )
     Path(inputs.sample_path).write_text(json.dumps(sample))
     assert sample["eligibleCount"] == 1
@@ -272,7 +267,7 @@ def test_out_of_scope_controls_cannot_make_partial_selection_complete(inputs):
         load_export(str(path)),
         SelectionConfig(current_release=RELEASE, size=1, controls=[Control("RHDHBUGS-103")]),
         NOW,
-        default_jql(90),
+        default_jql(),
     )
     Path(inputs.sample_path).write_text(json.dumps(sample))
     for entry in sample["tickets"]:
@@ -332,9 +327,9 @@ def test_failed_searches_and_bounded_coverage_survive_into_report(inputs, tmp_pa
 
 
 def test_default_inventory_includes_unlabelled_issues():
-    assert "labels IS EMPTY" in default_jql(90)
-    assert 'labels NOT IN ("rhdh-bug-triaged")' in default_jql(90)
-    assert "created <=" not in default_jql(90, "all-open")
+    assert "labels IS EMPTY" in default_jql()
+    assert 'labels NOT IN ("rhdh-bug-triaged")' in default_jql()
+    assert "created <=" not in default_jql("all-open")
 
 
 @pytest.mark.parametrize("command", ["apply", "post", "close", "fix", "backport"])
