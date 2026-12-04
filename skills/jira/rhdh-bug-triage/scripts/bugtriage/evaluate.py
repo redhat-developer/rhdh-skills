@@ -1,4 +1,4 @@
-"""Evaluation harness for a dry-run triage pass.
+"""Evaluation harness for a triage pass.
 
 Ground truth is a small JSON map supplied by the reviewer. The harness reports
 coverage, decision-ready rate, precision/recall for the closeable verdicts,

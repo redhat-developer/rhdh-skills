@@ -204,6 +204,37 @@ def priority_plan(packet):
     return [f"Priority is unset. The evidence supports {level}: {reason}"]
 
 
+def story_points_plan(packet):
+    """Estimate story points only when Jira has none. Triage never revises a team's estimate.
+
+    Like priority, the estimate is a suggestion the human reviewer applies. An
+    issue that already carries points keeps them: a second opinion would
+    overrule the team's deliberate call.
+    """
+    observed = packet.get("storyPoints")
+    suggestion = packet.get("storyPointsSuggestion") or {}
+    if observed is not None:
+        if suggestion:
+            raise ValueError(
+                f"{packet.get('key')} already has story points ({_points_label(observed)}); "
+                "triage only estimates story points when the field is unset"
+            )
+        return []
+    if not suggestion:
+        return [
+            "Story points are unset. The investigator should record an estimate, or the "
+            "team sizes it in refinement."
+        ]
+    points = suggestion.get("points")
+    reason = as_text(suggestion.get("reason")).strip()
+    return [f"Story points are unset. The evidence supports {_points_label(points)}: {reason}"]
+
+
+def _points_label(value):
+    points = float(value)
+    return str(int(points)) if points.is_integer() else str(points)
+
+
 def jira_field_plan(packet, stage, row, proposals, inputs):
     """Build a local field preview from the issue snapshot and verified fix targets."""
     # The routing proposal is stage-independent: an untriaged bug missing its
@@ -486,6 +517,7 @@ def command_finish(args):
         proposals = [json.loads(path.read_bytes()) for path in proposal_paths]
         fields, messages = jira_field_plan(packet, stage, row, proposals, source.parent)
         messages.extend(priority_plan(packet))
+        messages.extend(story_points_plan(packet))
         for path, proposal in zip(proposal_paths, proposals):
             if not proposal.get("upstream"):
                 continue
@@ -705,15 +737,15 @@ def command_finish(args):
             transition["reason"] = (
                 "on the RHDH Documentation team; status stays untouched and the fix ships as an attached file"
             )
-        elif observed.casefold() == "in review":
-            transition["state"] = "already_in_review"
+        elif observed.casefold() == "review":
+            transition["state"] = "already_review"
         elif (
             case.get("proposedComment")
             and case["delivery"] != "suppress"
             and stage not in {"blocked", "classification_review"}
             and observed != "Unknown"
         ):
-            transition.update(state="proposed_after_comment", target="In Review")
+            transition.update(state="proposed_after_comment", target="Review")
         else:
             transition["state"] = "no_action"
         case["jiraTransition"] = transition

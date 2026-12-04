@@ -40,6 +40,11 @@ You own this one bug, read-only, end to end. Write what you find in
    Minor), the `reason`, and the `ref` of the evidence that shows it. When a
    level is already set, leave it alone: triage suggests a priority but never
    revises one.
+7. **Story points, only when Jira has none** — if the ticket has no story
+   points estimate, record `storyPointsSuggestion` with `points`, the `reason`,
+   and the `ref` of the evidence that supports the estimate. When points are
+   already set, leave them alone: the team's estimate stands. Estimate from the
+   reported scope and the fix plan; never invent precision.
 
 When asking someone to reproduce an issue, supply `reproductionSteps` in the finish result. Use ordered instructions: name the reported version and setup, the trigger, the expected result and the reported symptom. Then ask for the same test on the exact current release verified for the run, under equivalent starting conditions. State what to record for each version. If the original version or steps are missing, ask the reporter for them instead of guessing.
 

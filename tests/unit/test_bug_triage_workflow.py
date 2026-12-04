@@ -1073,6 +1073,96 @@ def test_routing_plan_proposes_team_and_components_outside_the_fix_stage_guard(t
         jira_field_plan(packet, "blocked", {"proposedRouting": {"components": []}}, [], tmp_path)
 
 
+def test_story_points_plan_proposes_only_when_jira_has_none():
+    from bugtriage.finish import story_points_plan
+
+    suggestion = {
+        "points": 5,
+        "reason": "The fix spans the validator and its error copy; comparable changes landed at five.",
+        "ref": "RHDHBUGS-1",
+    }
+    packet = {"key": "RHDHBUGS-1", "storyPoints": None}
+
+    assert story_points_plan({**packet, "storyPointsSuggestion": suggestion}) == [
+        "Story points are unset. The evidence supports 5: The fix spans the validator and "
+        "its error copy; comparable changes landed at five."
+    ]
+    assert story_points_plan(packet) == [
+        "Story points are unset. The investigator should record an estimate, or the "
+        "team sizes it in refinement."
+    ]
+    assert story_points_plan({**packet, "storyPoints": 8.0}) == []
+    with pytest.raises(ValueError):
+        story_points_plan({**packet, "storyPoints": 8.0, "storyPointsSuggestion": suggestion})
+
+
+def test_story_points_suggestion_needs_a_cited_estimate():
+    evidence = [
+        {
+            "type": "jira",
+            "ref": "RHDHBUGS-1",
+            "why": "The report shows every catalog import losing its entries.",
+            "strength": "direct",
+        }
+    ]
+    document = {
+        "key": "RHDHBUGS-1",
+        "verdict": "still_valid",
+        "evidence": evidence,
+        "storyPointsSuggestion": {
+            "points": 5,
+            "reason": "Comparable validator changes landed at five.",
+            "ref": "RHDHBUGS-1",
+        },
+    }
+    assert parse_assessment(document).story_points_suggestion["points"] == 5
+
+    for change in (
+        {"points": 0, "reason": "Too small to estimate.", "ref": "RHDHBUGS-1"},
+        {"points": -3, "reason": "Too small to estimate.", "ref": "RHDHBUGS-1"},
+        {"points": "five", "reason": "Comparable changes.", "ref": "RHDHBUGS-1"},
+        {"points": True, "reason": "Comparable changes.", "ref": "RHDHBUGS-1"},
+        {"points": 5, "reason": "  ", "ref": "RHDHBUGS-1"},
+        {"points": 5, "reason": "Comparable changes.", "ref": "RHDHBUGS-2"},
+    ):
+        with pytest.raises(ValueError):
+            parse_assessment({**document, "storyPointsSuggestion": change})
+    with pytest.raises(ValueError):
+        parse_assessment({**document, "storyPointsSuggestion": 5})
+
+
+def test_run_records_feature_and_code_freeze_dates(inputs, tmp_path):
+    from dataclasses import replace
+
+    config = replace(
+        inputs,
+        output_dir=str(tmp_path / "review-frozen"),
+        feature_freeze="2026-10-01",
+        code_freeze="2026-11-01",
+    )
+    result = run(config)
+    freeze = result.manifest["releaseFreeze"]
+    assert freeze["featureFreeze"] == "2026-10-01"
+    assert freeze["codeFreeze"] == "2026-11-01"
+    assert freeze["featureFreezeInEffect"] is True
+    assert freeze["codeFreezeInEffect"] is True
+    release_md = (result.output_dir / "01-triage" / "audit" / "release.md").read_text()
+    assert "Code Freeze: 2026-11-01" in release_md
+    assert "critical customer-facing bug is still investigated" in release_md
+
+
+def test_run_rejects_an_unparseable_freeze_date(inputs, tmp_path):
+    from dataclasses import replace
+
+    config = replace(
+        inputs,
+        output_dir=str(tmp_path / "review-badfreeze"),
+        code_freeze="next friday",
+    )
+    with pytest.raises(RunError):
+        run(config)
+
+
 def test_priority_plan_proposes_only_when_jira_has_none():
     from bugtriage.finish import priority_plan
 
@@ -1348,4 +1438,4 @@ def test_docs_team_bug_ships_suggested_fix_attachment_and_never_moves_status(inp
     index = (review / "START-HERE.md").read_text()
     assert "**Attachment.**" in index
     assert "SUGGESTED-FIX.md" in index
-    assert "Proposed move to **In Review**" not in index
+    assert "Proposed move to **Review**" not in index

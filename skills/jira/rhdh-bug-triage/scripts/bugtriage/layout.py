@@ -301,8 +301,9 @@ def render_start_here(
     lines = [
         f"# RHDH bug triage — {as_of}",
         "",
-        "**Dry run.** Nothing was posted, transitioned, linked, or written to Jira. "
-        "No bugs were closed and no PRs were created. The comments in `comments/` are previews.",
+        "**Draft stage.** Nothing has been posted, transitioned, linked, or written to Jira yet. "
+        "No bugs were closed and no PRs were created. The comments in `comments/` are the exact "
+        "bodies to deliver; a run asked to stay read-only stops here.",
         "",
         "## Result",
         "",
@@ -488,7 +489,7 @@ def render_method(
         [
             "# Method",
             "",
-            "This is a read-only triage. The workflow is:",
+            "This triage drafts first and delivers second. The workflow is:",
             "",
             "1. **Verify the release.** The release under review is recorded in `release.md`; the tool records the supplied evidence link but does not verify its contents.",
             "2. **Read the bugs in full.** The export carries descriptions, comments, links, versions, and customer signals. Missing fields stay unknown, never empty.",
@@ -497,7 +498,7 @@ def render_method(
             "5. **Investigate one bug per fresh agent.** Each investigator writes one assessment with requirements, evidence, validation, and a fix plan.",
             "6. **Compose and check.** The tool checks evidence shape, method matching, proof gates, and delivery eligibility. It writes this phase.",
             "7. **Hold or propose.** A comment is only `propose` when the inputs are complete. Otherwise it stays `review_required` or is `suppress`.",
-            "8. **Handoff.** `02-fixes/` routes each finding to a pull request, documentation change, new issue, resolution, or blocked check. No write is performed.",
+            "8. **Handoff.** `02-fixes/` routes each finding to a pull request, documentation change, new issue, resolution, or blocked check. The commands write nothing; delivery follows the workflow.",
             "",
             "## Thresholds",
             "",
@@ -611,7 +612,22 @@ def render_run_audit(
     return "\n".join(lines)
 
 
-def render_release(*, current_release: str, release_evidence: str, generated_at: str) -> str:
+def render_release(
+    *,
+    current_release: str,
+    release_evidence: str,
+    generated_at: str,
+    feature_freeze: str = "",
+    code_freeze: str = "",
+) -> str:
+    freeze_lines = []
+    if feature_freeze or code_freeze:
+        freeze_lines = [
+            f"- Feature Freeze: {feature_freeze or 'not supplied'}",
+            f"- Code Freeze: {code_freeze or 'not supplied'}",
+            "- During Code Freeze, a critical customer-facing bug is still investigated, fixed locally and proposed automatically; landing a cherry-pick still needs Release Manager and PM approval, which the draft records and no gate enforces.",
+            "",
+        ]
     return "\n".join(
         [
             "# Release under review",
@@ -619,7 +635,7 @@ def render_release(*, current_release: str, release_evidence: str, generated_at:
             f"- Version: `{current_release}`",
             f"- Evidence: {release_evidence or 'not supplied'}",
             f"- Recorded: {generated_at}",
-            "",
+            *freeze_lines,
             "The tool records the supplied link; it does not verify the link's contents.",
             "Read the linked release record and the code anchors cited in each assessment before accepting a finding.",
             "",
@@ -642,7 +658,7 @@ def render_fixes_readme() -> str:
 | `resolution/KEY/` | Evidence for closing or retargeting a bug, including holds. |
 | `blocked/KEY/` | The attempted check and the missing evidence or access. |
 
-The event worker checks each patch against its recorded branch tip. Replaying the same request reuses its receipt. Shared repositories and Jira stay read-only.
+The event worker checks each patch against its recorded branch tip. Replaying the same request reuses its receipt. The commands write nothing; opened PRs and their URLs are recorded back into the event receipt.
 """
 
 
@@ -742,6 +758,8 @@ def write_phased_output(
     thresholds: Dict[str, float],
     release_evidence: str,
     assessments_dir: str,
+    feature_freeze: str = "",
+    code_freeze: str = "",
 ) -> None:
     triage = output_dir / TRIAGE
     fixes = output_dir / FIXES
@@ -809,6 +827,8 @@ def write_phased_output(
             current_release=current_release,
             release_evidence=release_evidence,
             generated_at=generated_at,
+            feature_freeze=feature_freeze,
+            code_freeze=code_freeze,
         ),
     )
     write_json(triage / "audit" / "selection.json", sample)
