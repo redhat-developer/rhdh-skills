@@ -28,13 +28,31 @@ from .policy import (
 DEFAULT_COOLDOWN_DAYS = 14
 MARKER_PREFIX = "rhdh-bug-triage:v1:"
 ATTRIBUTION = "rhdh-agentic-bug-triager · AI-generated. Check for accuracy."
+# The optional "Triage metrics:" pointer line must not break marker detection
+# on already-posted comments, with or without the pointer.
 MARKER_RE = re.compile(
-    rf"(?:{re.escape(MARKER_PREFIX)}|{re.escape(ATTRIBUTION)}\s+`?v1:)([a-f0-9]{{64}})\b"
+    rf"(?:{re.escape(MARKER_PREFIX)}|{re.escape(ATTRIBUTION)}\s+(?:Triage metrics:[^\n]*\s+)?`?v1:)"
+    rf"([a-f0-9]{{64}})\b"
 )
+METRICS_POINTER_RE = re.compile(r"Triage metrics:[^\n]*\n")
+
+# Delivery attaches the sanitized metrics receipt to the ticket only when
+# this is enabled. The footer pointer renders with the attachment and stays
+# dark without it, so a draft never references a file that is not attached.
+ATTACH_METRICS_RECEIPT = False
 
 
-def comment_footer(reference: str) -> str:
-    return f"{ATTRIBUTION}  \n`{reference.removeprefix('rhdh-bug-triage:')}`"
+def metrics_receipt_name(key: str, as_of: datetime) -> str:
+    """One name, minted once, shared by the footer and the attachment."""
+    return f"{key}-triage-metrics-{as_of:%Y-%m-%d}.json"
+
+
+def comment_footer(reference: str, metrics_file: str = "") -> str:
+    footer = ATTRIBUTION
+    if metrics_file:
+        footer += f"  \nTriage metrics: `{metrics_file}`"
+    footer += f"  \n`{reference.removeprefix('rhdh-bug-triage:')}`"
+    return footer
 
 
 ADF_HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)")
@@ -232,13 +250,16 @@ def plan_comment(
     marker = MARKER_PREFIX + fingerprint
 
     def decision(status: str, reason: str, **details) -> dict:
-        return {
+        plan = {
             "status": status,
             "reason": reason,
             "reference": marker,
             "cooldownDays": cooldown_days,
             **details,
         }
+        if ATTACH_METRICS_RECEIPT:
+            plan["metricsFile"] = metrics_receipt_name(packet.key, as_of)
+        return plan
 
     # Exact repeat suppression does not require a trustworthy timestamp, an ID,
     # or complete history: seeing the marker is enough to avoid another post.
@@ -264,9 +285,9 @@ def plan_comment(
         )
     body = packet.proposed_comment
     expected = recommendation_comment(packet, ticket)
-    unsigned = body.removesuffix(comment_footer(marker)).removesuffix(
-        f"Triage reference: `{marker}`."
-    )
+    unsigned = METRICS_POINTER_RE.sub("", body, count=1).removesuffix(
+        comment_footer(marker)
+    ).removesuffix(f"Triage reference: `{marker}`.")
     if unsigned.rstrip() not in {expected, short_draft(packet)}:
         return decision(
             "review_required", "Draft does not match the verified recommendation and proof."
@@ -412,4 +433,6 @@ def attach_comment_plan(
     # writer must preserve it through Markdown-to-ADF conversion and readback.
     if packet.proposed_comment:
         packet.proposed_comment = short_draft(packet)
-        packet.proposed_comment += "\n\n" + comment_footer(packet.comment_plan["reference"])
+        packet.proposed_comment += "\n\n" + comment_footer(
+            packet.comment_plan["reference"], packet.comment_plan.get("metricsFile", "")
+        )

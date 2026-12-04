@@ -724,7 +724,10 @@ def command_finish(args):
                     ),
                     "### Next steps",
                     next_steps,
-                    comment_footer(packet["commentPlan"]["reference"]),
+                    comment_footer(
+                        packet["commentPlan"]["reference"],
+                        packet["commentPlan"].get("metricsFile", ""),
+                    ),
                 )
             )
             case["delivery"] = (

@@ -552,6 +552,23 @@ def command_verify(args: argparse.Namespace) -> int:
     return 0
 
 
+def command_metrics(args: argparse.Namespace) -> int:
+    from .metrics import harvest_run
+
+    rollup = harvest_run(run_root=args.run, db_path=args.db or "")
+    if args.json:
+        print(json.dumps(rollup, indent=2))
+    else:
+        errors = rollup.get("errors") or []
+        print(
+            f"harvested {rollup.get('bugs', 0)} bugs into 01-triage/audit/metrics/"
+            f" ({len(errors)} errors)"
+        )
+        for entry in errors:
+            print(f"  {entry.get('key')}: {entry.get('error')}")
+    return 0
+
+
 def command_check(args: argparse.Namespace) -> int:
     probe = write_acli_probe()
     gh_path = shutil.which("gh")
@@ -851,6 +868,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="JSON mapping of custom-field IDs to their names, resolved through Jira",
     )
     backlog_parser.set_defaults(func=command_backlog)
+
+    metrics_parser = subparsers.add_parser(
+        "metrics",
+        help="harvest per-bug metrics receipts for a finished run (read-only)",
+    )
+    metrics_parser.add_argument("--run", required=True, help="run root written by `run`")
+    metrics_parser.add_argument(
+        "--db",
+        default="",
+        help="harness session store (default: $OPENCODE_DB or the local opencode store)",
+    )
+    metrics_parser.add_argument("--json", action="store_true")
+    metrics_parser.set_defaults(func=command_metrics)
 
     check_parser = subparsers.add_parser(
         "check", help="show what this tool can reach, without writing anything"

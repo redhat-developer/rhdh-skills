@@ -242,6 +242,45 @@ as "Proposed Team: …; components: …." for every stage. Delivery applies it
 through `/rhdh-jira-update`, which fills only the fields that are still
 missing; a dry-run or read-only run leaves it as a recorded proposal.
 
+## Harvest the run metrics
+
+Run this the same day the run finishes: the harness store prunes per-call
+detail after roughly a week, and a late harvest silently loses it.
+
+```bash
+python3 scripts/triage.py metrics --run review
+```
+
+The harvest is read-only and never blocks triage: a bug that cannot be
+harvested is recorded as an error in the rollup and the rest still write. It
+writes one receipt per bug under `01-triage/audit/metrics/<KEY>.json`, a
+sanitized copy named `<KEY>-triage-metrics-<date>.json` for Jira
+attachment, and the batch rollup `01-triage/audit/metrics.json`. Timings,
+turns, tokens and every tool call come from the harness store; verdict,
+verification and the estimate block come from `packets.json`. The receipt
+schema is documented in [report schema](../references/report-schema.md).
+
+Two ledger lines make the receipts trustworthy, and both are one append
+each — the only cost the harvest adds to a live run:
+
+- when the orchestrator spawns an investigator, append
+  `{"event": "bug.start", "key": "RHDHBUGS-3050", "session": "ses_…"}`
+  to `01-triage/audit/metrics/ledger.jsonl`, so the receipt resolves its
+  sessions by record instead of by session-title convention;
+- when a composed skill (for example `/rhdh-context`) returns, append
+  `{"event": "skill.end", "skill": "rhdh-context", "session": "ses_…"}`,
+  which upgrades that skill's attribution from a bounded segment to a
+  measured one.
+
+Without a ledger the harvest falls back to matching session titles
+(`Investigate <KEY>`, `Retry <KEY>`) and marks the receipt
+`recordSource: "heuristic-title-match"`.
+
+The `Triage metrics:` footer pointer and the Jira attachment are off by
+default (`ATTACH_METRICS_RECEIPT` in `scripts/bugtriage/comments.py`); the
+footer renders the pointer only when the sanitized receipt is attached, so
+a draft never references a file the ticket does not carry.
+
 ## Scoring against known answers
 
 ```bash
