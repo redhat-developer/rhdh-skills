@@ -133,9 +133,6 @@ CONTAINERFILE="$RHDH_CHECKOUT/build/containerfiles/gitlab-runner.Containerfile"
 [[ -f "$CATALOG_CHECKOUT/build/containerfiles/builder.Containerfile" ]] \
   || die "not an rhdh-plugin-catalog checkout: $CATALOG_CHECKOUT (missing build/containerfiles/builder.Containerfile)"
 
-command -v skopeo >/dev/null 2>&1 || die "skopeo is required"
-command -v podman >/dev/null 2>&1 || die "podman is required"
-
 # Resolve the stream version (X.Y) used in runner tags.
 if [[ -z "${STREAM_VERSION:-}" ]]; then
   if [[ -n "${CATALOG_CHECKOUT:-}" ]]; then
@@ -153,6 +150,9 @@ for co in "$RHDH_CHECKOUT" "${CATALOG_CHECKOUT:-}"; do
   branch=$(git -C "$co" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "?")
   [[ "$branch" == "$STREAM" ]] || die "$co is on branch '$branch', not '$STREAM'; check out the stream branch first"
 done
+
+command -v skopeo >/dev/null 2>&1 || die "skopeo is required"
+command -v podman >/dev/null 2>&1 || die "podman is required"
 
 # Resolve the builder tag and digest.
 if [[ -z "$BUILDER_TAG" ]]; then
