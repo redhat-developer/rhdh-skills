@@ -681,7 +681,7 @@ def load_export(path: str, field_names: Optional[Dict[str, str]] = None) -> List
 
 
 def parse_datetime(value: str) -> Optional[datetime]:
-    """Parse the ISO-8601 forms Jira emits, including the ``+0000`` offset."""
+    """Parse the ISO-8601 forms Jira emits, including numeric UTC offsets."""
     if not value:
         return None
     text = value.strip()

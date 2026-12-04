@@ -762,9 +762,11 @@ def test_finish_requires_consistent_evidence_for_all_selected_issues(inputs, tmp
         in draft
     )
     assert (
-        draft.splitlines()[-2].rstrip()
+        draft.splitlines()[-3].rstrip()
         == "rhdh-agentic-bug-triager · AI-generated. Check for accuracy."
     )
+    assert draft.splitlines()[-2].startswith("Triage metrics: `")
+    assert draft.splitlines()[-2].rstrip().endswith(f"{key}-triage-metrics-2026-11-17.json`")
     assert draft.splitlines()[-1].startswith("`v1:")
     completed = (review / "run.json").read_bytes()
     case = json.loads(completed)["cases"][key]

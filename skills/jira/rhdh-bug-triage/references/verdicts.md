@@ -107,7 +107,7 @@ legacy inputs; they cannot override the generated text. The workflow's one
 prose pass must not change verified meaning.
 
 Every investigated bug also carries a fix plan (see the
-[assessment fields](report-schema.md)): what a fix would change, where, and
+assessment fields): what a fix would change, where, and
 how big. It is rendered in the report next to the draft, not inside the
 Jira comment. A plan is guidance for the fix work that follows — never a
 permission to close.

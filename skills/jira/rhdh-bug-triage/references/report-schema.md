@@ -192,7 +192,7 @@ Records scoped progress separately from close recommendations. States:
 `not_assessed`, `not_established`, `partial_fix_supported` (positive
 evidence of a working subset), `verified_for_stated_scope`. The positive
 states need directly-cited claims; a promising merged PR without coverage
-proof is not a partial fix. See [discovery](discovery.md). Existing inputs
+proof is not a partial fix. See the discovery reference. Existing inputs
 without this block keep the full proof rules above.
 
 ## Delivery metadata (`commentPlan`)
@@ -256,4 +256,40 @@ release link, the field coverage, the reviewers or the facts.
 kept tracker is required for a duplicate label). Use answers established
 independently of this run. Strict mode fails on missing coverage, wrong
 firm conclusions (including wrong `still_valid`) or wrong close
-recommendations. See [verification](verification.md).
+recommendations. See the verification reference.
+
+## Metrics receipt (`metrics`)
+
+`triage.py metrics --run <root>` writes one receipt per bug under
+`01-triage/audit/metrics/`. The receipt measures where the investigation's
+time and calls went; it never measures correctness. Structure, top to bottom:
+
+- Identity: `issueKey`, `batchId`, `skillRevision`, `recordSource`
+  (`ledger`, `heuristic-title-match` or `packets-only`), `sessions`.
+- `timing`: an exact decomposition with no double counting —
+  `wallMs = idleMs + modelMs + toolMs + toolQueueMs`. Model time is turn
+  time minus tool execution minus dispatch queue; queue sits inside turn
+  time, which sits inside wall time next to idle.
+- `turns.count` and `tokens` (input, output, cacheRead, cacheWrite).
+- `skills`: one bucket per skill, keyed by the workflow's own names.
+  `rhdh-bug-triage` carries `work` labels (code-search, run-artifacts,
+  verify, scratch-setup, skill-docs-read, think-only, …) each with targets;
+  composed skills (`rhdh-forge`, `rhdh-jira-api`, `rhdh-context`, …) carry
+  `targets` directly. Every target holds `totalMs`, `turnMs` and the actual
+  `calls` (`{i, tool, ms, what}`), so every level drills into real entries.
+  Composed buckets carry `invocations` and an `attribution` note — inferred
+  by adapter or work signature when no formal skill invocation happened.
+- `expectedButNotSeen`: the prescribed composition with no attributed work.
+  Prescribed-but-unused is a signal about the composition, not an absence.
+- `verification` (`runtimeRequired`, `affectedPathReached`, `stopCode`),
+  `verdict`, and `estimate` (`storyPoints`, `storyPointsSuggestion`,
+  `confidence`, `confidenceBasis`) copied from `packets.json`. Confidence
+  is the citation-strength score, not a probability.
+- `attachmentName`: the sanitized copy's filename, `<KEY>-triage-metrics-<date>.json`.
+
+Invariants are asserted before a receipt is written: the timing
+decomposition sums to `wallMs`, skill turns sum to `turns.count`, every
+level's call counts sum to its parent, and the number of filed calls equals
+the number of recorded calls. The sanitized copy drops sessions, raw
+commands and private targets (local paths, scratch directories); it keeps
+aggregates, public repository names and the scoring blocks.
