@@ -13,16 +13,18 @@ on:
 
 permissions:
   contents: read
-  actions: read
+  actions: write
   pull-requests: write
 
 concurrency:
-  group: skillevaluator-review-${{ github.event.workflow_run.head_sha }}
+  # Keyed by head repository + branch (the PR's identity), not head SHA:
+  # SHA-keyed groups would never cancel same-PR runs.
+  group: skillevaluator-review-${{ github.event.workflow_run.head_repository.full_name }}/${{ github.event.workflow_run.head_branch }}
   cancel-in-progress: true
 
 jobs:
   review:
-    if: github.event.workflow_run.event == 'pull_request'
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion != 'cancelled'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -32,8 +34,6 @@ jobs:
           ref: ${{ github.event.workflow_run.head_sha }}
 
       - name: Download reports
-        id: reports
-        # Absent when the evaluation found no changed skills.
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
@@ -43,6 +43,12 @@ jobs:
 
       - name: Post findings as a PR review
         uses: actions/github-script@v8
+        env:
+          # The evaluation run's conclusion: a failure usually means the
+          # gate blocked on findings, but it can also mean the run died
+          # before writing reports; only a success proves "no changed
+          # skills".
+          EVAL_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
         with:
           script: |
             const dismissStale = async (pull_number) => {
@@ -85,10 +91,17 @@ jobs:
               return;
             }
 
-            // No reports (no changed skills): clear any stale review from an
-            // earlier run and stop.
+            // No reports: either no changed skills (evaluation succeeded)
+            // or the run died before writing anything. Only the first is
+            // safe to treat as clean; dismissing on the second would wipe
+            // a valid blocking review while the gate is red.
             const fs = require('fs');
             if (!fs.existsSync('skillevaluator-reports')) {
+              if (process.env.EVAL_CONCLUSION !== 'success') {
+                core.warning('Evaluation run did not complete cleanly and ' +
+                  'wrote no reports; leaving any existing review in place.');
+                return;
+              }
               await dismissStale(pr.number);
               core.info('No changed skills; no review posted.');
               return;
@@ -106,7 +119,13 @@ jobs:
             const dir = 'skillevaluator-reports';
             for (const f of fs.readdirSync(dir, { recursive: true })) {
               if (!String(f).endsWith('.json')) continue;
-              const r = JSON.parse(fs.readFileSync(path.join(dir, String(f)), 'utf8'));
+              let r;
+              try {
+                r = JSON.parse(fs.readFileSync(path.join(dir, String(f)), 'utf8'));
+              } catch (e) {
+                core.warning(`Skipping unreadable report ${f}: ${e.message}`);
+                continue;
+              }
               if (!r || r.overall_passed === undefined) continue;
               cliVersion = r.version || cliVersion;
               const root = path.relative(process.cwd(), r.target_path || '.').split(path.sep).join('/');
@@ -256,8 +275,9 @@ jobs:
             const comments = [];
             const inBody = [];
             for (const f of findings) {
-              const rest = f.lines.filter(Number.isInteger).slice(1).length
-                ? ` (also at line${f.lines.length > 2 ? 's' : ''} ${f.lines.filter(Number.isInteger).slice(1).join(', ')})` : '';
+              const intLines = f.lines.filter(Number.isInteger);
+              const rest = intLines.slice(1).length
+                ? ` (also at line${intLines.length > 2 ? 's' : ''} ${intLines.slice(1).join(', ')})` : '';
               const body = `**[${f.severity} · ${f.category}]** ${f.message}${rest}` +
                 (f.suggestion ? `\n> ${firstSentence(f.suggestion)}` : '') + evidence(f);
               if ((f.severity === 'HIGH' || f.severity === 'CRITICAL') && changed.has(f.file)) {
@@ -271,13 +291,15 @@ jobs:
             const link = f => `[\`${f.file}:${anchor(f)}\`](/${context.repo.owner}/${context.repo.repo}/blob/${headSha}/${f.file}#L${anchor(f)})`;
             const failed = summaries.filter(s => !s.passed);
             const highCount = findings.filter(f => f.severity === 'HIGH' || f.severity === 'CRITICAL').length;
+            const blocking = findings.filter(f => f.severity !== 'INFO').length;
             const lines = [
               `${failed.length ? '🔴 **SkillEvaluator: changes requested**' : '🟢 **SkillEvaluator: passed**'} — ` +
-                `${failed.length}/${summaries.length} skills failed · ${highCount} unique high/critical findings`,
+                `${failed.length}/${summaries.length} skills failed · ${blocking} blocking findings (LOW and up), ` +
+                `${highCount} of them high/critical`,
             ];
             for (const s of summaries) {
               lines.push(`- ${s.passed ? '✅' : '❌'} **${s.name}** — quality ${s.grade ?? '?'} (${s.score ?? 'n/a'}/100${s.dims ? `: ${s.dims}` : ''}) · ` +
-                `${s.severity.critical || 0} critical / ${s.severity.high || 0} high / ${s.severity.medium || 0} medium`);
+                `${s.severity.critical || 0} critical / ${s.severity.high || 0} high / ${s.severity.medium || 0} medium / ${s.severity.low || 0} low`);
             }
             // Account for everything else the CLI reports: failed or
             // skipped checks, incomplete scans, publication eligibility.
@@ -297,13 +319,14 @@ jobs:
             lines.push('', '---',
               '*To reproduce locally:*',
               ...[...new Set(summaries.map(s => s.dir))].map(d =>
-                `\`uvx --python ">=3.12" --from "skillevaluator[all]" skillevaluator validate ${d} --profile default --tiers 1 -r cli\``),
+                `\`uvx --python ">=3.12" --from "skillevaluator[all]==1.3.1" skillevaluator validate ${d} --profile default --tiers 1 -r cli\``),
               '',
               `*SkillEvaluator ${cliVersion ? `v${cliVersion} · ` : ''}[workflow run](${context.payload.workflow_run.html_url})*`);
 
             // Dismiss any stale review from a previous run of this workflow.
             await dismissStale(pr.number);
 
+            let posted = false;
             try {
               try {
                 await github.rest.pulls.createReview({
@@ -314,16 +337,18 @@ jobs:
                   body: lines.join('\n'),
                   comments,
                 });
+                posted = true;
               } catch (e) {
                 // A comment line outside the diff rejects the whole review;
-                // fall back to everything in the body.
-                for (const { f, body } of inBody.concat(comments.map(c => ({
-                  f: findings.find(x => x.file === c.path),
-                  body: c.body,
-                })))) {
+                // fall back to putting the failed inline comments in the
+                // body. inBody entries are already in the details section.
+                const fallback = [];
+                for (const c of comments) {
+                  const f = findings.find(x => x.file === c.path && x.lines.includes(c.line));
                   if (!f) continue;
-                  lines.unshift(`${icon(f.severity)} ${link(f)} ${String(body).replace(/\n/g, ' ')}`);
+                  fallback.push(`${icon(f.severity)} ${link(f)} ${String(c.body).replace(/\n/g, ' ')}`);
                 }
+                lines.unshift(...fallback);
                 await github.rest.pulls.createReview({
                   owner: context.repo.owner,
                   repo: context.repo.repo,
@@ -331,7 +356,29 @@ jobs:
                   event: 'REQUEST_CHANGES',
                   body: lines.join('\n'),
                 });
+                posted = true;
               }
             } catch (e) {
               core.warning(`Could not post a review (${e.message}).`);
+            }
+
+            // The artifact's job ends when the review is posted; it stays
+            // only as the fallback when posting failed.
+            if (posted) {
+              try {
+                const { data: artifacts } = await github.rest.actions.listWorkflowRunArtifacts({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  run_id: context.payload.workflow_run.id,
+                });
+                for (const a of artifacts.artifacts.filter(x => x.name === 'skillevaluator-reports')) {
+                  await github.rest.actions.deleteArtifact({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    artifact_id: a.id,
+                  });
+                }
+              } catch (e) {
+                core.warning(`Could not delete the reports artifact: ${e.message}`);
+              }
             }
