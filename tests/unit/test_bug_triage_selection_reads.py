@@ -64,6 +64,22 @@ def select(records, **config):
     )
 
 
+def test_story_points_read_by_resolved_name_and_flat_key():
+    named = normalize_issue(issue(customfield_10099=13), {"customfield_10099": "Story Points"})
+    assert named.story_points == 13.0
+
+    flat = normalize_issue({"key": "RHDHBUGS-5", "storyPoints": "8"})
+    assert flat.story_points == 8.0
+
+    garbage = normalize_issue(
+        issue(customfield_10099={"value": "m"}), {"customfield_10099": "Story Points"}
+    )
+    assert garbage.story_points is None
+
+    absent = normalize_issue(issue())
+    assert absent.story_points is None
+
+
 def test_search_priority_ordered_bug_keys_partitions_and_fails_loudly(monkeypatch):
     from bugtriage import jira
 

@@ -2,7 +2,8 @@
 
 Two inputs are supported: a JSON export (the offline path used by tests and by a
 host adapter) and ``acli``. Neither adapter can write, transition, comment, or
-link anything. That is the structural half of the dry-run guarantee.
+link anything; delivery goes through the workflow's gated delivery step,
+never through these adapters.
 """
 
 from __future__ import annotations

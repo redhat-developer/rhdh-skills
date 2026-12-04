@@ -207,7 +207,7 @@ def test_unclear_preserves_checked_validation_without_claiming_no_check_occurred
         summary="The current guide resolves the documented path, but the reported environment still needs comparison.",
     )
     packet = evaluate(ticket(), [], finding, RELEASE)
-    assert packet.policy_version == 5
+    assert packet.policy_version == 6
     assert packet.verdict == "unclear"
     assert "no definitive triage conclusion is established" in packet.proposed_comment
     assert finding.validation["summary"] in packet.proposed_comment
