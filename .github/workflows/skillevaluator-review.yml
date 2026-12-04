@@ -34,8 +34,9 @@ jobs:
       # this workflow runs with the base repo's write-scoped token.
       # Head files (anchors, frontmatter) are read over the GitHub
       # contents API at the pinned head SHA instead — bytes, not code.
-      # The PR refs live in this repo (refs/pull/*/head), so the API
-      # resolves fork head SHAs here.
+      # PR refs (refs/pull/*/head) live in the base repo, so the API is
+      # expected to resolve fork head SHAs here — not yet proven by a
+      # fork evaluation run (graceful fallback: anchors land at line 1).
       - name: Load tool versions
         # Read the base repo's own versions file (default branch), never
         # interpolated via ${{ }}: values land in GITHUB_ENV and the review
@@ -43,12 +44,9 @@ jobs:
         # injection.
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          if gh api "repos/${GITHUB_REPOSITORY}/contents/.github/skillevaluator-versions.env" --jq .content | base64 -d | grep -E "^[A-Z_]+=" >> "$GITHUB_ENV"; then
-            echo "versions loaded"
-          else
-            echo "::warning::skillevaluator-versions.env not readable; review footer will lack pinned tool versions"
-          fi
+        # Fails loudly (bash -eo pipefail) if the file is unreadable or
+        # malformed — same contract as the pre-API step it replaced.
+        run: gh api "repos/${GITHUB_REPOSITORY}/contents/.github/skillevaluator-versions.env" --jq .content | base64 -d | grep -E "^[A-Z_]+=" >> "$GITHUB_ENV"
 
       - name: Download reports
         continue-on-error: true
@@ -118,7 +116,7 @@ jobs:
                   text = Buffer.from(data.content, 'base64').toString('utf8');
                 }
               } catch (e) {
-                core.info(`Could not read ${p} at ${headSha.slice(0, 7)}: ${e.message}`);
+                core.warning(`Could not read ${p} at ${headSha.slice(0, 7)}: ${e.message}`);
               }
               headFileCache.set(p, text);
               return text;
