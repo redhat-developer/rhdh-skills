@@ -15,6 +15,17 @@ receipt, and the evaluator's comment workflow only trusts scans launched
 from this repository. Fork PRs would arrive without the evaluator's
 verified feedback loop, so we reject them instead.
 
+Why the evaluator is this way: SkillEvaluator treats its reports as
+evidence, and evidence that cannot be verified is not published. The
+scanner does not execute or import the code it scans; when required
+scanner evidence is missing or incomplete, the verdict is incomplete,
+not green. Publication then requires proof of provenance: the scan job
+mints an OIDC receipt, and the comment and publisher workflows verify it
+against the approved caller workflow before posting. GitHub withholds
+id-token from fork runs, so a fork can never produce a receipt this
+chain accepts. The same-repo rule is what makes the receipt mean
+something.
+
 ## Set up the repository
 
 ```bash
