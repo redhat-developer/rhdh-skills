@@ -40,7 +40,7 @@ jobs:
         # Read into GITHUB_ENV, never interpolated via ${{ }}: the file is
         # fork-controlled on PRs, and interpolation would be script
         # injection.
-        run: cat .github/skillevaluator-versions.env >> "$GITHUB_ENV"
+        run: grep -E "^[A-Z_]+=" .github/skillevaluator-versions.env >> "$GITHUB_ENV"
 
       - name: Download reports
         continue-on-error: true
