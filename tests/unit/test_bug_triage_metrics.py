@@ -24,6 +24,7 @@ from bugtriage.comments import (  # noqa: E402
 )
 from bugtriage.metrics import (  # noqa: E402
     MetricsError,
+    attach_receipts,
     classify,
     harvest_run,
 )
@@ -282,6 +283,113 @@ def test_harvest_end_to_end(tmp_path):
 def test_harvest_requires_existing_run_root(tmp_path):
     with pytest.raises(MetricsError):
         harvest_run(run_root=str(tmp_path / "missing"), db_path=str(tmp_path / "x.db"))
+
+
+class _FakeResponse:
+    def __init__(self, status, body):
+        self.status = status
+        self._body = json.dumps(body).encode() if not isinstance(body, bytes) else body
+
+    def read(self):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+def test_attach_receipts_uploads_and_verifies(tmp_path):
+    db = _build_store(tmp_path / "store.db")
+    run_root = tmp_path / "review"
+    _write_run(run_root)
+    harvest_run(run_root=str(run_root), db_path=db)
+
+    uploads = []
+    uploaded = set()
+
+    def fake_opener(req, timeout=60):
+        url = req.full_url
+        if url.endswith("/attachments"):
+            uploads.append((url, req.data, dict(req.header_items())))
+            key = url.rsplit("/issue/", 1)[1].split("/")[0]
+            uploaded.add(key)
+            return _FakeResponse(200, [{"filename": f"{key}-triage-metrics-2026-12-04.json"}])
+        if "fields=attachment" in url:
+            key = url.rsplit("/issue/", 1)[1].split("?")[0]
+            names = [{"filename": "screenshot.png"}]
+            if key in uploaded:
+                names.append({"filename": f"{key}-triage-metrics-2026-12-04.json"})
+            return _FakeResponse(200, {"fields": {"attachment": names}})
+        raise AssertionError("unexpected request: " + url)
+
+    results = attach_receipts(
+        str(run_root),
+        site="stage-redhat.atlassian.net",
+        email="user@example.com",
+        token="tok",
+        opener=fake_opener,
+    )
+    assert len(results) == 2 and all("error" not in r for r in results)
+    by_key = {r["key"]: r for r in results}
+    assert by_key["TEST-1"]["file"] == "TEST-1-triage-metrics-2026-12-04.json"
+    assert by_key["TEST-1"]["verified"] is True
+    # the upload carried the sanitized file content and auth headers
+    url, body, headers = uploads[0]
+    assert url == "https://stage-redhat.atlassian.net/rest/api/3/issue/TEST-1/attachments"
+    assert b"TEST-1-triage-metrics-2026-12-04.json" in body
+    assert any(name.lower() == "authorization" for name in headers)
+    # the delivery record notes the verified write
+    record = json.loads(
+        (run_root / "01-triage" / "audit" / "delivery.json").read_text()
+    )
+    assert record["attachments"][0]["key"] == "TEST-1"
+    assert record["attachments"][0]["verified"] is True
+
+
+def test_attach_receipts_records_readback_failure(tmp_path):
+    db = _build_store(tmp_path / "store.db")
+    run_root = tmp_path / "review"
+    _write_run(run_root)
+    harvest_run(run_root=str(run_root), db_path=db)
+
+    def fake_opener(req, timeout=60):
+        if req.full_url.endswith("/attachments"):
+            return _FakeResponse(200, [{"filename": "TEST-1-triage-metrics-2026-12-04.json"}])
+        return _FakeResponse(200, {"fields": {"attachment": [{"filename": "other.png"}]}})
+
+    results = attach_receipts(
+        str(run_root), site="s.example.com", email="u", token="t", opener=fake_opener
+    )
+    assert results[0]["error"] == "attachment not visible on readback"
+    assert not (run_root / "01-triage" / "audit" / "delivery.json").exists()
+
+
+def test_attach_receipts_skips_already_attached(tmp_path):
+    db = _build_store(tmp_path / "store.db")
+    run_root = tmp_path / "review"
+    _write_run(run_root)
+    harvest_run(run_root=str(run_root), db_path=db)
+
+    def fake_opener(req, timeout=60):
+        url = req.full_url
+        assert not url.endswith("/attachments"), "must not re-upload an attached receipt"
+        key = url.rsplit("/issue/", 1)[1].split("?")[0]
+        return _FakeResponse(
+            200,
+            {"fields": {"attachment": [{"filename": f"{key}-triage-metrics-2026-12-04.json"}]}},
+        )
+
+    results = attach_receipts(
+        str(run_root), site="s.example.com", email="u", token="t", opener=fake_opener
+    )
+    assert all(r.get("alreadyAttached") for r in results), results
+
+
+def test_attach_receipts_requires_site():
+    with pytest.raises(MetricsError):
+        attach_receipts("/tmp", site="", email="u", token="t")
 
 
 def test_comment_footer_with_metrics_pointer():

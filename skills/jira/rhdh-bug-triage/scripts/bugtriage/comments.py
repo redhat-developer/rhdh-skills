@@ -36,10 +36,10 @@ MARKER_RE = re.compile(
 )
 METRICS_POINTER_RE = re.compile(r"Triage metrics:[^\n]*\n")
 
-# Delivery attaches the sanitized metrics receipt to the ticket only when
-# this is enabled. The footer pointer renders with the attachment and stays
-# dark without it, so a draft never references a file that is not attached.
-ATTACH_METRICS_RECEIPT = False
+# Delivery attaches the sanitized metrics receipt to the ticket and renders
+# the footer pointer with it. Set to False to keep receipts internal-only;
+# the pointer never renders without the attachment.
+ATTACH_METRICS_RECEIPT = True
 
 
 def metrics_receipt_name(key: str, as_of: datetime) -> str:
@@ -306,7 +306,10 @@ def plan_comment(
         return decision(
             "review_required", "Comment needs linked evidence from the packet; check its citations."
         )
+    # Markdown links and code spans (a filename carrying an issue key, for
+    # example) are not bare key references the reader must chase.
     unlinked = re.sub(r"\[[^\]]+\]\([^\s)]+\)", "", body)
+    unlinked = re.sub(r"`[^`\n]+`", "", unlinked)
     if re.search(r"https?://", unlinked):
         return decision("review_required", "Format the evidence URLs as Markdown links.")
     if re.search(r"\b(?:RHDHBUGS|RHIDP|RHDHPLAN|RHDHSUPP|ACCOUNT)-\d+\b", unlinked):

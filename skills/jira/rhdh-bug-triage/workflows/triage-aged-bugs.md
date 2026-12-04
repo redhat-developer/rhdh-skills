@@ -276,10 +276,25 @@ Without a ledger the harvest falls back to matching session titles
 (`Investigate <KEY>`, `Retry <KEY>`) and marks the receipt
 `recordSource: "heuristic-title-match"`.
 
-The `Triage metrics:` footer pointer and the Jira attachment are off by
+The `Triage metrics:` footer pointer and the Jira attachment are on by
 default (`ATTACH_METRICS_RECEIPT` in `scripts/bugtriage/comments.py`); the
 footer renders the pointer only when the sanitized receipt is attached, so
-a draft never references a file the ticket does not carry.
+a draft never references a file the ticket does not carry. At delivery
+time, after posting the ADF comment, attach each bug's sanitized receipt
+and verify it landed:
+
+```bash
+JIRA_SITE=stage-redhat.atlassian.net JIRA_EMAIL=you@example.com \
+JIRA_API_TOKEN=… python3 scripts/triage.py metrics --run review --attach
+```
+
+The upload uses `POST /rest/api/3/issue/KEY/attachments` (acli has no
+attachment upload command), reads the issue back to confirm the filename,
+and records every verified write in `01-triage/audit/delivery.json`.
+Credentials come from the environment or `--site/--email/--token-file`;
+the harvest itself never reads secrets. If the comment was already posted
+without the pointer, update that comment in place rather than posting
+again — the repeat-suppression marker matches both footer forms.
 
 ## Scoring against known answers
 

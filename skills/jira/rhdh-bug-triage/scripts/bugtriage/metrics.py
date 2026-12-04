@@ -712,6 +712,159 @@ def default_store_path() -> str:
     )
 
 
+def _normalize_site(site: str) -> str:
+    site = site.strip().rstrip("/")
+    if not site:
+        raise MetricsError("a Jira site is required to attach receipts")
+    if not site.startswith(("http://", "https://")):
+        site = "https://" + site
+    return site
+
+
+def _multipart(filename: str, content: bytes, boundary: str) -> bytes:
+    header = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+        f"Content-Type: application/json\r\n\r\n"
+    ).encode()
+    return header + content + f"\r\n--{boundary}--\r\n".encode()
+
+
+def _record_delivery(root: Path, entry: Dict[str, Any]) -> None:
+    path = root.joinpath(*AUDIT_DIR, "delivery.json")
+    document: Dict[str, Any] = {"schemaVersion": 1, "writes": [], "attachments": []}
+    if path.is_file():
+        try:
+            loaded = json.loads(path.read_text())
+            if isinstance(loaded, dict):
+                document = loaded
+        except json.JSONDecodeError:
+            pass
+    attachments = document.setdefault("attachments", [])
+    if not any(item.get("key") == entry["key"] and item.get("file") == entry["file"] for item in attachments):
+        attachments.append(entry)
+    document.setdefault("writes", [])
+    document.setdefault("schemaVersion", 1)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(document, indent=2) + "\n")
+
+
+def attach_receipts(
+    run_root: str,
+    *,
+    site: str,
+    email: str,
+    token: str,
+    keys: Optional[List[str]] = None,
+    timeout: int = 60,
+    opener=None,
+) -> List[Dict[str, Any]]:
+    """Upload each bug's sanitized metrics receipt and verify it landed.
+
+    This is the delivery-time half of the metrics attachment: the drafts
+    carry the ``Triage metrics:`` pointer (see ``ATTACH_METRICS_RECEIPT``),
+    the harvester wrote the sanitized file the pointer names, and this
+    upload makes the pointer true. Every upload is verified by reading the
+    issue back and confirming the filename; each verified write is recorded
+    in ``01-triage/audit/delivery.json``. Credentials are supplied by the
+    caller (typically ``JIRA_SITE``/``JIRA_EMAIL``/``JIRA_API_TOKEN``); the
+    harvest itself never reads secrets.
+    """
+    import base64
+    import uuid
+    import urllib.request
+    import urllib.error
+
+    if opener is None:
+        opener = urllib.request.urlopen
+    root = Path(run_root)
+    metrics_dir = root.joinpath(*AUDIT_DIR, METRICS_DIRNAME)
+    site = _normalize_site(site)
+    auth = base64.b64encode(f"{email}:{token}".encode()).decode()
+
+    def request(url: str, *, method: str = "GET", data: bytes = b"", headers: Dict[str, str]):
+        req = urllib.request.Request(url, data=data if data else None, method=method, headers=headers)
+        with opener(req, timeout=timeout) as response:
+            body = response.read()
+            return response.status, body
+
+    results: List[Dict[str, Any]] = []
+    for receipt_path in sorted(metrics_dir.glob("*.json")):
+        if "-triage-metrics-" in receipt_path.name or receipt_path.name in ("ledger.jsonl",):
+            continue
+        try:
+            receipt = json.loads(receipt_path.read_text())
+        except json.JSONDecodeError:
+            continue
+        key = receipt.get("issueKey")
+        attachment_name = receipt.get("attachmentName")
+        if not key or not attachment_name:
+            continue
+        if keys and key not in keys:
+            continue
+        attachment = metrics_dir / attachment_name
+        if not attachment.is_file():
+            results.append({"key": key, "error": f"sanitized receipt missing: {attachment_name}"})
+            continue
+        content = attachment.read_bytes()
+        boundary = "----rhdh-metrics-" + uuid.uuid4().hex
+        try:
+            # idempotent delivery: skip bugs whose receipt is already attached
+            status, body = request(
+                f"{site}/rest/api/3/issue/{key}?fields=attachment",
+                headers={"Authorization": f"Basic {auth}", "Accept": "application/json"},
+            )
+            existing = [
+                item.get("filename")
+                for item in json.loads(body).get("fields", {}).get("attachment", [])
+            ]
+            if attachment_name in existing:
+                results.append(
+                    {"key": key, "file": attachment_name, "verified": True, "alreadyAttached": True}
+                )
+                continue
+            status, body = request(
+                f"{site}/rest/api/3/issue/{key}/attachments",
+                method="POST",
+                data=_multipart(attachment_name, content, boundary),
+                headers={
+                    "Authorization": f"Basic {auth}",
+                    "X-Atlassian-Token": "no-check",
+                    "Content-Type": f"multipart/form-data; boundary={boundary}",
+                },
+            )
+            if status not in (200, 201):
+                results.append({"key": key, "error": f"upload returned HTTP {status}"})
+                continue
+            status, body = request(
+                f"{site}/rest/api/3/issue/{key}?fields=attachment",
+                headers={"Authorization": f"Basic {auth}", "Accept": "application/json"},
+            )
+            names = [
+                item.get("filename")
+                for item in json.loads(body).get("fields", {}).get("attachment", [])
+            ]
+            if attachment_name not in names:
+                results.append({"key": key, "error": "attachment not visible on readback"})
+                continue
+        except urllib.error.HTTPError as error:
+            results.append({"key": key, "error": f"upload failed: HTTP {error.code}"})
+            continue
+        except OSError as error:
+            results.append({"key": key, "error": f"upload failed: {error}"})
+            continue
+        entry = {
+            "attachedAt": now_iso(),
+            "key": key,
+            "file": attachment_name,
+            "size": len(content),
+            "verified": True,
+        }
+        _record_delivery(root, entry)
+        results.append(entry)
+    return results
+
+
 def harvest_run(run_root: str, db_path: str = "") -> Dict[str, Any]:
     """Harvest every bug in a run; a per-bug failure never stops the batch."""
     root = Path(run_root)
