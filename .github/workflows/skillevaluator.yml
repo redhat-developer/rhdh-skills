@@ -16,12 +16,9 @@ concurrency:
 permissions:
   contents: read
 
-# Tool versions, defined once per file (workflow files cannot share env).
+# Tool versions live in .github/skillevaluator-versions.env, loaded in
+# the first step so both workflows share one reviewable source.
 # The Python floor is the evaluator tool's own requirement, not the repo's.
-env:
-  SKILLEVALUATOR_PYTHON: '3.13'
-  SKILLEVALUATOR_VERSION: '1.3.1'
-  UV_VERSION: '0.13.5'
 
 jobs:
   tier1:
@@ -42,6 +39,12 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+
+      - name: Load tool versions
+        # Read into GITHUB_ENV, never interpolated via ${{ }}: the file is
+        # fork-controlled on PRs, and interpolation would be script
+        # injection.
+        run: cat .github/skillevaluator-versions.env >> "$GITHUB_ENV"
 
       - uses: astral-sh/setup-uv@v10.4.2
         with:

@@ -16,10 +16,8 @@ permissions:
   actions: write
   pull-requests: write
 
-# Keep in sync with skillevaluator.yml (workflow files cannot share env).
-env:
-  SKILLEVALUATOR_PYTHON: '3.13'
-  SKILLEVALUATOR_VERSION: '1.3.1'
+# Tool versions live in .github/skillevaluator-versions.env, loaded in
+# the first step so both workflows share one reviewable source.
 
 concurrency:
   # Keyed by head repository + branch (the PR's identity), not head SHA:
@@ -37,6 +35,12 @@ jobs:
           # The head commit the evaluation ran against; anchors and
           # frontmatter lookups read files from it.
           ref: ${{ github.event.workflow_run.head_sha }}
+
+      - name: Load tool versions
+        # Read into GITHUB_ENV, never interpolated via ${{ }}: the file is
+        # fork-controlled on PRs, and interpolation would be script
+        # injection.
+        run: cat .github/skillevaluator-versions.env >> "$GITHUB_ENV"
 
       - name: Download reports
         continue-on-error: true
