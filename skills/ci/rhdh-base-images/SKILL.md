@@ -135,9 +135,11 @@ markers).
   line — the `constraints.go` pin in `.github/renovate.json` — is the source of
   truth and the ceiling: the `go` directive moves on `main` only, with `godebug`
   and the pin in the same commit; `toolchain` tracks the go-toolset image within
-  the line. A `go`/`toolchain` sitting **above** the pin is drift — repair it
-  back down to the pin (a pin of `1.26` with a stray `1.27` line comes back
-  down). Never lower either to match an older **image**; a newer pin already
+  the line. A `go`/`toolchain` sitting **above** the pin is drift — on a
+  `release-*` branch repair it back down to the pin (a pin of `1.26` with a
+  stray `1.27` line comes back down); on `main` the pin follows the directive
+  instead (the policy requires them equal). Never lower either to match an
+  older **image**; a newer pin already
   present (for example from Renovate) is valid — leave it. After every edit,
   run `go mod tidy` with the Go from the go-toolset image that builds the
   branch, and commit `go.mod` + `go.sum` together (plus
