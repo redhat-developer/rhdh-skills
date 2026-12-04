@@ -999,12 +999,8 @@ update_nvm_releases_readme() {
         -e "s|^The latest RPM is \`v[^\`]*\`\.|The latest RPM is \`${node_version}\`.|" \
         -e "s|^NODE_HEADERS_VERSION=v[0-9].*|NODE_HEADERS_VERSION=${node_version}|" \
         "${readme}"
-    # Example `node --version` output in the first code block. The version is
-    # hoisted into a plain variable first: a command substitution inside the
-    # sed expression trips static security parsers (static_parse_limit),
-    # which then report the whole script as only partially analyzed.
-    local example_version="${node_version}"
-    sed -i -E "s/^v[0-9]+\\.[0-9]+\\.[0-9]+$/${example_version}/" "${readme}"
+    # Example `node --version` output in the first code block.
+    sed -i -E "s/^v[0-9]+\\.[0-9]+\\.[0-9]+$/$(printf '%s' "${node_version}")/" "${readme}"
     # Example podman run image tags follow the pinned builder FROM tag
     # (digest stripped) so the README matches builder.Containerfile.
     if [[ -n "${image}" ]]; then
@@ -1569,14 +1565,6 @@ go_version_same_minor() {
     [[ -n "${left}" && -n "${right}" && "${left}" == "${right}" ]]
 }
 
-# True when version $1 sits on a strictly newer major.minor line than the
-# Renovate pin $2 ("1.26"). Accepts an optional "go" prefix.
-go_version_above_line() {
-    local v="${1#go}" pin="${2#go}"
-    [[ -n "${v}" && -n "${pin}" ]] || return 1
-    go_version_gte "${v}" "${pin}.0" && ! go_version_same_minor "${v}" "${pin}"
-}
-
 # The repo's declared Go line from Renovate constraints.go ("1.26"), or empty
 # when .github/renovate.json has no pin. Run inside the repo directory.
 go_mod_renovate_go_line() {
@@ -1756,55 +1744,6 @@ update_operator_go_mod() {
     if [[ -n "${renovate_line}" ]] && { [[ -z "${cap_line}" ]] || \
         [[ "$(printf '%s\n%s\n' "${cap_line}" "${renovate_line}" | sort -V | tail -n1)" == "${renovate_line}" ]]; }; then
         cap_line="${renovate_line}"
-    fi
-
-    # Repair drift above the Go line (RHIDP-18915): on a release-* branch the
-    # pin is the declared line, so a go/toolchain sitting above it comes back
-    # down to the pin (must-gather release-2.1 landed go 1.27 over pin 1.26
-    # before the cap existed). On main the pin follows the directive instead
-    # — go-version-policy.md TL;DR requires constraints.go to equal the go
-    # directive there — so nothing is lowered on main. Lowering to the pin is
-    # repair; lowering to match an older image stays forbidden.
-    if ! go_directive_bump_allowed "${branch}" && [[ -n "${renovate_line}" ]] \
-        && { go_version_above_line "${current_go}" "${renovate_line}" \
-             || go_version_above_line "${current_plain}" "${renovate_line}"; }; then
-        local repair_go=0 repair_toolchain=0 target_go="${current_go}" target_tc="${current_plain}"
-        if go_version_above_line "${current_go}" "${renovate_line}"; then
-            repair_go=1
-            target_go="${renovate_line}.0"
-        fi
-        if go_version_above_line "${current_plain}" "${renovate_line}"; then
-            repair_toolchain=1
-            # The toolchain lands on the image's Go when the image carries the
-            # pin's line, else on the pin's .0 — Renovate's golang-version
-            # patch updates raise it from there within the line.
-            if go_version_same_minor "${go_full}" "${renovate_line}"; then
-                target_tc="${go_full}"
-            else
-                target_tc="${renovate_line}.0"
-            fi
-        fi
-        log "Go toolchain: repairing go.mod back to the Go line ${renovate_line} on ${branch} (go ${current_go} / ${current_toolchain:-none} sit above the pin; RHIDP-18915)"
-        write_go_mod_versions "${target_go}" "${target_tc}" "${repair_go}" "${repair_toolchain}" 0
-        if ! go_mod_tidy "${image}" "${repo_dir}"; then
-            log "Go toolchain: go mod tidy failed; restoring go.mod / go.sum"
-            git checkout -- go.mod go.sum .github/renovate.json 2>/dev/null || true
-            status_fail "${kind}" "${branch}" go "Go toolchain: go mod tidy failed after repairing go.mod"
-            popd >/dev/null
-            return 0
-        fi
-        local post_repair_go
-        post_repair_go=$(grep -E '^go ' go.mod 2>/dev/null | awk '{print $2}' || true)
-        if [[ -n "${target_go}" && "${post_repair_go}" != "${target_go}" ]]; then
-            log "Go toolchain: go mod tidy moved the go directive to ${post_repair_go}; restoring go.mod / go.sum"
-            git checkout -- go.mod go.sum .github/renovate.json 2>/dev/null || true
-            status_fail "${kind}" "${branch}" go "Go toolchain: go mod tidy changed the go directive from ${target_go} to ${post_repair_go} during repair"
-            popd >/dev/null
-            return 0
-        fi
-        commit_push_paths "${branch}" "chore: repair go.mod to the Renovate go line ${renovate_line} [skip-build]" go.mod go.sum
-        popd >/dev/null
-        return 0
     fi
 
     if go_directive_bump_allowed "${branch}"; then
