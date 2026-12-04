@@ -176,7 +176,9 @@ class Collector:
             return result
         try:
             raw = base64.b64decode("".join(value.get("content", "").split()), validate=True)
-            blob = hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest()
+            blob = hashlib.sha1(
+                b"blob " + str(len(raw)).encode() + b"\0" + raw, usedforsecurity=False
+            ).hexdigest()
             if len(raw) != expected_size or blob != expected_blob or blob != value.get("sha"):
                 raise ValueError("source size/blob identity does not match returned bytes")
             result.update(

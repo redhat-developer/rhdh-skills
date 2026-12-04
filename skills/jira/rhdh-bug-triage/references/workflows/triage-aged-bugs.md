@@ -101,7 +101,7 @@ diffs, and check what release a fix really shipped in. Search the bug key,
 the keys it links to, the symptoms, and the promising candidates from the
 list. Read the URLs hidden inside links and inline cards too. Finding
 nothing does not prove there is no fix. See
-[evidence sources](../references/evidence-sources.md).
+[evidence sources](../evidence-sources.md).
 
 Then give each investigator its own small file, instead of the whole export:
 
@@ -126,7 +126,7 @@ code is written:
 - Rebuild the failure from the report and discussion, then trace it in the
   release's own sources. Record the method, outcome, exact release and links
   in `validation` — or state exactly what is still unknown.
-- Follow [bug verification](../references/bug-verification.md) for every kind
+- Follow [bug verification](../bug-verification.md) for every kind
   of bug: frontend, backend, configuration, docs, dependencies, installation.
   Record the checks in `investigation`. For each new assessment, set
   `investigation.classification` with `kind`, `basis`, and an evidence `ref`.
@@ -204,7 +204,7 @@ inputs, which hashes, which code, and `writes: []`).
 
 To make the source citations tamper-evident, write a read plan first (which
 sources, which checks — see
-[verification acquisition](../references/verification-acquisition.md)), run
+[verification acquisition](../verification-acquisition.md)), run
 `python3 scripts/triage.py verify --plan verification-plan.json --out
 verification`, read what came back, and add `--verification verification` to
 `run`. This step makes network reads and hashes them; it runs no code and
@@ -258,7 +258,7 @@ sanitized copy named `<KEY>-triage-metrics-<date>.json` for Jira
 attachment, and the batch rollup `01-triage/audit/metrics.json`. Timings,
 turns, tokens and every tool call come from the harness store; verdict,
 verification and the estimate block come from `packets.json`. The receipt
-schema is documented in [report schema](../references/report-schema.md).
+schema is documented in [report schema](../report-schema.md).
 
 Two ledger lines make the receipts trustworthy, and both are one append
 each — the only cost the harvest adds to a live run:
@@ -304,7 +304,7 @@ python3 scripts/triage.py evaluate --packets review/01-triage/audit/packets.json
 ```
 
 Use bugs whose answers were established independently (see
-[verification](../references/verification.md)). Report wrong "still valid"
+[verification](../verification.md)). Report wrong "still valid"
 calls as readily as wrong close recommendations. A good score on one run
 certifies nothing about accuracy in general, and never certifies unattended
 delivery or closure.

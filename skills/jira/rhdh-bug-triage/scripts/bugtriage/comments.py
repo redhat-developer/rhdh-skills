@@ -285,9 +285,11 @@ def plan_comment(
         )
     body = packet.proposed_comment
     expected = recommendation_comment(packet, ticket)
-    unsigned = METRICS_POINTER_RE.sub("", body, count=1).removesuffix(
-        comment_footer(marker)
-    ).removesuffix(f"Triage reference: `{marker}`.")
+    unsigned = (
+        METRICS_POINTER_RE.sub("", body, count=1)
+        .removesuffix(comment_footer(marker))
+        .removesuffix(f"Triage reference: `{marker}`.")
+    )
     if unsigned.rstrip() not in {expected, short_draft(packet)}:
         return decision(
             "review_required", "Draft does not match the verified recommendation and proof."

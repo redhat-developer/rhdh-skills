@@ -37,7 +37,7 @@ HASH = "e5b4a180db34f751ff2e4a4331ee472c8fb5e88d23cad7e4d1d623fd1b794506"
     [
         (
             "shell",
-            'gh api repos/redhat-developer/rhdh-plugins/commits?path=workspaces/li',
+            "gh api repos/redhat-developer/rhdh-plugins/commits?path=workspaces/li",
             "github-read",
             "rhdh-forge",
             "redhat-developer/rhdh-plugins",
@@ -144,9 +144,7 @@ def _build_store(path: Path) -> str:
             1,
             0,
             10000,
-            json.dumps(
-                {"time": {"created": 0, "completed": 10000}, "tokens": {"input": 500}}
-            ),
+            json.dumps({"time": {"created": 0, "completed": 10000}, "tokens": {"input": 500}}),
         ),
     )
     parts = [
@@ -183,7 +181,9 @@ def _build_store(path: Path) -> str:
                 f"call_{ordinal}",
                 times["created"],
                 times["completed"],
-                json.dumps({"type": "tool", "name": body["name"], "state": body["state"], "time": times}),
+                json.dumps(
+                    {"type": "tool", "name": body["name"], "state": body["state"], "time": times}
+                ),
             ),
         )
     conn.commit()
@@ -238,9 +238,7 @@ def test_harvest_end_to_end(tmp_path):
     assert rollup["bugs"] == 2
     assert rollup["errors"] == []
 
-    receipt = json.loads(
-        (run_root / "01-triage" / "audit" / "metrics" / "TEST-1.json").read_text()
-    )
+    receipt = json.loads((run_root / "01-triage" / "audit" / "metrics" / "TEST-1.json").read_text())
     assert receipt["recordSource"] == "ledger"
     assert receipt["turns"]["count"] == 1
     assert receipt["tokens"] == {"input": 500, "output": 50, "cacheRead": 5000, "cacheWrite": 0}
@@ -341,9 +339,7 @@ def test_attach_receipts_uploads_and_verifies(tmp_path):
     assert b"TEST-1-triage-metrics-2026-12-04.json" in body
     assert any(name.lower() == "authorization" for name in headers)
     # the delivery record notes the verified write
-    record = json.loads(
-        (run_root / "01-triage" / "audit" / "delivery.json").read_text()
-    )
+    record = json.loads((run_root / "01-triage" / "audit" / "delivery.json").read_text())
     assert record["attachments"][0]["key"] == "TEST-1"
     assert record["attachments"][0]["verified"] is True
 
@@ -387,9 +383,11 @@ def test_attach_receipts_skips_already_attached(tmp_path):
     assert all(r.get("alreadyAttached") for r in results), results
 
 
-def test_attach_receipts_requires_site():
+def test_attach_receipts_requires_credentials(tmp_path, monkeypatch):
+    for name in ("JIRA_SITE", "JIRA_EMAIL", "JIRA_API_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
     with pytest.raises(MetricsError):
-        attach_receipts("/tmp", site="", email="u", token="t")
+        attach_receipts(str(tmp_path))
 
 
 def test_comment_footer_with_metrics_pointer():
@@ -404,6 +402,6 @@ def test_comment_footer_with_metrics_pointer():
     assert MARKER_RE.search(footer).group(1) == HASH
     assert MARKER_RE.search(comment_footer(f"rhdh-bug-triage:v1:{HASH}")).group(1) == HASH
     # Stripping the pointer restores the unsigned body for comparison.
-    assert (
-        METRICS_POINTER_RE.sub("", footer, count=1) == comment_footer(f"rhdh-bug-triage:v1:{HASH}")
+    assert METRICS_POINTER_RE.sub("", footer, count=1) == comment_footer(
+        f"rhdh-bug-triage:v1:{HASH}"
     )

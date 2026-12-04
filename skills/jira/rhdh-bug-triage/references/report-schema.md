@@ -192,7 +192,7 @@ Records scoped progress separately from close recommendations. States:
 `not_assessed`, `not_established`, `partial_fix_supported` (positive
 evidence of a working subset), `verified_for_stated_scope`. The positive
 states need directly-cited claims; a promising merged PR without coverage
-proof is not a partial fix. See [discovery](discovery.md). Existing inputs
+proof is not a partial fix. See the discovery reference. Existing inputs
 without this block keep the full proof rules above.
 
 ## Delivery metadata (`commentPlan`)
@@ -256,7 +256,7 @@ release link, the field coverage, the reviewers or the facts.
 kept tracker is required for a duplicate label). Use answers established
 independently of this run. Strict mode fails on missing coverage, wrong
 firm conclusions (including wrong `still_valid`) or wrong close
-recommendations. See [verification](verification.md).
+recommendations. See the verification reference.
 
 ## Metrics receipt (`metrics`)
 

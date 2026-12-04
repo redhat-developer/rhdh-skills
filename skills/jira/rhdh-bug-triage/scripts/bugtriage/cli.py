@@ -11,7 +11,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import platform
 import re
 import shutil
@@ -376,9 +375,14 @@ def command_run(args: argparse.Namespace) -> int:
 
 
 def _count(packets, attribute: str) -> dict:
+    getters = {
+        "verdict": lambda packet: packet.verdict,
+        "action": lambda packet: packet.action,
+    }
+    getter = getters[attribute]
     counts: dict = {}
     for packet in packets:
-        value = getattr(packet, attribute)
+        value = getter(packet)
         counts[value] = counts.get(value, 0) + 1
     return dict(sorted(counts.items()))
 
@@ -554,22 +558,17 @@ def command_verify(args: argparse.Namespace) -> int:
 
 
 def command_metrics(args: argparse.Namespace) -> int:
-    from .metrics import MetricsError, attach_receipts, harvest_run
+    from .metrics import attach_receipts, harvest_run
 
     rollup = harvest_run(run_root=args.run, db_path=args.db or "")
     attached = []
     if args.attach:
-        site = args.site or os.environ.get("JIRA_SITE", "")
-        email = args.email or os.environ.get("JIRA_EMAIL", "")
-        token = args.token_file and Path(args.token_file).read_text().strip()
-        token = token or os.environ.get("JIRA_API_TOKEN", "")
-        if not (site and email and token):
-            raise MetricsError(
-                "attaching receipts needs --site/--email/--token-file or the "
-                "JIRA_SITE, JIRA_EMAIL and JIRA_API_TOKEN environment variables"
-            )
         attached = attach_receipts(
-            args.run, site=site, email=email, token=token, keys=args.key or None
+            args.run,
+            site=args.site,
+            email=args.email,
+            token=args.token_file and Path(args.token_file).read_text().strip(),
+            keys=args.key or None,
         )
     if args.json:
         print(json.dumps({"rollup": rollup, "attached": attached}, indent=2))
@@ -908,9 +907,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="also upload each bug's sanitized receipt to its Jira issue and verify it landed",
     )
     metrics_parser.add_argument("--site", default="", help="Jira site for --attach (or $JIRA_SITE)")
-    metrics_parser.add_argument("--email", default="", help="account email for --attach (or $JIRA_EMAIL)")
     metrics_parser.add_argument(
-        "--token-file", default="", help="file holding the API token for --attach (or $JIRA_API_TOKEN)"
+        "--email", default="", help="account email for --attach (or $JIRA_EMAIL)"
+    )
+    metrics_parser.add_argument(
+        "--token-file",
+        default="",
+        help="file holding the API token for --attach (or $JIRA_API_TOKEN)",
     )
     metrics_parser.add_argument(
         "--key", action="append", help="restrict --attach to this issue key; repeatable"

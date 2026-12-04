@@ -17,11 +17,14 @@ Timings come from the harness store, verdicts and estimates from
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
 import sqlite3
-import subprocess
+import urllib.error
+import urllib.request
+import uuid
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -62,7 +65,10 @@ OPERATION_RULES: Tuple[Dict[str, Any], ...] = (
     {"op": "web-read", "tools": ("webfetch", "websearch")},
     {"op": "skill-invoke", "tools": ("skill",)},
     {"op": "run-artifacts", "patterns": (r"/(?:briefs|assessments|evidence|comments)/",)},
-    {"op": "skill-docs-read", "patterns": (r"skills/", r"skill\.md", r"/workflows/", r"/references/")},
+    {
+        "op": "skill-docs-read",
+        "patterns": (r"skills/", r"skill\.md", r"/workflows/", r"/references/"),
+    },
     {"op": "jira-read", "patterns": (r"\bacli\b", r"\bjql\b", r"atlassian", r"jira")},
     {
         "op": "github-read",
@@ -81,7 +87,15 @@ OPERATION_RULES: Tuple[Dict[str, Any], ...] = (
     {"op": "build-run", "patterns": (r"\byarn\b", r"\bnpm\b", r"\btsc\b")},
     {
         "op": "code-search",
-        "patterns": (r"\bgrep\b", r"\bsed\b", r"\bcat\b", r"\bls\b", r"\bfind\b", r"\bhead\b", r"\bwc\b"),
+        "patterns": (
+            r"\bgrep\b",
+            r"\bsed\b",
+            r"\bcat\b",
+            r"\bls\b",
+            r"\bfind\b",
+            r"\bhead\b",
+            r"\bwc\b",
+        ),
     },
     {"op": "local-file-ops", "tools": ("read", "grep", "glob", "edit", "write")},
 )
@@ -229,7 +243,7 @@ class OpenCodeStore:
     def load(self, session_id: str) -> SessionMetrics:
         metrics = SessionMetrics(session_id=session_id)
         timestamps: List[int] = []
-        for (message_id, data) in self._conn.execute(
+        for message_id, data in self._conn.execute(
             "select id, data from session_message where session_id=? and type='assistant'",
             (session_id,),
         ):
@@ -331,23 +345,34 @@ def read_packets(run_root: Path) -> Dict[str, Any]:
 
 
 def skill_revision() -> Optional[str]:
-    skill_root = Path(__file__).resolve().parents[2]
+    """Read the checkout's HEAD commit from its ``.git`` files directly.
+
+    Deliberately subprocess-free: the harvest never spawns processes, so a
+    repository checkout is inspected, not executed against.
+    """
+    root = Path(__file__).resolve().parents[2]
+    git_path = root / ".git"
     try:
-        result = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=skill_root,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-    except (OSError, subprocess.SubprocessError):
+        if git_path.is_dir():
+            git_dir = git_path
+        elif git_path.is_file():
+            pointer = git_path.read_text().strip()
+            if not pointer.startswith("gitdir:"):
+                return None
+            git_dir = Path(pointer.split(":", 1)[1].strip())
+        else:
+            return None
+        head = (git_dir / "HEAD").read_text().strip()
+        if head.startswith("ref: "):
+            head = (git_dir / head[5:].strip()).read_text().strip()
+    except OSError:
         return None
-    if result.returncode != 0:
-        return None
-    return result.stdout.strip() or None
+    return head if re.fullmatch(r"[0-9a-f]{40}", head) else None
 
 
-def _attachment_name(key: str, packet: Optional[Dict[str, Any]], packets_doc: Dict[str, Any]) -> str:
+def _attachment_name(
+    key: str, packet: Optional[Dict[str, Any]], packets_doc: Dict[str, Any]
+) -> str:
     plan = (packet or {}).get("commentPlan") or {}
     named = plan.get("metricsFile")
     if isinstance(named, str) and named:
@@ -436,9 +461,7 @@ def build_receipt(
         for name, value in item.tokens.items():
             tokens[name] += value
 
-    invoked = [
-        {"skill": call.target, "i": call.i} for call in calls if call.op == "skill-invoke"
-    ]
+    invoked = [{"skill": call.target, "i": call.i} for call in calls if call.op == "skill-invoke"]
 
     skills_block: Dict[str, Any] = {}
     core_calls = sum(bucket["calls"] for bucket in core.values())
@@ -555,9 +578,7 @@ def check_invariants(receipt: Dict[str, Any], calls: List[CallRecord]) -> None:
             for bucket in skill["work"].values():
                 skill_calls += bucket["calls"]
             if skill_calls != skill["calls"]:
-                raise MetricsError(
-                    f"core work calls {skill_calls} != skill calls {skill['calls']}"
-                )
+                raise MetricsError(f"core work calls {skill_calls} != skill calls {skill['calls']}")
             filed += skill_calls
         else:
             target_calls = sum(len(target["calls"]) for target in skill["targets"].values())
@@ -620,7 +641,11 @@ def sanitize_receipt(receipt: Dict[str, Any]) -> Dict[str, Any]:
             }
         else:
             entry["targets"] = {
-                target: {"calls": len(values["calls"]), "totalMs": values["totalMs"], "turnMs": values["turnMs"]}
+                target: {
+                    "calls": len(values["calls"]),
+                    "totalMs": values["totalMs"],
+                    "turnMs": values["turnMs"],
+                }
                 for target, values in skill["targets"].items()
                 if _public_target(target)
             }
@@ -741,7 +766,10 @@ def _record_delivery(root: Path, entry: Dict[str, Any]) -> None:
         except json.JSONDecodeError:
             pass
     attachments = document.setdefault("attachments", [])
-    if not any(item.get("key") == entry["key"] and item.get("file") == entry["file"] for item in attachments):
+    if not any(
+        item.get("key") == entry["key"] and item.get("file") == entry["file"]
+        for item in attachments
+    ):
         attachments.append(entry)
     document.setdefault("writes", [])
     document.setdefault("schemaVersion", 1)
@@ -752,9 +780,9 @@ def _record_delivery(root: Path, entry: Dict[str, Any]) -> None:
 def attach_receipts(
     run_root: str,
     *,
-    site: str,
-    email: str,
-    token: str,
+    site: Optional[str] = None,
+    email: Optional[str] = None,
+    token: Optional[str] = None,
     keys: Optional[List[str]] = None,
     timeout: int = 60,
     opener=None,
@@ -766,15 +794,18 @@ def attach_receipts(
     the harvester wrote the sanitized file the pointer names, and this
     upload makes the pointer true. Every upload is verified by reading the
     issue back and confirming the filename; each verified write is recorded
-    in ``01-triage/audit/delivery.json``. Credentials are supplied by the
-    caller (typically ``JIRA_SITE``/``JIRA_EMAIL``/``JIRA_API_TOKEN``); the
-    harvest itself never reads secrets.
+    in ``01-triage/audit/delivery.json``. Credentials come from the
+    arguments or the ``JIRA_SITE``/``JIRA_EMAIL``/``JIRA_API_TOKEN``
+    variables; the harvest itself never reads secrets.
     """
-    import base64
-    import uuid
-    import urllib.request
-    import urllib.error
-
+    site = site or os.environ.get("JIRA_SITE", "")
+    email = email or os.environ.get("JIRA_EMAIL", "")
+    token = token or os.environ.get("JIRA_API_TOKEN", "")
+    if not (site and email and token):
+        raise MetricsError(
+            "attaching receipts needs --site/--email/--token-file or the "
+            "JIRA_SITE, JIRA_EMAIL and JIRA_API_TOKEN environment variables"
+        )
     if opener is None:
         opener = urllib.request.urlopen
     root = Path(run_root)
@@ -783,7 +814,9 @@ def attach_receipts(
     auth = base64.b64encode(f"{email}:{token}".encode()).decode()
 
     def request(url: str, *, method: str = "GET", data: bytes = b"", headers: Dict[str, str]):
-        req = urllib.request.Request(url, data=data if data else None, method=method, headers=headers)
+        req = urllib.request.Request(
+            url, data=data if data else None, method=method, headers=headers
+        )
         with opener(req, timeout=timeout) as response:
             body = response.read()
             return response.status, body
@@ -887,9 +920,7 @@ def harvest_run(run_root: str, db_path: str = "") -> Dict[str, Any]:
     receipts: List[Dict[str, Any]] = []
     for key in keys:
         try:
-            receipt = build_receipt(
-                key, store, ledger, packets.get(key), packets_doc, root
-            )
+            receipt = build_receipt(key, store, ledger, packets.get(key), packets_doc, root)
             write_json(metrics_dir / f"{key}.json", receipt)
             write_json(metrics_dir / receipt["attachmentName"], sanitize_receipt(receipt))
             results.append(
