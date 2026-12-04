@@ -6,25 +6,24 @@ interfaces or breaking distribution.
 ## Pull requests only from this repository
 
 This repository accepts pull requests only from branches in this repository.
-Fork PRs are rejected automatically by the fork-guard workflow. Open an issue
-with your proposal instead; a maintainer will push a branch and open the PR
-from here.
+Fork PRs are rejected by the fork-guard workflow. Open an issue with your
+proposal; a maintainer will push a branch and open the PR from here.
 
 Why:
 
-- Skills are standing instructions that run inside other people's agents. A
-  green Tier 1 check proves structure and static quality, not intent. The
-  control that makes a skill safe to merge is maintainer review, and fork
-  PRs arrive without it: no automated PR feedback, no reviewer already
-  familiar with the pack, and nobody in-repo to shepherd a fix through
-  review.
+- Skills are instructions that run inside other people's agents. A green
+  Tier 1 check proves structure and static quality. It says nothing about
+  intent. The control that makes a skill safe to merge is maintainer
+  review, and fork PRs arrive without it: no automated PR feedback, no
+  reviewer familiar with the pack, and nobody in-repo to shepherd a fix
+  through review.
 - Every accepted skill is a maintenance commitment: catalog validation,
-  distribution to the installed pack, upstream rebases, bug reports. The
-  review budget is finite, so contributions stay with the people who carry
-  that context and are accountable for what this repository publishes.
+  distribution to the installed pack, upstream rebases, bug reports.
+  Review time is finite, so contributions stay with people who carry that
+  context and answer for what this repository publishes.
 - This is not a credential boundary. Fork workflows already run with a
-  read-only token and no secrets. The embargo exists because review time
-  is scarce and provenance matters.
+  read-only token and no secrets. The embargo is about review time and
+  knowing who vouches for what ships.
 
 ## Set up the repository
 
