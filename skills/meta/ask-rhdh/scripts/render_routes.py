@@ -5,11 +5,12 @@ The routing table is a projection, not a source: the set of rows comes from the
 catalog's model-invoked skills, and each row's text is that skill's own
 `description` frontmatter. Hand-editing the table produced a second inventory
 that drifted from the skills it claimed to describe, so the table
-between the generated markers in SKILL.md is rewritten from those two sources.
+between the generated markers in references/routes.md is rewritten from those
+two sources.
 
     python scripts/render_routes.py            # print the table
-    python scripts/render_routes.py --write    # rewrite the block in SKILL.md
-    python scripts/render_routes.py --check    # exit 1 if SKILL.md is stale
+    python scripts/render_routes.py --write    # rewrite the block in references/routes.md
+    python scripts/render_routes.py --check    # exit 1 if references/routes.md is stale
 
 Exit codes: 0 in sync or written, 1 stale under --check, 2 inputs unreadable.
 """
