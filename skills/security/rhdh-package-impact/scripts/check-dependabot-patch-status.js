@@ -55,42 +55,7 @@ const execFile = promisify(execFileCb);
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 function usage() {
-  console.error(`Usage: check-dependabot-patch-status.js [options] <workspace> [package]
-
-For a workspace (and optional package), fetch open Dependabot alerts, compare
-resolved yarn.lock versions to each alert's first_patched_version / vulnerable
-range, run impact classification, and report whether runner alerts can be
-dismissed because prod paths are patched (or no PLUGIN_PROD alerts remain).
-
-Uses GitHub REST (not gh). Token: GITHUB_TOKEN / GH_TOKEN in the
-environment or a .env file near cwd. --alerts-json skips REST and token.
-Needs --repo-root / RHDH_PLUGINS_ROOT (or cwd in a checkout)
-for yarn.lock + classify.
-
-If [package] is omitted, checks every package with open alerts in the workspace.
-
-Options:
-  --repo-root <path>             Local checkout (plugins monorepo or rhdh core)
-  --repo <owner/name>            Remote GitHub repo for REST alerts
-                                 (default: detect; rhdh-core uses redhat-developer/rhdh)
-  --alerts-json <file>           Snapshot of GitHub Dependabot alert objects
-                                 (array, or { "alerts": [...] }). No REST.
-                                 Prefer the raw list-alerts payload so
-                                 security_vulnerability ranges are present.
-  --table                        Markdown classification table (default)
-  --json                         Machine-readable JSON
-  -h, --help                     Show this help
-
-Examples:
-  GITHUB_TOKEN=… node check-dependabot-patch-status.js \\
-    --repo-root /path/to/plugins-repo extensions
-  GITHUB_TOKEN=… node check-dependabot-patch-status.js \\
-    --repo-root /path/to/plugins-repo extensions --json
-  node check-dependabot-patch-status.js \\
-    --repo-root /path/to/plugins-repo --alerts-json /tmp/dependabot-alerts.json homepage
-  GITHUB_TOKEN=… node check-dependabot-patch-status.js \\
-    --repo-root /path/to/plugins-repo extensions lodash --table
-`);
+  console.error('Usage: check-dependabot-patch-status.js [options] <workspace> [package]\n\nFor a workspace (and optional package), fetch open Dependabot alerts, compare\nresolved yarn.lock versions to each alert\'s first_patched_version / vulnerable\nrange, run impact classification, and report whether runner alerts can be\ndismissed because prod paths are patched (or no PLUGIN_PROD alerts remain).\n\nUses GitHub REST (not gh). Token: GITHUB_TOKEN / GH_TOKEN in the\nprocess environment. --alerts-json skips REST and token.\nNeeds --repo-root / RHDH_PLUGINS_ROOT (or cwd in a checkout)\nfor yarn.lock + classify.\n\nIf [package] is omitted, checks every package with open alerts in the workspace.\n\nOptions:\n  --repo-root <path>             Local checkout (plugins monorepo or rhdh core)\n  --repo <owner/name>            Remote GitHub repo for REST alerts\n                                 (default: detect; rhdh-core uses redhat-developer/rhdh)\n  --alerts-json <file>           Snapshot of GitHub Dependabot alert objects\n                                 (array, or { "alerts": [...] }). No REST.\n                                 Prefer the raw list-alerts payload so\n                                 security_vulnerability ranges are present.\n  --table                        Markdown classification table (default)\n  --json                         Machine-readable JSON\n  -h, --help                     Show this help\n\nExamples:\n  GITHUB_TOKEN=… node check-dependabot-patch-status.js \\\n    --repo-root /path/to/plugins-repo extensions\n  GITHUB_TOKEN=… node check-dependabot-patch-status.js \\\n    --repo-root /path/to/plugins-repo extensions --json\n  node check-dependabot-patch-status.js \\\n    --repo-root /path/to/plugins-repo --alerts-json /tmp/dependabot-alerts.json homepage\n  GITHUB_TOKEN=… node check-dependabot-patch-status.js \\\n    --repo-root /path/to/plugins-repo extensions lodash --table\n');
 }
 
 function parseArgs(argv) {
@@ -127,10 +92,10 @@ function parseArgs(argv) {
       }
     } else if (arg === '--token') {
       throw new Error(
-        '--token is not supported; set GITHUB_TOKEN or GH_TOKEN in the environment or a .env file',
+        '--token is not supported; set GITHUB_TOKEN or GH_TOKEN in the process environment',
       );
     } else if (arg.startsWith('-')) {
-      throw new Error(`Unknown option: ${arg}`);
+      throw new Error(('Unknown option: ' + arg));
     } else {
       positional.push(arg);
     }
@@ -165,7 +130,7 @@ function resolvedVersionsFromLockfile(lockfileText, packageName) {
   //   version: x.y.z
   const escaped = packageName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const blockRe = new RegExp(
-    `^"${escaped}@[^"]+":\\n((?:  .*\\n)*)`,
+    ('^"' + escaped + '@[^"]+":\\n((?:  .*\\n)*)'),
     'gm',
   );
   let match;
@@ -191,7 +156,7 @@ function normalizeVulnerableRange(range) {
 function versionIsPatched(semver, version, vulnerableRange, firstPatched) {
   const v = semver.coerce(version)?.version;
   if (!v) {
-    return { patched: null, reason: `unparseable version ${version}` };
+    return { patched: null, reason: ('unparseable version ' + version) };
   }
 
   const range = normalizeVulnerableRange(vulnerableRange);
@@ -200,12 +165,12 @@ function versionIsPatched(semver, version, vulnerableRange, firstPatched) {
       if (semver.satisfies(v, range, { includePrerelease: true })) {
         return {
           patched: false,
-          reason: `in vulnerable range ${range}`,
+          reason: ('in vulnerable range ' + range),
         };
       }
       return {
         patched: true,
-        reason: `outside vulnerable range ${range}`,
+        reason: ('outside vulnerable range ' + range),
       };
     } catch {
       // fall through to firstPatched compare
@@ -217,13 +182,13 @@ function versionIsPatched(semver, version, vulnerableRange, firstPatched) {
     if (!fp) {
       return {
         patched: null,
-        reason: `unparseable first_patched ${firstPatched}`,
+        reason: ('unparseable first_patched ' + firstPatched),
       };
     }
     if (semver.gte(v, fp)) {
-      return { patched: true, reason: `>= first_patched ${fp}` };
+      return { patched: true, reason: ('>= first_patched ' + fp) };
     }
-    return { patched: false, reason: `< first_patched ${fp}` };
+    return { patched: false, reason: ('< first_patched ' + fp) };
   }
 
   return {
@@ -502,8 +467,8 @@ function recommendationFor(verdict, ctx) {
       return (
         'No open PLUGIN_PROD alerts; runner alerts remain. ' +
         'Safe to dismiss RUNNER package.json alerts only ' +
-        `(app/app-legacy/backend). Leave plugins/ and investigate lockfile if needed. ` +
-        `classification=${ctx.classification}`
+        '(app/app-legacy/backend). Leave plugins/ and investigate lockfile if needed. ' +
+        ('classification=' + ctx.classification)
       );
     case 'FULLY_PATCHED':
       return 'All lockfile versions meet patch level and no PLUGIN_PROD/RUNNER package.json alerts remain.';
@@ -543,10 +508,10 @@ function escapeMarkdownCell(value) {
 }
 
 function printMarkdownTable(headers, rows) {
-  console.log(`| ${headers.join(' | ')} |`);
-  console.log(`| ${headers.map(() => '---').join(' | ')} |`);
+  console.log(('| ' + headers.join(' | ') + ' |'));
+  console.log(('| ' + headers.map(() => '---').join(' | ') + ' |'));
   for (const row of rows) {
-    console.log(`| ${row.map(escapeMarkdownCell).join(' | ')} |`);
+    console.log(('| ' + row.map(escapeMarkdownCell).join(' | ') + ' |'));
   }
 }
 
@@ -591,7 +556,7 @@ function printTable(results) {
   if (dismissable.length) {
     console.log('Safe to dismiss (package-level or runner alerts):');
     for (const r of dismissable) {
-      console.log(`  • ${r.package} (${r.verdict}) — ${r.recommendation}`);
+      console.log(('  • ' + r.package + ' (' + r.verdict + ') — ' + r.recommendation));
     }
   } else {
     console.log('No packages currently qualify for dismissal.');
@@ -649,7 +614,7 @@ async function main() {
     const missingPatch = workspaceAlerts.filter(a => !alertHasPatchMetadata(a));
     if (missingPatch.length) {
       console.error(
-        `Warning: ${missingPatch.length} snapshot alert(s) lack security_vulnerability ranges; patch-status may be incomplete. Dump the raw GitHub list-alerts payload.`,
+        ('Warning: ' + missingPatch.length + ' snapshot alert(s) lack security_vulnerability ranges; patch-status may be incomplete. Dump the raw GitHub list-alerts payload.'),
       );
     }
   }
@@ -676,7 +641,7 @@ async function main() {
       console.log(JSON.stringify(empty, null, 2));
     } else {
       console.log(
-        `No open Dependabot alerts under ${layout.lockfileRel}`,
+        ('No open Dependabot alerts under ' + layout.lockfileRel),
       );
     }
     return;
@@ -754,6 +719,6 @@ async function main() {
 }
 
 main().catch(error => {
-  console.error(`Error: ${error.message}`);
+  console.error(('Error: ' + error.message));
   process.exit(1);
 });

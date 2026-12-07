@@ -22,7 +22,7 @@
  *
  * Uses GitHub REST (fetch) only — never the gh CLI — unless --alerts-json
  * supplies a snapshot (no token, no network).
- * Token from GITHUB_TOKEN / GH_TOKEN env or a .env file (see github-auth.js).
+ * Token from GITHUB_TOKEN / GH_TOKEN in the process environment (see github-auth.js).
  */
 
 import { loadDependabotAlerts } from './dependabot-alerts.js';
@@ -45,7 +45,7 @@ packages/ + plugins/), and print the unique package names — the input
 set for classify-cve-source.js.
 
 Uses GitHub REST API (not gh). Token: GITHUB_TOKEN / GH_TOKEN in the
-environment or a .env file near cwd. --alerts-json skips REST and token.
+process environment. --alerts-json skips REST and token.
 
 <workspace-or-manifest> may be:
   homepage
@@ -126,7 +126,7 @@ function parseArgs(argv) {
       }
     } else if (arg === '--token') {
       throw new Error(
-        '--token is not supported; set GITHUB_TOKEN or GH_TOKEN in the environment or a .env file',
+        '--token is not supported; set GITHUB_TOKEN or GH_TOKEN in the process environment',
       );
     } else if (arg === '--state') {
       options.state = argv[++i];
