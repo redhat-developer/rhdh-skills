@@ -6,8 +6,6 @@
 # skill does not fail the job yet. Fork PRs get the same check; results
 # are in the run's artifacts (upstream comments same-repo PRs only).
 # Pinned evaluator commit and image digest from CI bundle 1.4.0.
-# After any edit here, refresh trusted-caller-blobs in
-# comment-skill-checks.yml to `git hash-object .github/workflows/skill-checks.yml`.
 name: Skill checks
 on:
   pull_request:
@@ -16,9 +14,6 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-  # Signed receipts for the comment workflow; required by the docs'
-  # PR-comments setup. Refresh trusted-caller-blobs on edit.
-  id-token: write
 jobs:
   skills:
     uses: NVIDIA/SkillEvaluator/.github/workflows/evaluate-skills.yml@4ed3aecd24d368b74e9e9ea21fac08a104723667
