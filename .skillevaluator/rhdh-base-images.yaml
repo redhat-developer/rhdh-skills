@@ -19,20 +19,6 @@ rules:
       not evasion, and both files are reviewed in this repository's PRs.
       The expression the scanner first named was rewritten to be parseable;
       the remaining limits are inherent to the bounded parser.
-  - id: PE5
-    reason: >
-      Container probes and go mod tidy run with host networking because the
-      shared CI runner pods keep /proc/sys/net/ipv4/ping_group_range
-      read-only and crun writes it on any netns creation (RHIDP-18915,
-      documented at each call site). No credentials cross the host network.
-      Inert once rhdh-skills #245 (drop every podman run probe) merges: the remaining
-      probes read image content without any container run.
-  - id: RP1
-    reason: >
-      The variable holds a tag@sha256 digest-pinned
-      registry.access.redhat.com image read from the repository's own
-      Containerfile FROM line; it is not an unpinned or attacker-controlled
-      reference. Inert once rhdh-skills #245 (drop every podman run probe) merges.
   - id: E1
     reason: >
       Documented, token-free public endpoints only: the helm releases API
