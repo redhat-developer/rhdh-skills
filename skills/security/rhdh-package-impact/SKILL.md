@@ -395,11 +395,11 @@ Behavior:
 
 `status` values: `fixed` (all vulnerable resolved versions cleared), `partial`, `unchanged`, `updated`, `skipped` (`@backstage/*` / `@backstage-community/*` denylist), `dry-run`, `error` (lockfile still vulnerable after the full bump pipeline — a non-zero `yarn up -R` exit alone does not set `error` when install/dedupe/ancestors already fixed the lockfile).
 
-`--json` also includes `remaining` (after versions still in an open advisory range), compact `alerts` (`ghsa`, `cve`, `vulnerableRange`, `firstPatched`) per package, hygiene fields `installError`, `installRetried`, `dedupeError`, `ancestorsDespiteInstallFailure`, optional `base`, and on release-1.10 `dualLockfile`. Use that JSON for PR body tables — do not paste the bump script’s combined `status` table into the PR.
+`--json` also includes `remaining` (after versions still in an open advisory range), `cvesRemaining` (advisory ids that still match a resolved version), compact `alerts` (`ghsa`, `cve`, `vulnerableRange`, `firstPatched`) per package, hygiene fields `installError`, `installRetried`, `dedupeError`, `ancestorsDespiteInstallFailure`, optional `base`, and on release-1.10 `dualLockfile`. Use that JSON for PR body tables — do not paste the bump script’s combined `status` table into the PR.
 
 ### 5b. PR body tables (`format-bump-pr.js`)
 
-After a bump, pipe `--json` into `format-bump-pr.js` for the PR description. It prints **Fully fixed** (`package | before | after | CVEs cleared`), **Partial leftovers** (versions moved, still vulnerable), and **Unchanged** (`yarn up -R` did not move resolved versions). The Fully fixed advisory cell is one markdown link per finding: **CVE** when Dependabot has a CVE id, **GHSA** otherwise. Skipped `@backstage/*` / `@backstage-community/*` rows are omitted. Do not add a skipped-packages section or a Test plan.
+After a bump, pipe `--json` into `format-bump-pr.js` for the PR description. It prints **Fully fixed** (`package | before | after | CVEs cleared`), **Partial leftovers** (`package | before | after | remaining | CVEs remaining`), and **Unchanged** (`package | before | after | remaining`; `yarn up -R` did not move resolved versions). Fully fixed **CVEs cleared** and Partial leftovers **CVEs remaining** are one markdown link per finding: **CVE** when Dependabot has a CVE id, **GHSA** otherwise. **CVEs remaining** lists advisories that still match a resolved version after the bump. Skipped `@backstage/*` / `@backstage-community/*` rows are omitted. Do not add a skipped-packages section or a Test plan.
 
 ```bash
 node "$SKILL_DIR/scripts/bump-workspace-packages.js" --repo-root /path/to/plugins-repo <workspace> --json \
@@ -425,6 +425,8 @@ bump `--json` or the bump script stderr summary for command failures.
 - `needs <first_patched>` when before === after and every resolved version is still vulnerable
 - `still N.x; patched line is <first_patched>` when leftover is one major and the only patched line is a different major (e.g. react-router 6.x vs 7.18.0)
 - leftover resolved versions otherwise (e.g. `6.14.2`, `4.17.21`)
+
+The Partial leftovers **CVEs remaining** cell uses the same advisory links. A row with no advisory id prints `-`. Cleared advisories stay in Fully fixed.
 
 Show the formatted body to the user before `gh pr create` unless they already asked to open a PR.
 
@@ -561,7 +563,7 @@ Also include:
 | Safe dismiss package-level | `safeToDismissPackageLevel` |
 | Safe dismiss runner alerts | `safeToDismissRunnerAlerts` |
 | Dismiss candidates | policy A/B/C above |
-| Bump result | `bump-workspace-packages.js --json`: `versionsBefore`, `versionsAfter`, `status`, `remaining`, `cvesFixed`, `openCves` |
+| Bump result | `bump-workspace-packages.js --json`: `versionsBefore`, `versionsAfter`, `status`, `remaining`, `cvesFixed`, `cvesRemaining`, `openCves` |
 | PR body tables | `format-bump-pr.js` from bump `--json` (Fully fixed / Partial leftovers / Unchanged) |
 
 ## Completion

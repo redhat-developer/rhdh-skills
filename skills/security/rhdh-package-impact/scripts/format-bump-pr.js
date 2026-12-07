@@ -22,6 +22,7 @@ import { resolve as resolvePath } from 'path';
 import { fileURLToPath } from 'url';
 
 import {
+  advisoriesStillOpen,
   compactAlerts,
   formatAdvisoryId,
   formatRemainingLabel,
@@ -33,6 +34,7 @@ function usage() {
 
 Reads bump-workspace-packages.js --json (file, or stdin) and prints PR
 markdown: Fully fixed / Partial leftovers / Unchanged tables.
+Partial leftovers rows include a CVEs remaining column.
 
 Skipped denylist packages (@backstage/* / @backstage-community/*) are omitted.
 
@@ -171,6 +173,26 @@ function cvesClearedCell(row) {
   return labels.join(', ') || '-';
 }
 
+function cvesRemainingIds(row, semver) {
+  const alerts = row.alerts || [];
+  if (semver && alerts.length) {
+    return advisoriesStillOpen(semver, alerts, row.versionsAfter || []);
+  }
+  if (Array.isArray(row.cvesRemaining)) {
+    return row.cvesRemaining;
+  }
+  const fixed = new Set(row.cvesFixed || []);
+  return (row.openCves || []).filter(id => id && !fixed.has(id));
+}
+
+function cvesRemainingCell(row, semver) {
+  const alerts = row.alerts || [];
+  const labels = cvesRemainingIds(row, semver).map(id =>
+    formatAdvisoryId(id, alerts),
+  );
+  return labels.join(', ') || '-';
+}
+
 function versionsMoved(row) {
   const before = row.versionsBefore || [];
   const after = row.versionsAfter || [];
@@ -219,6 +241,16 @@ function leftoverTableRows(rows, semver) {
     versionsCell(row.versionsBefore),
     versionsCell(row.versionsAfter),
     remainingCell(row, semver),
+  ]);
+}
+
+function partialTableRows(rows, semver) {
+  return rows.map(row => [
+    row.package,
+    versionsCell(row.versionsBefore),
+    versionsCell(row.versionsAfter),
+    remainingCell(row, semver),
+    cvesRemainingCell(row, semver),
   ]);
 }
 
@@ -335,8 +367,8 @@ async function main() {
   console.log('');
   printSection(
     'Partial leftovers',
-    ['package', 'before', 'after', 'remaining'],
-    leftoverTableRows(partial, semver),
+    ['package', 'before', 'after', 'remaining', 'CVEs remaining'],
+    partialTableRows(partial, semver),
   );
   console.log('');
   printSection(

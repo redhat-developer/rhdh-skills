@@ -27,6 +27,7 @@ import { loadDependabotAlerts } from './dependabot-alerts.js';
 import { isSkippedBumpPackage, skipReason } from './bump-skip.js';
 import { isAncestorAutoPackage } from './ancestor-allowlist.js';
 import {
+  advisoriesStillOpen,
   compactAlerts,
   leftoverVersions,
   versionIsPatched,
@@ -553,6 +554,7 @@ function buildRow({
     remaining: leftoverVersions(semver, alerts, versionsAfter),
     openCves,
     cvesFixed: fixed,
+    cvesRemaining: advisoriesStillOpen(semver, alerts, versionsAfter),
     alerts: compactAlerts(alerts),
     yarnError: yarnError || null,
     ancestorAuto: ancestorAuto != null,
