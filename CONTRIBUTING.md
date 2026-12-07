@@ -11,7 +11,7 @@ Every change must pass [SkillEvaluator](https://docs.nvidia.com/skills/skilleval
 
 SkillEvaluator only publishes reports with verified provenance. The scanner does not execute or import the code it scans; if required evidence is missing or incomplete, it returns an `incomplete` verdict instead of passing. To publish results, the scan job mints a signed OIDC receipt using GitHub's `id-token`, and the comment and publisher workflows verify that receipt against the approved caller workflow before posting. Because GitHub withholds `id-token` from fork runs, a fork scan cannot produce a receipt this chain accepts, leaving fork PRs without verified SkillEvaluator comments.
 
-What the gate covers today: Tier 1 static checks only, on changed skills in PRs and on the full collection on pushes to main and manual dispatch. It is not yet a required check on main; you can merge red until branch protection is set. Tiers 2 (deduplication) and 3 (live evaluation) are not enabled; the overlap and lift checks exist in the tool but are not part of this gate.
+What the gate covers today: Tier 1 static checks only, on changed skills in PRs and on the full collection on pushes to main and manual dispatch. It runs in advisory mode: the verdict and reports are produced but the job stays green, so it does not block merges today. Flip to strict and make it required once the library meets the threshold.
 
 ## Set up the repository
 

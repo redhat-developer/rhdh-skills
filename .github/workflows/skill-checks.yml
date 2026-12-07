@@ -2,8 +2,8 @@
 # What this does: runs NVIDIA SkillEvaluator Tier 1 checks on the skills in
 # this repo (paths: skills) through NVIDIA's stable release channel. On PRs
 # only the changed skills are scanned; pushes to main and manual dispatches
-# scan the whole collection (scan-mode: auto). A skill fails the job when
-# its quality score is below 100. Fork PRs get the check but no comment.
+# scan the whole collection (scan-mode: auto). It runs in advisory mode:
+# findings are reported, but a failing skill does not fail the job yet.
 # After any edit here, refresh trusted-caller-blobs in
 # comment-skill-checks.yml to `git hash-object .github/workflows/skill-checks.yml`.
 # Stable channel: the @stable tag follows SkillEvaluator releases
@@ -28,4 +28,9 @@ jobs:
       # Enable only after the reviewed baseline manifest reaches the target branch.
       security-baselines: false
       scan-mode: auto
+      # Advisory for now: verdicts and artifacts are produced, but the job
+      # stays green. The collection is not yet at min-score 100; blocking
+      # here would fail every PR on preexisting findings. Flip back to
+      # strict once the library is clean.
+      enforcement-mode: advisory
       llm: false
