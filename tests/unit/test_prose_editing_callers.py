@@ -234,7 +234,6 @@ def test_transport_layers_do_not_reedit_prose() -> None:
         "skills/plugins/rhdh-pr-review/workflows/post-to-github.md",
         "skills/jira/rhdh-jira-link/scripts/create-pr-mr.js",
         "skills/jira/rhdh-jira-link/scripts/link-pr-mr.js",
-        "skills/ci/rhdh-base-images/scripts/base-images-and-rpms.sh",
         "skills/ci/rhdh-konflux-rpa/scripts/update_rpa_tags.py",
         "skills/security/dependency-risk-rating/references/report-template.md",
     ):
@@ -610,17 +609,6 @@ def test_rpa_script_contains_no_publish_transport() -> None:
     for command in ("push", "commit", "fetch"):
         assert not re.search(rf"[\"']{command}[\"']", script)
 
-
-def test_base_image_automation_pr_payload_passes_static_prose_lint() -> None:
-    script = _text("skills/ci/rhdh-base-images/scripts/base-images-and-rpms.sh")
-    payload = {field: re.search(rf'--{field}\s+"([^"]+)"', script) for field in ("title", "body")}
-    assert all(payload.values()), "expected the fixed automation PR title and body"
-
-    linter = _linter_module("prose_editing_lint_callers")
-    for match in payload.values():
-        assert match
-        rendered = re.sub(r"\$\{[^}]+\}", "release-1.10", match.group(1))
-        _assert_static_template(linter.lint(rendered, register="flavored"))
 
 
 def test_rpa_automation_mr_body_passes_static_prose_lint() -> None:

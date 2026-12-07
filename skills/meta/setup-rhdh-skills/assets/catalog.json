@@ -247,15 +247,6 @@
       ]
     },
     {
-      "name": "rhdh-base-images",
-      "category": "ci",
-      "invocation": "model",
-      "requiresSkills": [
-        "mutation-gate",
-        "rhdh-pr-mr"
-      ]
-    },
-    {
       "name": "rhdh-konflux-tasks",
       "category": "ci",
       "invocation": "model",

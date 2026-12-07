@@ -42,7 +42,7 @@ sends you to the reference that matches:
 - `references/konflux-trusted-tasks.md` — ECP / expired / untrusted pins;
   `scripts/check-trusted-tasks.sh` against `data-acceptable-bundles`.
 
-After the digest/migration/trusted-task pass, invoke `/rhdh-base-images` **by
+After the digest/migration/trusted-task pass, invoke `/rhdh-base-images` (installed from the private rhidp/rhdh repo since RHIDP-19863, no longer in this pack) **by
 name** for the matching GitHub `main` or `release-*` line (see
 [konflux-task-update.md](workflows/konflux-task-update.md) step 5). Do not run
 that skill's scripts from here.
