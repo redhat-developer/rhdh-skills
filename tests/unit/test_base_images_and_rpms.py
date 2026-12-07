@@ -879,6 +879,13 @@ class TestBaseImagesAndRpmsScript:
             in script
         )
 
+    def test_bot_identity_is_env_driven(self) -> None:
+        """No hardcoded bot mailbox in the skill (SkillEvaluator PII check)."""
+        script = MAIN_SCRIPT.read_text(encoding="utf-8")
+        assert "rhdh-bot@redhat.com" not in script
+        assert 'git config user.email "${RHDH_BOT_EMAIL}"' in script
+        assert 'git config user.name "${RHDH_BOT_NAME}"' in script
+
     def test_skill_forbids_go_toolchain_downgrade(self) -> None:
         skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
         assert "Never lower either to match an" in skill
