@@ -929,7 +929,7 @@ update_rhdh_node_headers() {
 
     log "Node headers: checking node version from ${image##*/}"
     if [[ ${DRY_RUN} -eq 1 ]]; then
-        echo "  dry-run: podman/docker run ${image} --version; refresh .nvm/releases, .nvmrc, README.adoc if changed"
+        echo "  dry-run: read the node version from ${image}; refresh .nvm/releases, .nvmrc, README.adoc if changed"
         return 0
     fi
 
