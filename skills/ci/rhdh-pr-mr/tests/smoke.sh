@@ -173,8 +173,8 @@ resolved=$(FN="${resolve_fn}" SKILL_ROOT="${ROOT}" \
 # From the repo checkout this is the grouped sibling; from a flat installed
 # pack (running the pack's own copy) it is the flat sibling. Both are the
 # real skill directory — anything else is a misresolution.
-expected_grouped=$(cd "${ROOT}/../../jira/rhdh-jira-link/scripts" 2>/dev/null && pwd || true)
-expected_flat=$(cd "${ROOT}/../rhdh-jira-link/scripts" 2>/dev/null && pwd || true)
+expected_grouped=$(cd "${ROOT}/../.." && cd jira/rhdh-jira-link/scripts 2>/dev/null && pwd || true)
+expected_flat=$(cd "${ROOT}/.." && cd rhdh-jira-link/scripts 2>/dev/null && pwd || true)
 case "${resolved}" in
   "${expected_grouped}"|"${expected_flat}") ;;
   *)
