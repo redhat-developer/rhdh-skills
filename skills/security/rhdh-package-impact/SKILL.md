@@ -2,7 +2,7 @@
 name: rhdh-package-impact
 description: >-
   Classifies whether an npm package in a Backstage-style plugins monorepo
-  (rhdh-plugins / community-plugins, workspaces/NAME/), the RHDH core repo
+  (rhdh-plugins / community-plugins, workspaces/<name>/), the RHDH core repo
   (redhat-developer/rhdh, root yarn.lock), or a GitLab rhdh-plugin-catalog
   release workspace reaches shipped code (PLUGIN_PROD / CORE_PROD), plugin or
   core dev harnesses, local runners (plugins monorepo only), or workspace root
@@ -14,10 +14,6 @@ description: >-
   on release-X.Y (skip-sync workspaces, reexport-dist-dynamic) when alerts come
   from an upstream GitHub Dependabot host — not for Version Packages / overlay
   promote into catalog.
-allowed-tools: Bash(node:*) Bash(yarn:*) Bash(git:*) Bash(gh:*)
-permissions:
-  - network
-  - env
 ---
 
 # plugins package impact

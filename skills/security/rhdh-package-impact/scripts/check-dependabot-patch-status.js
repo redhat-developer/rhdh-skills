@@ -63,7 +63,7 @@ range, run impact classification, and report whether runner alerts can be
 dismissed because prod paths are patched (or no PLUGIN_PROD alerts remain).
 
 Uses GitHub REST (not gh). Token: GITHUB_TOKEN / GH_TOKEN in the
-process environment. --alerts-json skips REST and token.
+environment or a .env file near cwd. --alerts-json skips REST and token.
 Needs --repo-root / RHDH_PLUGINS_ROOT (or cwd in a checkout)
 for yarn.lock + classify.
 
@@ -127,7 +127,7 @@ function parseArgs(argv) {
       }
     } else if (arg === '--token') {
       throw new Error(
-        '--token is not supported; set GITHUB_TOKEN or GH_TOKEN in the process environment',
+        '--token is not supported; set GITHUB_TOKEN or GH_TOKEN in the environment or a .env file',
       );
     } else if (arg.startsWith('-')) {
       throw new Error(`Unknown option: ${arg}`);

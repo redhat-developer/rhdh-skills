@@ -44,7 +44,7 @@ export function descriptorVersionsFromLockfile(lockfileText, packageName) {
     '\\$&',
   );
   const blockRe = new RegExp(
-    '^"((?:' + escaped + '@[^"]+(?:, )?)*)":\\n((?:  .*\\n)*)',
+    `^"((?:${escaped}@[^"]+(?:, )?)*)":\\n((?:  .*\\n)*)`,
     'gm',
   );
   const out = new Map();
@@ -71,10 +71,9 @@ export async function fetchNpmVersions(packageName) {
   if (!name) {
     return [];
   }
-  const registryName = name.startsWith('@')
-    ? name.replace('/', '%2F')
-    : encodeURIComponent(name);
-  const scopedUrl = 'https://registry.npmjs.org/' + registryName;
+  const scopedUrl = name.startsWith('@')
+    ? `https://registry.npmjs.org/${name.replace('/', '%2F')}`
+    : `https://registry.npmjs.org/${encodeURIComponent(name)}`;
   const response = await fetch(scopedUrl, {
     headers: {
       Accept: 'application/json',
@@ -82,9 +81,8 @@ export async function fetchNpmVersions(packageName) {
     },
   });
   if (!response.ok) {
-    const detail = await response.text();
     throw new Error(
-      'npm registry ' + response.status + ' for ' + name + ': ' + detail,
+      `npm registry ${response.status} for ${name}: ${await response.text()}`,
     );
   }
   const data = await response.json();
@@ -196,7 +194,7 @@ export async function pinMajorJumps({
       'set',
       'resolution',
       pin.descriptor,
-      'npm:' + pin.targetVersion,
+      `npm:${pin.targetVersion}`,
     ]);
   }
   return { pinned: true, pins };
