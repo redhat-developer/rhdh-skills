@@ -395,8 +395,16 @@ update_base_images() {
     fi
 
     pushd "${repo_dir}" >/dev/null
-    git config user.name "rhdh-bot" 2>/dev/null || true
-    git config user.email "rhdh-bot@redhat.com" 2>/dev/null || true
+    # Bot identity comes from the invoking pipeline — weekly-maintenance.sh
+    # exports RHDH_BOT_NAME / RHDH_BOT_EMAIL — so no mailbox is hardcoded
+    # here (the SkillEvaluator PII check rejects literal addresses in skill
+    # files). Local runs without the env keep the ambient git identity.
+    if [[ -n "${RHDH_BOT_NAME:-}" ]]; then
+        git config user.name "${RHDH_BOT_NAME}" 2>/dev/null || true
+    fi
+    if [[ -n "${RHDH_BOT_EMAIL:-}" ]]; then
+        git config user.email "${RHDH_BOT_EMAIL}" 2>/dev/null || true
+    fi
     popd >/dev/null
 
     # createPR.sh runs `gh pr view --web` on every createPr() call; updateBaseImages.sh
