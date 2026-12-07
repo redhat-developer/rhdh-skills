@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: Apache-2.0
+# What this does: runs NVIDIA SkillEvaluator Tier 1 checks on the skills in
+# this repo (paths: skills). On PRs only the changed skills are scanned;
+# pushes to main and manual dispatches scan the whole collection
+# (scan-mode: auto). Advisory mode: findings are reported, but a failing
+# skill does not fail the job yet. Fork PRs get the same check; results
+# are in the run's artifacts (upstream comments same-repo PRs only).
+# Pinned evaluator commit and image digest from CI bundle 1.4.0.
+name: Skill checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  skills:
+    uses: NVIDIA/SkillEvaluator/.github/workflows/evaluate-skills.yml@4ed3aecd24d368b74e9e9ea21fac08a104723667
+    with:
+      image: ghcr.io/nvidia/skillevaluator-tier1@sha256:8302f0d2674759782bc8f59ed78ce4a1ba3de1c4bd01e3c1c17025780f92d674
+      paths: skills
+      min-score: 100
+      # Advisory for now: verdicts and artifacts are produced, but the job
+      # stays green. The collection is not yet at min-score 100; blocking
+      # here would fail every PR on preexisting findings. Flip back to
+      # strict once the library is clean.
+      enforcement-mode: advisory
+      security-baselines: false
+      scan-mode: auto
+      llm: false
