@@ -5,8 +5,9 @@ the spawn ledger, classifies every recorded tool call by operation, skill
 and target, and writes:
 
 - ``01-triage/audit/metrics/<KEY>.json`` — the full v5 receipt
-- ``01-triage/audit/metrics/<KEY>-triage-metrics-<date>.json`` — the
-  sanitized receipt a delivery may attach to Jira
+- ``01-triage/audit/metrics/<KEY>-triage-metrics.json`` — the sanitized
+  receipt a delivery may attach to Jira; one per bug, overwritten by a
+  later harvest of the same bug
 - ``01-triage/audit/metrics.json`` — the batch rollup
 
 The harvest runs after ``evaluate`` and never blocks triage: a failure on
@@ -27,7 +28,6 @@ import urllib.request
 import uuid
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -339,7 +339,6 @@ def read_packets(run_root: Path) -> Dict[str, Any]:
     for packet in document.get("packets", []):
         if isinstance(packet, dict) and packet.get("key"):
             packets[packet["key"]] = packet
-    document["_generatedAt"] = document.get("generatedAt") or ""
     document["_packets"] = packets
     return document
 
@@ -370,16 +369,24 @@ def skill_revision() -> Optional[str]:
     return head if re.fullmatch(r"[0-9a-f]{40}", head) else None
 
 
-def _attachment_name(
-    key: str, packet: Optional[Dict[str, Any]], packets_doc: Dict[str, Any]
-) -> str:
+def _attachment_name(key: str, packet: Optional[Dict[str, Any]]) -> str:
     plan = (packet or {}).get("commentPlan") or {}
     named = plan.get("metricsFile")
     if isinstance(named, str) and named:
         return named
-    generated = packets_doc.get("_generatedAt") or ""
-    date = generated[:10] or datetime.now(timezone.utc).date().isoformat()
-    return f"{key}-triage-metrics-{date}.json"
+    return f"{key}-triage-metrics.json"
+
+
+def _is_metrics_receipt_name(key: str, filename: Any) -> bool:
+    """True for any metrics receipt filename minted for this bug.
+
+    Matches the stable ``<KEY>-triage-metrics.json`` and the dated
+    ``<KEY>-triage-metrics-<date>.json`` an earlier delivery may have
+    attached, so a bug that already carries a receipt never gets a
+    second one under either scheme.
+    """
+    name = str(filename or "")
+    return name.startswith(f"{key}-triage-metrics") and name.endswith(".json")
 
 
 def _empty_bucket() -> Dict[str, Any]:
@@ -396,7 +403,6 @@ def build_receipt(
     store: OpenCodeStore,
     ledger: Dict[str, Any],
     packet: Optional[Dict[str, Any]],
-    packets_doc: Dict[str, Any],
     run_root: Path,
 ) -> Dict[str, Any]:
     ledger_sessions = list(ledger["bug_sessions"].get(key, []))
@@ -552,7 +558,7 @@ def build_receipt(
             "confidence": (packet or {}).get("confidence"),
             "confidenceBasis": (packet or {}).get("confidenceBasis") or [],
         },
-        "attachmentName": _attachment_name(key, packet, packets_doc),
+        "attachmentName": _attachment_name(key, packet),
     }
     check_invariants(receipt, calls)
     return receipt
@@ -792,9 +798,13 @@ def attach_receipts(
     This is the delivery-time half of the metrics attachment: the drafts
     carry the ``Triage metrics:`` pointer (see ``ATTACH_METRICS_RECEIPT``),
     the harvester wrote the sanitized file the pointer names, and this
-    upload makes the pointer true. Every upload is verified by reading the
-    issue back and confirming the filename; each verified write is recorded
-    in ``01-triage/audit/delivery.json``. Credentials come from the
+    upload makes the pointer true. A bug keeps at most one metrics
+    receipt: when the issue already carries one — the stable name or a
+    legacy dated name from an earlier delivery — no second file is
+    attached and the result reports ``alreadyAttached`` with the existing
+    filename. Every upload is verified by reading the issue back and
+    confirming the filename; each verified write is recorded in
+    ``01-triage/audit/delivery.json``. Credentials come from the
     arguments or the ``JIRA_SITE``/``JIRA_EMAIL``/``JIRA_API_TOKEN``
     variables; the harvest itself never reads secrets.
     """
@@ -823,7 +833,7 @@ def attach_receipts(
 
     results: List[Dict[str, Any]] = []
     for receipt_path in sorted(metrics_dir.glob("*.json")):
-        if "-triage-metrics-" in receipt_path.name or receipt_path.name in ("ledger.jsonl",):
+        if "-triage-metrics" in receipt_path.name or receipt_path.name in ("ledger.jsonl",):
             continue
         try:
             receipt = json.loads(receipt_path.read_text())
@@ -842,7 +852,11 @@ def attach_receipts(
         content = attachment.read_bytes()
         boundary = "----rhdh-metrics-" + uuid.uuid4().hex
         try:
-            # idempotent delivery: skip bugs whose receipt is already attached
+            # idempotent delivery: one metrics receipt per bug, ever. Skip
+            # when this exact file is attached, and also when an earlier
+            # delivery's receipt is: the name used to carry the harvest
+            # date, so a bug served before that change holds a different
+            # filename for the same receipt.
             status, body = request(
                 f"{site}/rest/api/3/issue/{key}?fields=attachment",
                 headers={"Authorization": f"Basic {auth}", "Accept": "application/json"},
@@ -851,10 +865,19 @@ def attach_receipts(
                 item.get("filename")
                 for item in json.loads(body).get("fields", {}).get("attachment", [])
             ]
-            if attachment_name in existing:
-                results.append(
-                    {"key": key, "file": attachment_name, "verified": True, "alreadyAttached": True}
-                )
+            prior = next(
+                (
+                    name
+                    for name in existing
+                    if name == attachment_name or _is_metrics_receipt_name(key, name)
+                ),
+                None,
+            )
+            if prior is not None:
+                skip = {"key": key, "file": prior, "verified": True, "alreadyAttached": True}
+                if prior != attachment_name:
+                    skip["requestedName"] = attachment_name
+                results.append(skip)
                 continue
             status, body = request(
                 f"{site}/rest/api/3/issue/{key}/attachments",
@@ -920,7 +943,7 @@ def harvest_run(run_root: str, db_path: str = "") -> Dict[str, Any]:
     receipts: List[Dict[str, Any]] = []
     for key in keys:
         try:
-            receipt = build_receipt(key, store, ledger, packets.get(key), packets_doc, root)
+            receipt = build_receipt(key, store, ledger, packets.get(key), root)
             write_json(metrics_dir / f"{key}.json", receipt)
             write_json(metrics_dir / receipt["attachmentName"], sanitize_receipt(receipt))
             results.append(

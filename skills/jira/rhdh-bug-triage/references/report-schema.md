@@ -285,7 +285,11 @@ time and calls went; it never measures correctness. Structure, top to bottom:
   `verdict`, and `estimate` (`storyPoints`, `storyPointsSuggestion`,
   `confidence`, `confidenceBasis`) copied from `packets.json`. Confidence
   is the citation-strength score, not a probability.
-- `attachmentName`: the sanitized copy's filename, `<KEY>-triage-metrics-<date>.json`.
+- `attachmentName`: the sanitized copy's filename, `<KEY>-triage-metrics.json`.
+  The name is stable per bug, so a re-harvest overwrites the local copy and
+  delivery never attaches a second metrics file to a bug that already has
+  one (a legacy dated name from an earlier delivery also counts as
+  attached).
 
 Invariants are asserted before a receipt is written: the timing
 decomposition sums to `wallMs`, skill turns sum to `turns.count`, every

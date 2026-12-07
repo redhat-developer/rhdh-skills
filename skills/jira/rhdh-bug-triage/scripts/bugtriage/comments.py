@@ -42,9 +42,14 @@ METRICS_POINTER_RE = re.compile(r"Triage metrics:[^\n]*\n")
 ATTACH_METRICS_RECEIPT = True
 
 
-def metrics_receipt_name(key: str, as_of: datetime) -> str:
-    """One name, minted once, shared by the footer and the attachment."""
-    return f"{key}-triage-metrics-{as_of:%Y-%m-%d}.json"
+def metrics_receipt_name(key: str) -> str:
+    """One stable name per bug, shared by the footer and the attachment.
+
+    Deliberately date-free: a later harvest of the same bug mints the same
+    name, so the footer's pointer stays true and delivery never attaches a
+    second metrics file to a bug that already has one.
+    """
+    return f"{key}-triage-metrics.json"
 
 
 def comment_footer(reference: str, metrics_file: str = "") -> str:
@@ -258,7 +263,7 @@ def plan_comment(
             **details,
         }
         if ATTACH_METRICS_RECEIPT:
-            plan["metricsFile"] = metrics_receipt_name(packet.key, as_of)
+            plan["metricsFile"] = metrics_receipt_name(packet.key)
         return plan
 
     # Exact repeat suppression does not require a trustworthy timestamp, an ID,

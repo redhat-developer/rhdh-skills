@@ -260,7 +260,7 @@ def test_harvest_end_to_end(tmp_path):
     assert receipt["verification"]["runtimeRequired"] is True
     assert receipt["verdict"] == "still_valid"
     assert receipt["estimate"]["confidence"] == 0.9
-    assert receipt["attachmentName"] == "TEST-1-triage-metrics-2026-12-04.json"
+    assert receipt["attachmentName"] == "TEST-1-triage-metrics.json"
 
     sanitized = json.loads(
         (run_root / "01-triage" / "audit" / "metrics" / receipt["attachmentName"]).read_text()
@@ -313,12 +313,12 @@ def test_attach_receipts_uploads_and_verifies(tmp_path):
             uploads.append((url, req.data, dict(req.header_items())))
             key = url.rsplit("/issue/", 1)[1].split("/")[0]
             uploaded.add(key)
-            return _FakeResponse(200, [{"filename": f"{key}-triage-metrics-2026-12-04.json"}])
+            return _FakeResponse(200, [{"filename": f"{key}-triage-metrics.json"}])
         if "fields=attachment" in url:
             key = url.rsplit("/issue/", 1)[1].split("?")[0]
             names = [{"filename": "screenshot.png"}]
             if key in uploaded:
-                names.append({"filename": f"{key}-triage-metrics-2026-12-04.json"})
+                names.append({"filename": f"{key}-triage-metrics.json"})
             return _FakeResponse(200, {"fields": {"attachment": names}})
         raise AssertionError("unexpected request: " + url)
 
@@ -331,12 +331,12 @@ def test_attach_receipts_uploads_and_verifies(tmp_path):
     )
     assert len(results) == 2 and all("error" not in r for r in results)
     by_key = {r["key"]: r for r in results}
-    assert by_key["TEST-1"]["file"] == "TEST-1-triage-metrics-2026-12-04.json"
+    assert by_key["TEST-1"]["file"] == "TEST-1-triage-metrics.json"
     assert by_key["TEST-1"]["verified"] is True
     # the upload carried the sanitized file content and auth headers
     url, body, headers = uploads[0]
     assert url == "https://stage-redhat.atlassian.net/rest/api/3/issue/TEST-1/attachments"
-    assert b"TEST-1-triage-metrics-2026-12-04.json" in body
+    assert b"TEST-1-triage-metrics.json" in body
     assert any(name.lower() == "authorization" for name in headers)
     # the delivery record notes the verified write
     record = json.loads((run_root / "01-triage" / "audit" / "delivery.json").read_text())
@@ -352,7 +352,7 @@ def test_attach_receipts_records_readback_failure(tmp_path):
 
     def fake_opener(req, timeout=60):
         if req.full_url.endswith("/attachments"):
-            return _FakeResponse(200, [{"filename": "TEST-1-triage-metrics-2026-12-04.json"}])
+            return _FakeResponse(200, [{"filename": "TEST-1-triage-metrics.json"}])
         return _FakeResponse(200, {"fields": {"attachment": [{"filename": "other.png"}]}})
 
     results = attach_receipts(
@@ -374,13 +374,56 @@ def test_attach_receipts_skips_already_attached(tmp_path):
         key = url.rsplit("/issue/", 1)[1].split("?")[0]
         return _FakeResponse(
             200,
-            {"fields": {"attachment": [{"filename": f"{key}-triage-metrics-2026-12-04.json"}]}},
+            {"fields": {"attachment": [{"filename": f"{key}-triage-metrics.json"}]}},
         )
 
     results = attach_receipts(
         str(run_root), site="s.example.com", email="u", token="t", opener=fake_opener
     )
     assert all(r.get("alreadyAttached") for r in results), results
+
+
+def test_attach_receipts_skips_legacy_dated_receipt(tmp_path):
+    """One receipt per bug: an earlier delivery's dated name still counts."""
+    db = _build_store(tmp_path / "store.db")
+    run_root = tmp_path / "review"
+    _write_run(run_root)
+    harvest_run(run_root=str(run_root), db_path=db)
+
+    def fake_opener(req, timeout=60):
+        url = req.full_url
+        assert not url.endswith("/attachments"), "must not attach a second receipt"
+        key = url.rsplit("/issue/", 1)[1].split("?")[0]
+        return _FakeResponse(
+            200,
+            {"fields": {"attachment": [{"filename": f"{key}-triage-metrics-2026-11-30.json"}]}},
+        )
+
+    results = attach_receipts(
+        str(run_root), site="s.example.com", email="u", token="t", opener=fake_opener
+    )
+    by_key = {r["key"]: r for r in results}
+    assert by_key["TEST-1"]["alreadyAttached"] is True
+    assert by_key["TEST-1"]["file"] == "TEST-1-triage-metrics-2026-11-30.json"
+    assert by_key["TEST-1"]["requestedName"] == "TEST-1-triage-metrics.json"
+
+
+def test_harvest_rewrites_sanitized_receipt_per_bug(tmp_path):
+    """A re-harvest overwrites the sanitized copy instead of adding files."""
+    db = _build_store(tmp_path / "store.db")
+    run_root = tmp_path / "review"
+    _write_run(run_root)
+    harvest_run(run_root=str(run_root), db_path=db)
+
+    packets_path = run_root / "01-triage" / "audit" / "packets.json"
+    packets = json.loads(packets_path.read_text())
+    packets["generatedAt"] = "2026-12-09T10:00:00Z"
+    packets_path.write_text(json.dumps(packets))
+    harvest_run(run_root=str(run_root), db_path=db)
+
+    metrics_dir = run_root / "01-triage" / "audit" / "metrics"
+    sanitized = sorted(item.name for item in metrics_dir.glob("*-triage-metrics*.json"))
+    assert sanitized == ["TEST-1-triage-metrics.json", "TEST-2-triage-metrics.json"]
 
 
 def test_attach_receipts_requires_credentials(tmp_path, monkeypatch):
@@ -391,8 +434,8 @@ def test_attach_receipts_requires_credentials(tmp_path, monkeypatch):
 
 
 def test_comment_footer_with_metrics_pointer():
-    name = metrics_receipt_name("TEST-1", __import__("datetime").datetime(2026, 12, 4))
-    assert name == "TEST-1-triage-metrics-2026-12-04.json"
+    name = metrics_receipt_name("TEST-1")
+    assert name == "TEST-1-triage-metrics.json"
     footer = comment_footer(f"rhdh-bug-triage:v1:{HASH}", name)
     lines = footer.split("  \n")
     assert lines[0] == ATTRIBUTION

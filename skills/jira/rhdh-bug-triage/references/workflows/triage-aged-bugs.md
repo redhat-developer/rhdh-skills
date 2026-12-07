@@ -254,8 +254,11 @@ python3 scripts/triage.py metrics --run review
 The harvest is read-only and never blocks triage: a bug that cannot be
 harvested is recorded as an error in the rollup and the rest still write. It
 writes one receipt per bug under `01-triage/audit/metrics/<KEY>.json`, a
-sanitized copy named `<KEY>-triage-metrics-<date>.json` for Jira
-attachment, and the batch rollup `01-triage/audit/metrics.json`. Timings,
+sanitized copy named `<KEY>-triage-metrics.json` for Jira
+attachment — the name is stable per bug, so a re-harvest overwrites the
+local copy rather than adding another file, and delivery skips a bug
+whose receipt is already attached — and the batch rollup
+`01-triage/audit/metrics.json`. Timings,
 turns, tokens and every tool call come from the harness store; verdict,
 verification and the estimate block come from `packets.json`. The receipt
 schema is documented in [report schema](../report-schema.md).
