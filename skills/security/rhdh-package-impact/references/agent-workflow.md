@@ -97,3 +97,4 @@ Also include:
 | Dismiss candidates | policy A/B/C above |
 | Bump result | `bump-workspace-packages.js --json`: `versionsBefore`, `versionsAfter`, `status`, `remaining`, `cvesFixed`, `openCves` |
 | PR body tables | `format-bump-pr.js` from bump `--json` (Fully fixed / Partial leftovers / Unchanged) |
+
