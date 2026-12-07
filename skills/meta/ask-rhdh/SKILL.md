@@ -65,6 +65,20 @@ User: "can you fix the release?" → two rows compete. Ask the single disambigua
 None to route. Regenerating the table needs Python 3 and a repository checkout — the renderer
 reads the catalog bundled in the setup-rhdh-skills skill's assets.
 
+## Error handling
+
+Expected failures, all reported as JSON on stdout with exit code 2:
+
+- **Catalog unreadable or malformed** — the renderer validates every model-invoked entry against the
+  skill on disk; a catalog entry naming a missing `SKILL.md` fails the run. Fix the catalog entry or
+  the skill directory named in the error, then rerun.
+- **Invalid frontmatter on a listed skill** (no parseable description) — validation fails with the
+  offending file path. Fix that skill's frontmatter; do not regenerate around it.
+- **`references/routes.md` missing the generated markers** — restore the `BEGIN/END GENERATED ROUTES`
+  block; the renderer will not rewrite an unmarked file.
+- **`--check` exits 1** — the table drifted from the catalog; `--write` repairs it. Exit 0 means in
+  sync. Anything else is an input failure, not drift.
+
 ## Troubleshooting
 
 - **Two rows compete** — ask the one question that separates them; do not pick on noun match.
