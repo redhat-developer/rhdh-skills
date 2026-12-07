@@ -77,3 +77,4 @@ I'll draft it, or ask me to continue."
 Complete when the change directory exists, its schema is confirmed, and the
 first artifact's template has been shown to the user — without any artifact
 file having been written yet.
+ 

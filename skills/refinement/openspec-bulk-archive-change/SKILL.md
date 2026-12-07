@@ -70,3 +70,4 @@ guessing.
 Complete when every selected-and-confirmed change has a recorded outcome —
 archived, skipped, or failed with a reason — and the spec-sync summary
 accounts for every capability that had a conflict.
+ 

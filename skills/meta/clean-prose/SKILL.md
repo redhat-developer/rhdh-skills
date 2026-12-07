@@ -7,3 +7,4 @@ disable-model-invocation: true
 ---
 
 With supplied prose or a file path, run a `/prose-editing` pass; otherwise ask for one.
+ 

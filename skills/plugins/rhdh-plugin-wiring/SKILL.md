@@ -87,3 +87,4 @@ Report the resolved Scalprum name and where it came from, the exports found and
 the configuration entry each produced, the complete YAML block, any requested
 placement you could not wire and why, and the named skill to invoke next to
 apply or publish it.
+ 

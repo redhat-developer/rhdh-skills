@@ -54,3 +54,4 @@ common source of a false "missing data" finding. Report the JQL, the issue count
 and whether the result was truncated. Every finding names the check that produced
 it and its severity. A field that could not be retrieved is reported as
 unretrieved, never as missing.
+ 

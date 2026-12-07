@@ -81,3 +81,4 @@ Complete when the event was accepted (exit 0) and, for `show`/`doctor`, the
 requested output was returned. A rejected write (exit 1 usage error, exit 2
 validation error) is not silently swallowed — surface the helper's exact error
 to the caller so it can fix the event name, field, or length and retry.
+ 

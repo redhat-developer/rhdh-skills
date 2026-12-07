@@ -61,3 +61,4 @@ CLI reported as truncated is reported as a floor, not a total. A field Jira coul
 not supply is listed as unverified — never carried over from an earlier release
 or inferred from a neighbouring count. When the Rich Filter was unavailable, say
 which scopes went unanswered instead of substituting a hand-written query.
+ 

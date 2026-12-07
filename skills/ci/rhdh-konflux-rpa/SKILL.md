@@ -46,3 +46,4 @@ placeholders; do not invoke a runtime prose editor.
 Name the old and new patch tags, every changed RPA file, validation results, the
 local branch and commit state, and the outcome or skipped state of the commit,
 push, and merge-request operations. Report explicitly when nothing was pushed.
+ 

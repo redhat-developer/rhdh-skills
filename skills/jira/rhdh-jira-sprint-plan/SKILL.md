@@ -48,3 +48,4 @@ story-point coverage is too thin to trust a velocity figure rather than
 publishing a number that looks solid. Fill suggestions are presented as
 suggestions — team members self-select during planning, and nothing here assigns
 anyone without approval.
+ 

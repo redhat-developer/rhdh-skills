@@ -72,3 +72,4 @@ Complete when the change directory has moved to
 `openspec/changes/archive/YYYY-MM-DD-<name>/`, any chosen spec sync has run,
 and the summary — including every warning surfaced along the way — has been
 shown to the user.
+ 

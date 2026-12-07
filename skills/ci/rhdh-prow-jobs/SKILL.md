@@ -84,3 +84,4 @@ A write is complete when every approved file edit has been applied and reported,
 and the push and pull-request state is stated explicitly — including "not
 pushed" when nothing was pushed. A removal is complete only once both the test
 entries and the cluster pool for that version are accounted for.
+ 

@@ -87,3 +87,4 @@ directory.
 Complete when the report names every source customization file changed, every
 CLI command run, the health and UI evidence observed, the cleanup state, and one
 outcome for every check the caller requested.
+ 

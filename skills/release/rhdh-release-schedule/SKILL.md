@@ -42,3 +42,4 @@ side by side rather than silently reconciled. A milestone the source records as
 TBD is reported as TBD, never estimated from the surrounding dates or from a
 previous release's spacing. When a version appears in neither source, say so and
 ask for the exact version string as it appears in the sheet.
+ 

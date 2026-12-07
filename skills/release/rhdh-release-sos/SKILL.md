@@ -39,3 +39,4 @@ Complete when the user receives `report_markdown` from the CLI unchanged in chat
 and a self-contained HTML file exists at `report_html_path` (written by every
 `run`, not `plan`): metadata table, milestone table, Checks rows, and team
 sub-rows as in the markdown report. Nothing was posted to Slack or Jira.
+ 

@@ -83,3 +83,4 @@ applicable challenge in the matrix has been applied or skipped with a stated
 reason, and the proposed size cites the scale it came from rather than a feeling.
 A duplicate check reports the query it ran and the row count it saw. Nothing here
 is complete on the strength of a draft the user has not seen.
+ 
