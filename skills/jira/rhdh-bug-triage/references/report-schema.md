@@ -163,6 +163,29 @@ never revised, so an assessment that suggests one fails at `finish`. The
 suggestion renders in the draft comment and the review index; nothing writes it
 to Jira.
 
+## Optional: a story points suggestion (`storyPointsSuggestion`)
+
+Only when Jira has no story points estimate:
+
+```json
+"storyPointsSuggestion": {
+  "points": 5,
+  "reason": "The fix spans the validator and its error copy; comparable upload-filter changes landed at five.",
+  "ref": "https://github.com/example/product/blob/abc123/attachment-utils.ts"
+}
+```
+
+`points` must be a positive number and `ref` must be evidence the assessment
+already cites. A ticket that already carries points is never revised, so an
+assessment that suggests one fails at `finish`. The estimate renders beside the
+priority suggestion in the finish summary; nothing writes it to Jira, and the
+team's estimate in refinement always wins.
+
+Fix Version proposals stay fix-attached: they are only proposed for `patch` and
+`existing_fix` outcomes, where a verified fix exists. An upstream-only fix
+establishes no RHDH version by itself — the upstream release drives versioning
+once it ships.
+
 ## Optional: how much of a fix is proven (`fixEvidence`)
 
 Records scoped progress separately from close recommendations. States:

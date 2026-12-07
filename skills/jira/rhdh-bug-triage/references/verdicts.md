@@ -109,8 +109,8 @@ prose pass must not change verified meaning.
 Every investigated bug also carries a fix plan (see the
 [assessment fields](report-schema.md)): what a fix would change, where, and
 how big. It is rendered in the report next to the draft, not inside the
-Jira comment. A plan is guidance for separately approved fix work — never a
-change or permission to close.
+Jira comment. A plan is guidance for the fix work that follows — never a
+permission to close.
 
 ## Whether a comment may be posted is separate from the verdict
 
@@ -126,7 +126,7 @@ nothing. Missing or truncated comment history means a human checks first —
 the tool does not pretend to understand old comments. Local runs are not
 posting history.
 
-No writer is ever called in this dry run. Any future write is separate,
-explicitly approved work under `/mutation-gate`, with fresh reads of the
-issue, its customer fields and its history. Those paths are not implemented
-or certified here.
+No writer is ever called by these commands. Delivery is a separate workflow
+step under `/mutation-gate`, with fresh reads of the issue, its customer
+fields and its history before each write. A prompt asking for a dry run or
+a read-only run skips delivery entirely.

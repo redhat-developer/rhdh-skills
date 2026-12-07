@@ -7,8 +7,38 @@
 | RHIDP | Canonical metadata when the version exists here |
 | RHDHPLAN | Planning Features; second canonical source |
 | RHDHBUGS | Defects and CVEs; third canonical source |
+| RHDHSUPP | Derived stream mirror: one `x.y` version per shipped `x.y.0` release; never canonical, never pruned |
 
-RHDHSUPP is intentionally excluded.
+## RHDHSUPP stream versions
+
+Support cases report versions without a z-stream (`1.10`, `2.1`, `1.9`), so
+RHDHSUPP holds one version per y-stream. Each **shipped** `x.y.0` release in
+the managed projects is mirrored there as `x.y`. A stream has shipped when a
+patch version (`x.y.1` or later) exists or the `.0` is marked released —
+support cases never arrive before GA, so future releases get no mirror, and
+an archived-but-never-released `.0` (a stream we are not doing) gets none
+either:
+
+- The mirror copies the canonical `x.y.0` metadata (description, dates,
+  `released`/`archived`) with the name swapped to `x.y`.
+- `plan`/`ensure x.y.0` emit the RHDHSUPP create or update alongside the
+  managed operations once the stream has shipped; plan rows carry
+  `mapped_from` naming the release. A plan that itself marks the `.0`
+  released (`ensure --released`) ships the mirror in the same plan. Before
+  that, no RHDHSUPP operation or view appears.
+- z-stream releases (`1.9.7`) never touch RHDHSUPP — the mirror belongs to
+  the `x.y.0` row.
+- RHDHSUPP is never a canonical source, and prune never deletes its versions.
+  `diff` reports RHDHSUPP-only names under `supp_only_versions`.
+- `status`, `ensure`, and `plan --names` accept bare stream names: `2.1`
+  addresses the `2.1.0` release.
+- Backfill rides plan scope: `--include-released` (recent GA window) or
+  `--all-versions` (every historical stream) adds the missing RHDHSUPP
+  creates for shipped streams in scope.
+- Missing Administer Projects on RHDHSUPP skips only its operations at
+  `apply`; the managed projects still sync. `close-check` reports the stream
+  version (`supp_stream`) as a warning for shipped streams, never a close
+  blocker.
 
 ## Canonical metadata
 
@@ -76,26 +106,41 @@ uv run scripts/fixversions.py list --json --all-versions
 ## Release Feature date doc
 
 Before `plan` or `ensure` builds create/update operations, the CLI looks up the
-matching **RHDHPLAN release Feature** (`component = Release`, summary contains
-the version, for example `RHDH 1.9.8 Release`) **only when the canonical
-startDate or releaseDate is still empty** (or the version is being created from
-scratch). It parses the milestone table in that issue's description — the same
-source `/rhdh-release-schedule` uses. Versions that already have both dates skip
-the lookup. Pass `--no-release-doc` to skip all lookups.
+matching **RHDHPLAN release Feature** (`component = Release`, summary exactly
+`RHDH VERSION Release`, for example `RHDH 1.9.8 Release`) **only when the
+canonical startDate or releaseDate is still empty** (or the version is being
+created from scratch). A Feature is accepted when its summary is exactly the
+convention, or when its fixVersion carries the version and its summary names
+the version and calls it a release — structured fixVersion data survives
+variant titles that text matching cannot. Anything else is treated as
+absent: dates stay empty rather than
+coming from a lookalike release, `close-check` reports no matching Feature,
+and the next-z-stream prompt offers to create one; check for an existing
+Feature with a variant title before creating a duplicate. It parses the
+milestone table in that issue's description — the same source
+`/rhdh-release-schedule` uses. Versions that already have both dates skip the
+lookup. Pass `--no-release-doc` to skip all lookups.
 
 When `startDate` or `releaseDate` on the target metadata is still empty:
 
 | Fix version field | Milestone tried (in order) |
 |---|---|
-| `releaseDate` | GA Announce, then Go/No Go & Push |
-| `startDate` | Feature Freeze, then Code Freeze |
+| `releaseDate` | GA Announce, then Go/No Go & Push, from the version's own Feature |
+| `startDate` | Code Freeze of the **prior release's** Feature |
+
+`startDate` comes from the prior release's Code Freeze. The prior release of
+a patch (`x.y.z`, z ≥ 1) is the previous patch in the same stream, or the
+`.0` for the first patch. The prior release of a stream release (`x.y.0`) is
+the nearest preceding stream that is not abandoned; a stream whose every
+version is archived without release does not count. When the prior release
+or its Code Freeze is missing or TBD, `startDate` stays empty.
 
 CLI flags (`--release-date`, `--start-date`) and values already on the canonical
 fix version win. TBD cells are skipped. The plan records `date_sources` on each
-operation when a field came from the release Feature (for example
-`RHDHPLAN-1634 (GA Announce)`).
+operation when a field came from a release Feature (for example
+`RHDHPLAN-1634 (GA Announce)` or `RHDHPLAN-8888 (prior code freeze)`).
 
-Pass `--no-release-doc` to skip the lookup.
+Pass `--no-release-doc` to skip the lookups.
 
 ## Closing the release Feature
 

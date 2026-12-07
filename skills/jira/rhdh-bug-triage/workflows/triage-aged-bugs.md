@@ -1,9 +1,8 @@
-# Dry-run triage, step by step
+# Triage, step by step
 
 This is an **agent workflow**: the scripts gather and check, but the
 investigators (one fresh agent per bug) do the thinking. Every picked bug
-continues through local verification, a reviewable outcome and an exact draft comment. Nothing is ever written to
-Jira.
+continues through local verification, a reviewable outcome and an exact draft comment, then the delivery stage — the ADF comment, the planned labels and the Review handoff — with each external write approved first through `/mutation-gate`. When the prompt asks for dry-run or read-only mode, the run stops at local previews and nothing is ever written to Jira.
 
 Run the commands from the installed skill directory and keep everything in
 one private run folder. In the examples, `$CURRENT_RELEASE` is the release
@@ -173,8 +172,17 @@ python3 scripts/triage.py run --input export.json --sample sample.json \
   --assessments assessments --backlog backlog.json --evidence evidence \
   --out review --current-release "$CURRENT_RELEASE" \
   --release-evidence "$RELEASE_EVIDENCE_URL" \
+  --feature-freeze "$FEATURE_FREEZE" --code-freeze "$CODE_FREEZE" \
   --require-investigation --require-fix-plan
 ```
+
+`--feature-freeze` and `--code-freeze` (both `YYYY-MM-DD`, from the release
+schedule) are optional but expected in a scheduled run; they are recorded in
+`audit/release.md` and `audit/manifest.json`. During Code Freeze a
+Blocker/Critical customer-facing bug is still investigated, fixed locally and
+proposed automatically — the freeze never suppresses the fix. Landing the
+cherry-pick still needs Release Manager and PM approval; the draft records
+that, and no gate in this skill enforces or refuses it.
 
 Use a fresh output directory; a non-empty one is refused so stale drafts can
 never survive. Missing assessments, unfilled verdicts or broken inputs stop
@@ -211,13 +219,15 @@ recorded as a gap, not silently skipped.
 Read `START-HERE.md` for the current queue, then
 `01-triage/comments/KEY.md` for the exact draft and
 `01-triage/audit/bugs/KEY.md` for the proof, validation, fix plan, owner,
-next step, and whether the comment may be posted. `review_required` and
-`suppress` are statuses, not missing findings and not permission to post.
-The root review index contains the handoff for each issue.
+next step, and the comment's delivery status. `review_required` and
+`suppress` are statuses, not missing findings; they hold that bug's
+delivery. The root review index contains the handoff for each issue.
 
-## 6. Finish the dry run
+## 6. Finish and deliver
 
-Investigate each remaining uncertainty, exercise the available reproduction and prepare each supported local change — for bugs on the `RHDH Documentation` team, the supported local change is a suggested-fix Markdown or text file for the ticket, not a patch against a repository. Record attempted checks and external blockers. Follow [the fix event and finish workflow](review-events.md) to validate every selected outcome and rebuild the queue. Report the root `START-HERE.md`, the tested proposals, the delivery holds and the next decision per bug. Jira and remote repositories remain read-only.
+Investigate each remaining uncertainty, exercise the available reproduction and prepare each supported local change — for bugs on the `RHDH Documentation` team, the supported local change is a suggested-fix Markdown or text file for the ticket, not a patch against a repository. Record attempted checks and external blockers. Follow [the fix event and finish workflow](review-events.md) to validate every selected outcome and rebuild the queue. Report the root `START-HERE.md`, the tested proposals, the delivery holds and the next decision per bug.
+
+Then run the delivery stage — the default final stage of a normal run, skipped in dry-run or read-only mode: apply the planned labels with approval, attach any docs-team suggested-fix file, post the ADF comment, open the primary and backport pull requests, and record the Review handoff, reading the issue back after each write as [review events](review-events.md) describes. Each external write is stated with its target and approved first; a withheld approval holds that step and the rest of the run continues. In dry-run or read-only mode, stop at the previews and leave publication to the reviewer.
 
 ## Propose missing Team and Components
 
@@ -226,12 +236,11 @@ bug, check Team (`customfield_10001`) and Components. When either is unset,
 build the routing proposal with `/rhdh-jira-update`'s routing workflow — its
 read steps only: fetch the live RHDH teams and the project's component list
 from Jira, and match the owning team against the team ownership reference.
-Stop before its write gate; this workflow never writes these fields. Record
-the proposal in the finish row as `proposedRouting` with `team` and/or
+Record the proposal in the finish row as `proposedRouting` with `team` and/or
 `components`, and `finish` renders it beside the other proposed Jira fields
-as "Proposed Team: …; components: …." for every stage. The reviewer applies
-it later through `/rhdh-jira-update`, which fills only the fields that are
-still missing.
+as "Proposed Team: …; components: …." for every stage. Delivery applies it
+through `/rhdh-jira-update`, which fills only the fields that are still
+missing; a dry-run or read-only run leaves it as a recorded proposal.
 
 ## Scoring against known answers
 
@@ -243,5 +252,5 @@ python3 scripts/triage.py evaluate --packets review/01-triage/audit/packets.json
 Use bugs whose answers were established independently (see
 [verification](../references/verification.md)). Report wrong "still valid"
 calls as readily as wrong close recommendations. A good score on one run
-certifies nothing about accuracy in general, and never certifies posting or
-closing.
+certifies nothing about accuracy in general, and never certifies unattended
+delivery or closure.

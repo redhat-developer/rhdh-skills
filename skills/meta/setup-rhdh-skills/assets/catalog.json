@@ -29,6 +29,7 @@
       "category": "jira",
       "invocation": "model",
       "requiresSkills": [
+        "mutation-gate",
         "rhdh-jira-api",
         "rhdh-jira-authoring",
         "rhdh-context",
@@ -36,7 +37,6 @@
         "prose-editing"
       ],
       "optionalSkills": [
-        "mutation-gate",
         "rhdh-plugin-bug-fix",
         "rhdh-jira-refine",
         "rhdh-jira-update"

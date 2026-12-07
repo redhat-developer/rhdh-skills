@@ -148,8 +148,8 @@ def refresh_review(output_dir: Path):
             if transition:
                 status = transition["observed"]
                 if transition["state"] == "proposed_after_comment":
-                    handoff = f"Observed **{status}**. Proposed move to **In Review** after the reviewed comment is posted and confirmed. Read-only preview."
-                elif transition["state"] == "already_in_review":
+                    handoff = f"Observed **{status}**. Proposed move to **Review** after the reviewed comment is posted and confirmed. Read-only preview."
+                elif transition["state"] == "already_review":
                     handoff = f"Observed **{status}**. No transition needed."
                 else:
                     reason = transition.get("reason")

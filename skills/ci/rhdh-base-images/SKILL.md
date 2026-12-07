@@ -131,29 +131,57 @@ until that path is migrated.
   directive may move depends on the branch — see the bullets below.
   Never lower `go` or `toolchain` to match an older image; a newer pin (for
   example from Renovate) is valid.
-- Raise the `go` directive on `main` only. **Never bump the `go` directive on a
-  `release-*` branch**, not even to match a newer builder image and not as
-  hygiene: the directive is the branch's declared compatibility surface, it is
-  a hard floor for every consumer building that branch, and it selects the
-  GODEBUG defaults compiled into the binary. The only exception is a **security
-  fix** that cannot land without it — Renovate's security PR, evaluated against
-  `constraints.go`, is the route for that, and the bump belongs in that fix's
-  own PR. A routine dependency update that would need a higher `go` directive is
-  skipped on a release branch, never landed here.
-- The `toolchain` directive follows the go-toolset image on every in-scope
-  branch, including across a Go minor on `release-*`: the branch must keep
-  building with the current toolset so it keeps receiving standard-library and
-  compiler security fixes. `godebug` is what preserves a branch's runtime
-  semantics: on `main` move it to `default=go<major>.<minor>` in the same edit
-  as the `go` directive (the pin must equal it, and a stale pin is repaired),
-  and off `main` never touch it — every release branch inherits the pin at
-  branch cut and keeps it for the branch's lifetime (see rhdh-operator
-  `docs/go-version-policy.md`). Report the resulting `go` / `toolchain` / image
-  version gap as expected, not as drift to fix.
+- **Respect the Renovate Go pin.** The repo's Go line is
+  `constraints.go` in `.github/renovate.json` (for example `"1.26"` in
+  rhdh-operator and rhdh-must-gather). The `.y` (minor) value of the Go
+  version moves **on `main` only**, and a minor bump on `main` updates the
+  pin in the same commit — `go`, `toolchain`, `godebug`, and
+  `constraints.go` move together. On a `release-*` branch the `.y` value
+  never moves: `go` and `toolchain` stay within the newer of the pin and the
+  branch's `go` directive (RHIDP-18915). As long as the base image still
+  ships a Go compatible with that line, a newer minor is not needed and must
+  not happen. The exception path: when a security fix raises a release
+  branch's go line (1.26 → 1.27.1, with the pin raised to match), later
+  weekly runs then align `toolchain` to patch releases of that new, larger
+  line — if 1.27.4 lands in a future UBI 10.3 go-toolset update, we grab it.
+  Questions about any of this go to
+  [rhdh-operator `docs/go-version-policy.md#tldr`](https://github.com/redhat-developer/rhdh-operator/blob/main/docs/go-version-policy.md#tldr),
+  which is the authoritative policy this skill implements.
+- Raise the `go` directive on `main` only, and when it moves on `main`, move
+  `.github/renovate.json` `constraints.go` with it in the same commit (the
+  pin must equal the directive's major.minor; a stale pin is repaired).
+  **Never bump the `go` directive on a `release-*` branch**, not even to match
+  a newer builder image and not as hygiene: the directive is the branch's
+  declared compatibility surface, it is a hard floor for every consumer
+  building that branch, and it selects the GODEBUG defaults compiled into the
+  binary. The only exception is a **security fix** that cannot land without it
+  — Renovate's security PR, evaluated against `constraints.go`, is the route
+  for that, and the bump belongs in that fix's own PR (pin included). A
+  routine dependency update that would need a higher `go` directive is skipped
+  on a release branch, never landed here.
+- The `toolchain` directive follows the go-toolset image **within the Go
+  line — on `main` that is the (possibly just-bumped) `go` directive, on
+  `release-*` the newer of the Renovate pin and the frozen `go` directive.
+  Never bump `toolchain` across a Go minor on a `release-*` branch**: when
+  the image's Go is a newer minor than that line, leave the `toolchain` line
+  untouched and report the gap as expected. Hermeto resolves gomod
+  dependencies against the branch's pinned go line and fails the Konflux
+  build on a newer-minor toolchain (`Required/recommended Go toolchain
+  version '…' is not supported yet`), and Renovate pins golang-version to
+  patch updates within `constraints.go` for the same reason (RHIDP-18915).
+  On `main` both directives and the Renovate pin move with the image, in one
+  commit. `godebug` is what preserves a branch's runtime semantics: on `main`
+  move it to `default=go<major>.<minor>` in the same edit as the `go`
+  directive (the pin must equal it, and a stale pin is repaired), and off
+  `main` never touch it — every release branch inherits the pin at branch cut
+  and keeps it for the branch's lifetime (see rhdh-operator
+  `docs/go-version-policy.md`). Report the resulting `go` / `toolchain` /
+  image version gap as expected, not as drift to fix.
 - Run `go mod tidy` after every `go.mod` edit, in every repository and on every
   branch, with the Go from the go-toolset image that builds the branch (the
-  script runs it inside that image), and commit
-  `go.mod` and `go.sum` together. Review the tidy diff: keep only the intended
+  script runs it inside that image), and commit `go.mod` and `go.sum` together
+  — plus `.github/renovate.json` when the pin moved. Review the tidy diff:
+  keep only the intended
   change and restore unrelated module churn, especially on a release branch.
   Never commit `go.mod` and `go.sum` that disagree. `go mod tidy` can itself
   raise the `go` directive when a dependency declares a higher language version:
@@ -203,7 +231,10 @@ contains `node-v` matching `.nvmrc`, and name the overlays `versions.json`
 `.nvm/releases/README.adoc` example `podman run` image tags must match the
 pinned builder FROM tag (digest stripped), in both rhdh and plugin-catalog;
 a README still pinned to an older 10.z/9.z tag is a stale update even when
-the Node version lines match. When the catalog
+the Node version lines match. The README's version line is dateless —
+"As of the last commit, this version is …" — so a run that changes nothing
+produces no README diff, no commit, and no date-only MR (catalog !1070);
+the first fixed run migrates a legacy dated line once. When the catalog
 builder Containerfile changed, name the `release` old→new and confirm builder
 PipelineRun `BASE_IMAGES` matches that file's `FROM` (or that the Containerfile
 did not change). When `helm_version` changed, name the pin old→new for each

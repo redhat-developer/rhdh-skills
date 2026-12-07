@@ -1,4 +1,5 @@
-"""Orchestration for one dry-run triage pass.
+"""Orchestration for one triage pass: local, deterministic drafting.
+Delivery follows the workflow.
 
 The pipeline is intentionally offline and deterministic: selection, retrieval,
 assessment loading, policy, verification, and rendering. The only optional
@@ -75,6 +76,8 @@ class RunConfig:
     verification_dir: str = ""
     require_investigation: bool = False
     require_fix_plan: bool = False
+    feature_freeze: str = ""
+    code_freeze: str = ""
 
 
 @dataclass
@@ -100,6 +103,15 @@ def parse_as_of(value: str) -> datetime:
     if parsed is None:
         raise RunError(f"cannot parse --as-of {value!r}; use YYYY-MM-DD")
     return parsed
+
+
+def _parse_freeze_date(value: str, flag: str) -> str:
+    if not value:
+        return ""
+    parsed = parse_datetime(value)
+    if parsed is None:
+        raise RunError(f"cannot parse {flag} {value!r}; use YYYY-MM-DD")
+    return parsed.date().isoformat()
 
 
 def build_sample_manifest(
@@ -190,6 +202,8 @@ def run(config: RunConfig) -> RunResult:
         or not valid_ref(config.release_evidence)
     ):
         raise RunError("--release-evidence must link the verified product release record")
+    feature_freeze = _parse_freeze_date(config.feature_freeze, "--feature-freeze")
+    code_freeze = _parse_freeze_date(config.code_freeze, "--code-freeze")
     as_of = parse_as_of(config.as_of)
     with open(config.input_path, encoding="utf-8") as source:
         raw_export = json.load(source)
@@ -432,13 +446,26 @@ def run(config: RunConfig) -> RunResult:
     )
     meta["commentPolicy"] = {
         "cooldownDays": config.comment_cooldown_days,
-        "historySource": "complete Jira comments; dry runs are not posting history",
+        "historySource": "complete Jira comments; local drafting is not posting history",
         "counts": {
             status: sum(packet.comment_plan.get("status") == status for packet in packets)
             for status in ("propose", "suppress", "review_required")
         },
     }
     meta["releaseEvidence"] = config.release_evidence
+    meta["releaseFreeze"] = {
+        "featureFreeze": feature_freeze,
+        "codeFreeze": code_freeze,
+        "featureFreezeInEffect": bool(
+            feature_freeze and as_of.date().isoformat() >= feature_freeze
+        ),
+        "codeFreezeInEffect": bool(code_freeze and as_of.date().isoformat() >= code_freeze),
+        "criticalCustomerFixProposals": (
+            "during Code Freeze, a critical customer-facing bug is still investigated, "
+            "fixed locally and proposed automatically; landing a cherry-pick needs "
+            "Release Manager and PM approval, recorded in the draft, never a gate"
+        ),
+    }
     meta["investigationRequired"] = config.require_investigation
     meta["fixPlanRequired"] = config.require_fix_plan
     meta["investigationStates"] = {
@@ -497,6 +524,8 @@ def run(config: RunConfig) -> RunResult:
             thresholds=thresholds,
             release_evidence=config.release_evidence,
             assessments_dir=config.assessments_dir,
+            feature_freeze=feature_freeze,
+            code_freeze=code_freeze,
         )
         staged.rename(output_dir)
 

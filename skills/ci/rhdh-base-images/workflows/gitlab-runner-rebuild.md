@@ -98,8 +98,15 @@ scripts do the same):
 
 ```bash
 git -c user.name="rhdh-bot" -c user.email="rhdh-bot@redhat.com" \
-  commit -s -m "chore: rebuild gitlab-runner from builder X.Y-N ..."
+  commit -s -m "chore(runner): bump to X.Y-<yyyymmdd-hhmm> from builder X.Y-N [<branch>]"
 ```
+
+One title shape for **both** repos: the rhdh runner-rebuild commit and the
+catalog runner-pin commit use the same subject, so the MR pair reads as one
+logical bump — dated runner tag and the builder it came from, both in the
+subject. Do not fall back to the older per-repo shapes (`chore: rebuild
+gitlab-runner from builder …` in rhdh, `chore: pin gitlab-runner to …` in
+rhdh-plugin-catalog); they make the pair hard to match in history searches.
 
 Use the branch `chore/automated-bump-gitlab-runner-<X.Y>-<N>`: the
 `chore/automated-bump-*` prefix is what `create-pr-mr.sh` auto-merges when

@@ -130,11 +130,11 @@
       "description": "Jira skills from the RHDH pack",
       "skills": [
         "./skills/jira/rhdh-bug-triage",
+        "./skills/reference/mutation-gate",
         "./skills/reference/rhdh-jira-api",
         "./skills/reference/prose-editing",
         "./skills/reference/rhdh-jira-authoring",
         "./skills/reference/rhdh-context",
-        "./skills/reference/mutation-gate",
         "./skills/reference/rhdh-forge",
         "./skills/jira/rhdh-jira-create",
         "./skills/jira/rhdh-jira-link",
