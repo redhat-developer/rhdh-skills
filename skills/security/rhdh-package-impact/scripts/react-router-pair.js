@@ -22,7 +22,7 @@
  * When either package is in the bump set and the other is present in the
  * lockfile, include both. After yarn up -R, if same-major highs still differ,
  * pin react-router-dom descriptors to react-router's version via
- * yarn set resolution (lockfile only — no package.json pin).
+ * `yarn set resolution` (lockfile only — no package.json pin).
  */
 
 export const REACT_ROUTER = 'react-router';
@@ -35,7 +35,7 @@ export function lockfileHasPackage(lockfileText, packageName) {
     /[.*+?^${}()|[\]\\]/g,
     '\\$&',
   );
-  return new RegExp(('^"' + escaped + '@'), 'm').test(lockfileText);
+  return new RegExp(`^"${escaped}@`, 'm').test(lockfileText);
 }
 
 /**
@@ -84,7 +84,7 @@ export function descriptorsFromLockfile(lockfileText, packageName) {
     /[.*+?^${}()|[\]\\]/g,
     '\\$&',
   );
-  const keyRe = new RegExp(('^"' + escaped + '@[^"]+":'), 'gm');
+  const keyRe = new RegExp(`^"${escaped}@[^"]+":`, 'gm');
   const descriptors = new Set();
   let match;
   while ((match = keyRe.exec(lockfileText)) !== null) {
@@ -100,7 +100,7 @@ export function descriptorsFromLockfile(lockfileText, packageName) {
 }
 
 function rangeFromDescriptor(descriptor, packageName) {
-  const prefix = ('' + packageName + '@npm:');
+  const prefix = `${packageName}@npm:`;
   if (!descriptor.startsWith(prefix)) {
     return null;
   }
@@ -141,7 +141,7 @@ export function reactRouterDomAlignTargets(semver, routerVersions, domVersions) 
 }
 
 /**
- * Which react-router-dom@npm:… descriptors can be set to version.
+ * Which react-router-dom@npm:… descriptors can be set to `version`.
  * Includes caret/tilde ranges that satisfy the target, and exact pins on the
  * same major (so 6.30.4 can be retargeted to 6.30.6).
  */

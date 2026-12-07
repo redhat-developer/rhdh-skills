@@ -28,7 +28,7 @@ const { leftoverVersions, cveLeftoverCleared, versionIsPatched } = await import(
 function makeSemver() {
   const coerce = v => {
     const m = String(v).match(/^(\d+)\.(\d+)\.(\d+)/);
-    return m ? { version: ('' + m[1] + '.' + m[2] + '.' + m[3]) } : null;
+    return m ? { version: `${m[1]}.${m[2]}.${m[3]}` } : null;
   };
   const parts = v => coerce(v).version.split('.').map(Number);
   const gte = (a, b) => {

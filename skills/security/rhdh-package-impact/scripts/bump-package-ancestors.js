@@ -36,7 +36,44 @@ const execFile = promisify(execFileCb);
 const NPM_PKG_RE = /((?:@[^/\s]+\/)?[^\s@[]+)@npm:/;
 
 function usage() {
-  console.error('Usage: bump-package-ancestors.js [options] <workspace> <package>\n\nAdvanced: leftover parent-chain bumps after yarn up -R.\n\nAllowlisted leftovers (see ancestor-allowlist.js) are invoked automatically\nfrom bump-workspace-packages.js when yarn up -R leaves a CVE leftover. Do\nnot run this script for other packages unless the user explicitly asks.\n\nWalks the ancestor chain from yarn why -R when yarn up -R leaves a leftover\nheld by a parent (a second resolved line, or a single unpatched pin).\nSuccess is CVE leftover gone (Dependabot ranges); more than one patched\nresolved line is OK. Reverts lockfile collateral when parent bumps do not\nclear the leftover. Parent and target yarn up -R calls use bare\npackage names (Yarn forbids ranges with -R). Known no-major-bump packages\n(currently http-proxy-middleware) are re-pinned if they major-jump.\n\nFor simple yarn up -R with a CVE summary table, use bump-workspace-packages.js.\n\nComplex cases (e.g. fast-xml-parser dual-major lines, yarn set resolution)\nare out of scope — handle those manually.\n\nOptions:\n  --repo-root <path>     Local checkout (plugins monorepo or rhdh core)\n  --repo <owner/name>    GitHub repo for Dependabot leftover ranges (default: auto-detect)\n  --alerts-json <file>   Snapshot of GitHub Dependabot alert objects (no token)\n  --max-parents <number> Max parent packages to try per depth tier (default: 8)\n  --max-depth <number>   Max ancestor depth from target (default: 2)\n  --fast                 Shorthand for --max-depth 1 --max-parents 4\n  --dedupe               Force yarn dedupe after install (overrides core default)\n  --no-dedupe            Skip yarn dedupe after install (overrides plugins default)\n  --json                 Print machine-readable result\n  --dry-run              Analyze and print planned updates, but do not run yarn up\n  -h, --help             Show this help\n\nExamples:\n  node bump-package-ancestors.js homepage js-cookie --json\n  node bump-package-ancestors.js --repo-root /path/to/plugins-repo boost uuid --fast\n');
+  console.error(`Usage: bump-package-ancestors.js [options] <workspace> <package>
+
+Advanced: leftover parent-chain bumps after yarn up -R.
+
+Allowlisted leftovers (see ancestor-allowlist.js) are invoked automatically
+from bump-workspace-packages.js when yarn up -R leaves a CVE leftover. Do
+not run this script for other packages unless the user explicitly asks.
+
+Walks the ancestor chain from yarn why -R when yarn up -R leaves a leftover
+held by a parent (a second resolved line, or a single unpatched pin).
+Success is CVE leftover gone (Dependabot ranges); more than one patched
+resolved line is OK. Reverts lockfile collateral when parent bumps do not
+clear the leftover. Parent and target yarn up -R calls use bare
+package names (Yarn forbids ranges with -R). Known no-major-bump packages
+(currently http-proxy-middleware) are re-pinned if they major-jump.
+
+For simple yarn up -R with a CVE summary table, use bump-workspace-packages.js.
+
+Complex cases (e.g. fast-xml-parser dual-major lines, yarn set resolution)
+are out of scope — handle those manually.
+
+Options:
+  --repo-root <path>     Local checkout (plugins monorepo or rhdh core)
+  --repo <owner/name>    GitHub repo for Dependabot leftover ranges (default: auto-detect)
+  --alerts-json <file>   Snapshot of GitHub Dependabot alert objects (no token)
+  --max-parents <number> Max parent packages to try per depth tier (default: 8)
+  --max-depth <number>   Max ancestor depth from target (default: 2)
+  --fast                 Shorthand for --max-depth 1 --max-parents 4
+  --dedupe               Force yarn dedupe after install (overrides core default)
+  --no-dedupe            Skip yarn dedupe after install (overrides plugins default)
+  --json                 Print machine-readable result
+  --dry-run              Analyze and print planned updates, but do not run yarn up
+  -h, --help             Show this help
+
+Examples:
+  node bump-package-ancestors.js homepage js-cookie --json
+  node bump-package-ancestors.js --repo-root /path/to/plugins-repo boost uuid --fast
+`);
 }
 
 function parseArgs(argv) {
@@ -94,7 +131,7 @@ function parseArgs(argv) {
       }
       options.maxDepth = parsed;
     } else if (arg.startsWith('-')) {
-      throw new Error(('Unknown option: ' + arg));
+      throw new Error(`Unknown option: ${arg}`);
     } else {
       positional.push(arg);
     }
@@ -145,19 +182,19 @@ async function runYarnWhy(repoRoot, workspaceDir, packageName) {
     const { stdout } = await runYarn(repoRoot, workspaceDir, ['why', '-R', packageName]);
     if (!stdout.trim()) {
       throw new Error(
-        "yarn why returned no output; run 'yarn install' in the workspace first",
+        'yarn why returned no output; run `yarn install` in the workspace first',
       );
     }
     return stdout;
   } catch (error) {
-    throw new Error(('yarn why -R ' + packageName + ' failed: ' + yarnFailureMessage(error)));
+    throw new Error(`yarn why -R ${packageName} failed: ${yarnFailureMessage(error)}`);
   }
 }
 
 function resolvedVersionsFromLockfile(lockfileText, packageName) {
   const versions = new Set();
   const escaped = packageName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const blockRe = new RegExp(('^"' + escaped + '@[^"]+":\\n((?:  .*\\n)*)'), 'gm');
+  const blockRe = new RegExp(`^"${escaped}@[^"]+":\\n((?:  .*\\n)*)`, 'gm');
   let match;
   while ((match = blockRe.exec(lockfileText)) !== null) {
     const ver = match[1].match(/^  version: (.+)$/m);
@@ -177,7 +214,7 @@ function packageVersionFromLockfile(lockfileText, packageName) {
 function parentDepSpecFromLockfile(lockfileText, parent, packageName) {
   const escapedParent = parent.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const blockRe = new RegExp(
-    ('"' + escapedParent + '@npm:[^"]*":\\n((?:  .*\\n)*)'),
+    `"${escapedParent}@npm:[^"]*":\\n((?:  .*\\n)*)`,
     'm',
   );
   const match = lockfileText.match(blockRe);
@@ -186,7 +223,7 @@ function parentDepSpecFromLockfile(lockfileText, parent, packageName) {
   }
   const escapedPkg = packageName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const depMatch = match[1].match(
-    new RegExp(('^    ' + escapedPkg + ': "npm:([^"]+)"'), 'm'),
+    new RegExp(`^    ${escapedPkg}: "npm:([^"]+)"`, 'm'),
   );
   return depMatch ? depMatch[1] : null;
 }
@@ -245,8 +282,8 @@ function rankParentsByLeftoverHold({
 function findLockfileParents(lockfileText, packageName) {
   const parents = new Set();
   const escapedDep = packageName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const depLineRe = new RegExp(('^    ' + escapedDep + ': "npm:[^"]+"'), 'm');
-  const blockRe = new RegExp('^"([^"]+)":\\n((?:  .*\\n)*)', 'gm');
+  const depLineRe = new RegExp(`^    ${escapedDep}: "npm:[^"]+"`, 'm');
+  const blockRe = /^"([^"]+)":\n((?:  .*\n)*)/gm;
   let match;
   while ((match = blockRe.exec(lockfileText)) !== null) {
     const header = match[1];
@@ -285,7 +322,7 @@ async function ensureWorkspaceInstall(repoRoot, workspaceDir) {
 
 function extractResolvedVersions(whyOutput, packageName) {
   const escaped = packageName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp(('' + escaped + '@npm:([^\\s,]+)'), 'g');
+  const re = new RegExp(`${escaped}@npm:([^\\s,]+)`, 'g');
   const versions = new Set();
   let match;
   while ((match = re.exec(whyOutput)) !== null) {
@@ -330,7 +367,7 @@ function parseTreeDepth(line) {
 function findParentsByDepth(whyOutput, packageName) {
   const trees = parseWhyRootTrees(whyOutput);
   const byDepth = new Map();
-  const targetMarker = ('' + packageName + '@npm:');
+  const targetMarker = `${packageName}@npm:`;
 
   for (const tree of trees) {
     const stackByDepth = [];
@@ -393,7 +430,7 @@ async function updatePackage(repoRoot, workspaceDir, packageName, semver) {
     await runYarn(repoRoot, workspaceDir, ['up', '-R', packageName]);
   } catch (error) {
     throw new Error(
-      ('yarn up -R ' + packageName + ' failed: ' + yarnFailureMessage(error)),
+      `yarn up -R ${packageName} failed: ${yarnFailureMessage(error)}`,
     );
   }
   let lockAfter = await readFile(lockPath, 'utf8');
@@ -404,7 +441,7 @@ async function updatePackage(repoRoot, workspaceDir, packageName, semver) {
       lockAfter = await readFile(lockPath, 'utf8');
     } catch (error) {
       throw new Error(
-        ('yarn up ' + packageName + ' failed after -R made no change: ' + yarnFailureMessage(error)),
+        `yarn up ${packageName} failed after -R made no change: ${yarnFailureMessage(error)}`,
       );
     }
   }
@@ -633,8 +670,8 @@ async function main() {
       console.log(JSON.stringify(result, null, 2));
       return;
     }
-    console.log(('Workspace: ' + workspace));
-    console.log(('Package:   ' + packageName));
+    console.log(`Workspace: ${workspace}`);
+    console.log(`Package:   ${packageName}`);
     console.log('Skipped:   backstage_denylist (@backstage/* / @backstage-community/*)');
     return;
   }
@@ -669,7 +706,7 @@ async function main() {
       package: packageName,
       repoRoot,
       dryRun,
-      error: initialWhyError || ('no resolved ' + packageName + ' versions in lockfile'),
+      error: initialWhyError || `no resolved ${packageName} versions in lockfile`,
       versionsBefore: [],
       versionsAfter: [],
       complete: false,
@@ -680,7 +717,7 @@ async function main() {
       console.log(JSON.stringify(result, null, 2));
       return;
     }
-    console.error(('Error: ' + result.error));
+    console.error(`Error: ${result.error}`);
     process.exit(1);
   }
 
@@ -926,13 +963,13 @@ async function main() {
     return;
   }
 
-  console.log(('Workspace: ' + workspace));
-  console.log(('Package:   ' + packageName));
-  console.log(('Before:    ' + (versionsBefore.join(', ') || '(none found)')));
-  console.log(('After:     ' + (versionsCurrent.join(', ') || '(none found)')));
-  console.log(('Complete:  ' + (result.complete ? 'yes' : 'no')));
+  console.log(`Workspace: ${workspace}`);
+  console.log(`Package:   ${packageName}`);
+  console.log(`Before:    ${versionsBefore.join(', ') || '(none found)'}`);
+  console.log(`After:     ${versionsCurrent.join(', ') || '(none found)'}`);
+  console.log(`Complete:  ${result.complete ? 'yes' : 'no'}`);
   if (result.blockedReason) {
-    console.log(('Blocked:   ' + result.blockedReason));
+    console.log(`Blocked:   ${result.blockedReason}`);
   }
   if (result.reverted) {
     console.log('Reverted:  yes (parent bumps did not complete the target update)');
@@ -940,7 +977,7 @@ async function main() {
   console.log('');
   if (result.attemptedParents.length) {
     console.log(
-      ('Parent candidates (' + result.attemptedParents.length + '): ' + result.attemptedParents.join(', ')),
+      `Parent candidates (${result.attemptedParents.length}): ${result.attemptedParents.join(', ')}`,
     );
   } else {
     console.log('Parent candidates: none detected');
@@ -948,20 +985,20 @@ async function main() {
   console.log('Attempts:');
   for (const a of attempts) {
     const suffix = a.skipped ? ' (dry-run)' : '';
-    const depth = a.depth ? (' [depth ' + a.depth + ']') : '';
+    const depth = a.depth ? ` [depth ${a.depth}]` : '';
     const label =
       a.type === 'install'
         ? 'install'
         : a.type === 'dedupe'
           ? 'dedupe'
           : a.type === 'revert'
-            ? ('revert (' + a.reason + ')')
-            : ('' + a.type + ': ' + a.package);
-    console.log(('  - ' + label + depth + suffix));
+            ? `revert (${a.reason})`
+            : `${a.type}: ${a.package}`;
+    console.log(`  - ${label}${depth}${suffix}`);
   }
 }
 
 main().catch(error => {
-  console.error(('Error: ' + error.message));
+  console.error(`Error: ${error.message}`);
   process.exit(1);
 });

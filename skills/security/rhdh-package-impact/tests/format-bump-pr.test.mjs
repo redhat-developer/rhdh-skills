@@ -13,7 +13,7 @@ const { advisoriesStillOpen } = await import(
 function makeSemver() {
   const coerce = v => {
     const m = String(v).match(/^(\d+)\.(\d+)\.(\d+)/);
-    return m ? { version: ('' + m[1] + '.' + m[2] + '.' + m[3]) } : null;
+    return m ? { version: `${m[1]}.${m[2]}.${m[3]}` } : null;
   };
   const parts = v => coerce(v).version.split('.').map(Number);
   const cmp = (a, b) => {
@@ -58,7 +58,7 @@ function formatBody(payload) {
 
 function section(body, heading) {
   const match = body.match(
-    new RegExp(('## ' + heading + '\\n([\\s\\S]*?)(?=\\n## |$)')),
+    new RegExp(`## ${heading}\\n([\\s\\S]*?)(?=\\n## |$)`),
   );
   return match ? match[1] : '';
 }
