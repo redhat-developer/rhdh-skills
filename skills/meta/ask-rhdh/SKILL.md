@@ -3,6 +3,7 @@ name: ask-rhdh
 description: Use when you don't know which RHDH skill fits — human wayfinder for the skills collection.
 disable-model-invocation: true
 compatibility: "No tools required. Reads the installed skill catalog and references/routes.md only."
+license: Apache-2.0
 allowed-tools: Bash(python:*) Bash(python3:*)
 permissions:
   - file_read
