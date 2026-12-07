@@ -3,10 +3,6 @@
 This guide explains how to change the promoted skill pack without widening its
 interfaces or breaking distribution.
 
-## Contributing from forks
-
-Forks are welcome. The SkillEvaluator Tier 1 check runs on fork PRs, and the HTML report is downloadable from the run's artifacts. The evaluator does not comment on fork PRs (its comments are same-repo only), so read the check summary and the artifact, or ask a maintainer to rerun with the report.
-
 ## Set up the repository
 
 ```bash
