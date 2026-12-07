@@ -1,0 +1,21 @@
+# Audited SkillSpector suppression baseline for skills/ci/rhdh-base-images.
+# Each rule suppresses one reviewed, intentional pattern by rule id, with
+# the reason it was audited; the ids are specific rules, so a rule cannot
+# broaden to other findings.
+version: 2
+scanner_version: "2.13.7"
+rules:
+  - id: TM1
+    reason: >
+      The flagged push is git push --force-with-lease, scoped to the
+      script's own disposable chore/automated-* bot branches when a previous
+      run pushed the same branch against an older base; reviewed branches
+      are never rewritten. The scanner matches the --force prefix only.
+  - id: AE1
+    reason: >
+      The two bundled shell scripts (base-images-and-rpms.sh,
+      analyze-base-images.sh) exceed SkillSpector's bounded static parser
+      on several sed/awk expressions; the partial scan is a parser limit,
+      not evasion, and both files are reviewed in this repository's PRs.
+      The expression the scanner first named was rewritten to be parseable;
+      the remaining limits are inherent to the bounded parser.
