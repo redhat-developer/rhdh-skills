@@ -8,11 +8,16 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 SKILL_ROOT=$(cd "${SCRIPT_DIR}/.." && pwd)
 # Sibling skill scripts (override with RHDH_JIRA_LINK_SCRIPTS). Two layouts:
 # the repo checkout (skills/ci/rhdh-pr-mr beside skills/jira/rhdh-jira-link)
-# and the installed pack, which flattens both into ~/.agents/skills/.
+# and the installed pack, which flattens both into ~/.agents/skills/. The
+# grouped path is probed only when SKILL_ROOT really sits in a group, so a
+# flat pack never resolves outside its own directory.
 resolve_jira_link_scripts() {
   local d
-  for d in "${SKILL_ROOT}/../../jira/rhdh-jira-link/scripts" \
-           "${SKILL_ROOT}/../rhdh-jira-link/scripts"; do
+  local candidates=("${SKILL_ROOT}/../rhdh-jira-link/scripts")
+  if [ "$(basename "$(dirname "${SKILL_ROOT}")")" = "ci" ]; then
+    candidates=("${SKILL_ROOT}/../../jira/rhdh-jira-link/scripts" "${candidates[0]}")
+  fi
+  for d in "${candidates[@]}"; do
     if [ -f "${d}/link-pr-mr.js" ]; then
       (cd "${d}" && pwd)
       return 0

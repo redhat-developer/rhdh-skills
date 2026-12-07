@@ -133,17 +133,30 @@ fi
 
 # The Jira-link default must resolve in both layouts: the repo checkout
 # (skills/ci/rhdh-pr-mr beside skills/jira/rhdh-jira-link) and the installed
-# pack, which flattens both into one directory.
+# pack, which flattens both into one directory. The flat layout must never
+# reach outside its own directory: a grouped sibling planted next to the
+# pack (e.g. ~/.agents/jira/) is ignored.
 resolve_fn=$(sed -n '/^resolve_jira_link_scripts()/,/^}/p' "${SH}")
-flatdir=$(mktemp -d)
-mkdir -p "${flatdir}/rhdh-pr-mr/scripts" "${flatdir}/rhdh-jira-link/scripts"
-touch "${flatdir}/rhdh-jira-link/scripts/link-pr-mr.js"
-resolved=$(SKILL_ROOT="${flatdir}/rhdh-pr-mr" bash -c "${resolve_fn}; resolve_jira_link_scripts") || {
+flatroot=$(mktemp -d)
+mkdir -p "${flatroot}/skills/rhdh-pr-mr/scripts" \
+         "${flatroot}/skills/rhdh-jira-link/scripts" \
+         "${flatroot}/jira/rhdh-jira-link/scripts"
+touch "${flatroot}/skills/rhdh-jira-link/scripts/link-pr-mr.js" \
+      "${flatroot}/jira/rhdh-jira-link/scripts/link-pr-mr.js"
+resolved=$(SKILL_ROOT="${flatroot}/skills/rhdh-pr-mr" bash -c "${resolve_fn}; resolve_jira_link_scripts") || {
   echo "flat-pack sibling not resolved" >&2
   exit 1
 }
-[ "${resolved}" = "${flatdir}/rhdh-jira-link/scripts" ] || {
-  echo "unexpected flat-pack resolution: ${resolved}" >&2
+[ "${resolved}" = "${flatroot}/skills/rhdh-jira-link/scripts" ] || {
+  echo "flat pack reached outside its directory: ${resolved}" >&2
+  exit 1
+}
+# A flat pack without its sibling stays unresolved even when a grouped
+# sibling exists one level up — the probe is layout-gated, not existence-gated.
+rm -rf "${flatroot}/skills/rhdh-jira-link"
+resolved=$(SKILL_ROOT="${flatroot}/skills/rhdh-pr-mr" bash -c "${resolve_fn}; resolve_jira_link_scripts || echo UNRESOLVED")
+[ "${resolved}" = "UNRESOLVED" ] || {
+  echo "flat pack resolved a planted grouped sibling: ${resolved}" >&2
   exit 1
 }
 resolved=$(SKILL_ROOT="${ROOT}" bash -c "${resolve_fn}; resolve_jira_link_scripts") || {
