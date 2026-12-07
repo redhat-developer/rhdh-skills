@@ -31,7 +31,7 @@ use [bump-workspace.md](bump-workspace.md) instead.
 ## Workspace setup
 
 You need **two local checkouts** plus the skill scripts. Layout reference:
-[repo-layouts.md](../references/repo-layouts.md) (catalog midstream section).
+[repo-layouts.md](../repo-layouts.md) (catalog midstream section).
 
 ```text
 <alerts-checkout>/                    # GitHub — Dependabot alert host

@@ -9,7 +9,7 @@ export function parseOwnerRepo(raw) {
   if (!owner || !repo || rest.length) {
     return null;
   }
-  return `${owner}/${repo}`;
+  return ('' + owner + '/' + repo);
 }
 
 function parseGithubRemoteUrl(remoteUrl) {
@@ -25,7 +25,7 @@ function parseGithubRemoteUrl(remoteUrl) {
   for (const pattern of patterns) {
     const match = url.match(pattern);
     if (match) {
-      return `${match[1]}/${match[2]}`;
+      return ('' + match[1] + '/' + match[2]);
     }
   }
   return null;
@@ -65,6 +65,6 @@ export async function resolveGithubRepo({
   }
 
   throw new Error(
-    `GitHub repository required for ${requiredFor}. Pass --repo owner/name, set GITHUB_REPOSITORY, or run from a checkout with a GitHub origin remote.`,
+    ('GitHub repository required for ' + requiredFor + '. Pass --repo owner/name, set GITHUB_REPOSITORY, or run from a checkout with a GitHub origin remote.'),
   );
 }
