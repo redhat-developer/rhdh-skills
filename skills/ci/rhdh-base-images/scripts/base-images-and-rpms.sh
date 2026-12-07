@@ -797,9 +797,6 @@ rhdh_nodejs_builder_image() {
 # earlier ones, matching how the container filesystem is assembled. Prints the
 # extraction root on success (the caller owns cleanup); returns 1 when the
 # copy or the manifest read fails, cleaning up after itself.
-# CI runner pods cannot start any container (crun: mount proc: Permission
-# denied, RHIDP-18915), so image contents — the node rpmdb, the go-toolset
-# GOROOT — are read this way instead of running a container.
 image_extract_paths() {
     local image="$1"
     shift
@@ -824,150 +821,39 @@ image_extract_paths() {
     printf '%s\n' "${dest}"
 }
 
-# Container-free node version: extract the image's rpmdb (see
-# image_extract_paths) and query it with the local rpm. This is the primary
-# source and the podman path below stays only as a fallback for
-# runtime-capable hosts.
-node_version_from_image_rpmdb() {
-    local image="$1" dest dbdir version candidate
-    command -v rpm >/dev/null 2>&1 || return 1
-    dest=$(image_extract_paths "${image}" '*var/lib/rpm*' '*usr/lib/sysimage/rpm*') || return 1
+# Node version: extract the image's node binaries and read
+# the version string they embed. RHEL splits node into a small
+# /usr/bin/node<major> launcher and the real code in /usr/lib64/libnode.so,
+# so grep both. Callers treat an empty result as "use the other
+# version source" and warn.
+#
+# This reads the node baked into the image, not the nodejs RPM the image's
+# repos would install at build time. If builder.Containerfile dnf-installs
+# nodejs before `node --version` and the repos have moved past the image, the
+# builder fails loudly on its NODE_VERSION check and the fix is one headers
+# upload. A drift-proof option exists if that ever bites: extract
+# /etc/yum.repos.d with skopeo, resolve $basearch, and read the newest
+# nodejs<major> <version> from each enabled repo's repodata/primary.xml.gz
+# on the CDN.
+node_version_from_image() {
+    local image="$1" dest version
+    dest=$(image_extract_paths "${image}" '*usr/bin/node*' '*usr/lib64/libnode*') || return 1
     [[ -n "${dest}" ]] || return 1
-    # ubi10 keeps the rpmdb under usr/lib/sysimage/rpm; ubi9 under var/lib/rpm
-    dbdir=""
-    for candidate in "${dest}/var/lib/rpm" "${dest}/usr/lib/sysimage/rpm"; do
-        # compgen, not ls: ls fails when any single operand is missing
-        if compgen -G "${candidate}/*.sqlite" >/dev/null 2>&1 \
-            || compgen -G "${candidate}/Packages" >/dev/null 2>&1; then
-            dbdir="${candidate}"
-            break
-        fi
-    done
-    if [[ -z "${dbdir}" ]]; then
-        rm -rf "${dest}"
-        return 1
-    fi
-    # ubi9 names the package "nodejs"; ubi10 names it "nodejs24"
-    version=$(rpm -q --dbpath "${dbdir}" -a --qf '%{NAME} %{VERSION}\n' 2>/dev/null \
-        | awk '$1 ~ /^nodejs[0-9]*$/ { print $2; exit }')
+    version=$(grep -haoE 'node-v[0-9]+\.[0-9]+\.[0-9]+' \
+        "${dest}"/usr/bin/node* "${dest}"/usr/lib64/libnode* 2>/dev/null \
+        | sed 's/^node-v//' | sort -uV | tail -n1)
     rm -rf "${dest}"
     [[ -n "${version}" ]] || return 1
     printf 'v%s\n' "${version}"
 }
 
-node_version_from_image() {
-    local image="$1" out err_file
-    local runner=podman
-    command -v podman >/dev/null 2>&1 || runner=docker
-    out=$(node_version_from_image_rpmdb "${image}") || true
-    if [[ -n "${out}" ]]; then
-        printf '%s\n' "${out}"
-        return 0
-    fi
-    err_file=$(mktemp) || return 1
-    # Keep the runtime's stderr: an empty result must be diagnosable, not a
-    # silent "could not read node version" (RHIDP-18915).
-    # --network=host --cgroups=disabled: CI runner pods have a read-only
-    # /proc/sys and cgroup fs. Creating any netns (even --network=none) makes
-    # crun write /proc/sys/net/ipv4/ping_group_range and fail; host networking
-    # skips netns creation, and the probe needs no isolation (RHIDP-18915).
-    out=$("${runner}" run --rm --network=host --cgroups=disabled --entrypoint node "${image}" --version 2>"${err_file}") || true
-    if [[ -z "$(tr -d '\n\r' <<< "${out}")" ]]; then
-        warn "Node headers: ${runner} run failed for ${image##*/}: $(tr '\n' ' ' < "${err_file}" | cut -c1-2000)"
-    fi
-    rm -f "${err_file}"
-    tr -d '\n\r' <<< "${out}"
-}
-
-container_runtime() {
-    if command -v podman >/dev/null 2>&1; then
-        echo podman
-    elif command -v docker >/dev/null 2>&1; then
-        echo docker
-    fi
-}
-
-# builder.Containerfile runs `dnf install nodejs` before `node --version` for headers.
-catalog_dnf_installs_nodejs_before_headers() {
-    local catalog_cf="$1"
-    awk '
-        /^RUN NODE_HEADERS_VERSION=/ { exit }
-        /dnf/ && /nodejs/ { found = 1 }
-        END { exit found ? 0 : 1 }
-    ' "${catalog_cf}"
-}
-
-nodejs_stream_major_from_image() {
-    local image="$1"
-    if [[ "${image}" =~ nodejs-([0-9]+) ]]; then
-        echo "${BASH_REMATCH[1]}"
-    fi
-}
-
-# Plain X.Y.Z of the newest nodejs RPM the image can install for that module stream.
-nodejs_rpm_version_in_image() {
-    local image="$1"
-    local major="$2"
-    local runner out
-    runner=$(container_runtime)
-    [[ -n "${runner}" && -n "${major}" ]] || return 0
-    # --network=host --cgroups=disabled: read-only /proc/sys and cgroup fs on
-    # runner pods make crun fail on netns creation and controller setup; dnf
-    # needs network, and host networking avoids the netns entirely (RHIDP-18915).
-    out=$("${runner}" run --rm --network=host --cgroups=disabled --user 0 --entrypoint bash "${image}" -lc \
-        "dnf module enable nodejs:${major} -y >/dev/null && dnf repoquery -q --latest-limit 1 nodejs" \
-        2>/dev/null) || return 0
-    printf '%s\n' "${out}" | python3 -c '
-import re
-import sys
-
-versions = set()
-for line in sys.stdin:
-    match = re.search(r"nodejs-(?:[0-9]+:)?([0-9]+\.[0-9]+\.[0-9]+)-", line)
-    if match:
-        versions.add(match.group(1))
-if not versions:
-    raise SystemExit(0)
-
-def sort_key(version):
-    return tuple(int(part) for part in version.split("."))
-
-print(max(versions, key=sort_key))
-'
-}
-
-# Newer of two Node versions (v-prefix optional). Empty input is ignored.
-newer_node_plain() {
-    local left="${1#v}"
-    local right="${2#v}"
-    if [[ -z "${left}" ]]; then
-        printf '%s\n' "${right}"
-        return 0
-    fi
-    if [[ -z "${right}" ]]; then
-        printf '%s\n' "${left}"
-        return 0
-    fi
-    printf '%s\n%s\n' "${left}" "${right}" | sort -V | tail -n1
-}
-
-# Headers version the catalog builder will see: image node, or a newer dnf nodejs RPM.
+# Headers version the catalog builder will see: the node baked into its
+# image (see node_version_from_image for the repo-drift caveat).
 catalog_headers_plain_version() {
-    local catalog_cf="$1"
     local image="$2"
-    local image_version="" rpm_version="" major=""
-    image_version=$(node_version_from_image "${image}") || true
-    image_version="${image_version#v}"
-    if catalog_dnf_installs_nodejs_before_headers "${catalog_cf}"; then
-        major=$(nodejs_stream_major_from_image "${image}")
-        rpm_version=$(nodejs_rpm_version_in_image "${image}" "${major}") || true
-        if [[ -n "${rpm_version}" ]]; then
-            log "plugin-catalog: dnf nodejs ${rpm_version} (image node ${image_version:-unknown})"
-        else
-            warn "plugin-catalog: could not repoquery nodejs in ${image}; using image node ${image_version:-unknown}"
-        fi
-    fi
-    newer_node_plain "${image_version}" "${rpm_version}"
+    local version
+    version=$(node_version_from_image "${image}") || true
+    printf '%s\n' "${version#v}"
 }
 
 ensure_node_headers_files() {
@@ -1051,7 +937,7 @@ update_rhdh_node_headers() {
 
     log "Node headers: checking node version from ${image##*/}"
     if [[ ${DRY_RUN} -eq 1 ]]; then
-        echo "  dry-run: podman/docker run ${image} --version; refresh .nvm/releases, .nvmrc, README.adoc if changed"
+        echo "  dry-run: read the node version from ${image}; refresh .nvm/releases, .nvmrc, README.adoc if changed"
         return 0
     fi
 
@@ -1368,7 +1254,7 @@ update_plugin_catalog_node() {
     fi
 
     if [[ -n "${rhdh_src}" && -n "${rhdh_plain}" ]]; then
-        if [[ "$(newer_node_plain "${rhdh_plain}" "${node_plain}")" == "${rhdh_plain}" ]]; then
+        if [[ "$(printf '%s\n%s\n' "${node_plain}" "${rhdh_plain}" | sort -V | tail -n1)" == "${rhdh_plain}" ]]; then
             copy_nvm_tree "${rhdh_src}" "${repo_dir}"
             node_plain="${rhdh_plain}"
         else
@@ -1516,9 +1402,7 @@ write_go_mod_versions() {
 
 go_version_from_toolset_image() {
     local image="$1" env_version
-    # Prefer image config Env: go-toolset images carry VERSION=<go X.Y.Z>,
-    # readable with skopeo — no container runtime needed, so this works on CI
-    # runner pods where podman cannot start containers (RHIDP-18915).
+    # Prefer image config Env: go-toolset images carry VERSION=<go X.Y.Z>.
     # skopeo rejects tag@digest refs ("both a tag and digest are currently
     # not supported"), and FROM lines carry digests; normalize to the
     # digest-only ref (RHIDP-18915).
@@ -1529,13 +1413,7 @@ go_version_from_toolset_image() {
         | sed -r -e "s/VERSION=//")
     if [[ "${env_version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
         printf '%s\n' "${env_version}"
-        return 0
     fi
-    # Fallback: run the toolchain binary where a container runtime works.
-    local runner=podman
-    command -v podman >/dev/null 2>&1 || runner=docker
-    "${runner}" run --rm --network=host --cgroups=disabled --entrypoint go "${image}" version 2>/dev/null \
-        | awk '{print $3}' | sed 's/^go//'
 }
 
 go_mod_language_version() {
@@ -1573,6 +1451,14 @@ go_version_same_minor() {
     [[ -n "${left}" && -n "${right}" && "${left}" == "${right}" ]]
 }
 
+# True when $1 sits on a Go minor ABOVE line $2 (for example 1.27.4 over 1.26).
+go_version_above_line() {
+    local v="${1#go}" pin="${2#go}"
+    [[ -n "${v}" && -n "${pin}" ]] || return 1
+    go_version_gte "${v}" "${pin}.0" && ! go_version_same_minor "${v}" "${pin}"
+}
+
+
 # The repo's declared Go line from Renovate constraints.go ("1.26"), or empty
 # when .github/renovate.json has no pin. Run inside the repo directory.
 go_mod_renovate_go_line() {
@@ -1589,11 +1475,10 @@ write_renovate_go_pin() {
         && mv "${tmp}" .github/renovate.json
 }
 
-# Extract the go-toolset image's GOROOT without a container runtime (see
-# image_extract_paths): untar usr/lib/golang and hand the tree to go mod tidy,
-# which runs it natively because CI runner pods cannot start any container
-# (crun: mount `proc` to `proc`: Permission denied, RHIDP-18915). Prints the
-# extracted root directory on success; the caller owns cleanup.
+# Extract the go-toolset image's GOROOT via image_extract_paths: untar
+# usr/lib/golang and hand the tree to go mod tidy, which runs it natively
+# (see the header note). Prints the extracted root directory on success; the
+# caller owns cleanup.
 go_toolchain_root_from_image() {
     local image="$1" dest
     # RHEL go-toolset installs the toolchain under /usr/lib/golang
@@ -1607,11 +1492,9 @@ go_toolchain_root_from_image() {
 }
 
 # Run `go mod tidy` with the toolset image's Go, so go.mod and go.sum agree
-# after a directive edit. Prefers the container-free path above (CI runner
-# pods cannot start containers, RHIDP-18915); falls back to running tidy in
-# the toolset container on hosts that can. Returns non-zero when neither
-# path works; the caller then restores go.mod / go.sum instead of committing
-# an untidied module.
+# after a directive edit. The toolset is extracted and run natively (see
+# the header note). Returns non-zero when tidy cannot run; the caller then
+# restores go.mod / go.sum instead of committing an untidied module.
 go_mod_tidy() {
     # go mod tidy with cold caches downloads the whole module graph, so one
     # transient proxy error (proxy.golang.org stream errors on large zips)
@@ -1659,24 +1542,7 @@ go_mod_tidy_once() {
         fi
         rm -rf "${extract_root}"
     fi
-    local runner=podman
-    command -v podman >/dev/null 2>&1 || runner=docker
-    command -v "${runner}" >/dev/null 2>&1 || return 1
-    local -a user_args
-    if [[ "${runner}" == "podman" ]]; then
-        # Rootless podman rejects --user for an id it cannot map (setgroups);
-        # keep-id keeps the checkout owned by the invoking user instead.
-        user_args=(--userns=keep-id)
-    else
-        user_args=(--user "$(id -u):$(id -g)")
-    fi
-    # --cgroups=disabled: the same read-only cgroup fs that breaks the
-    # probes (RHIDP-18915) breaks tidy's crun sandbox; tidy needs no cgroups.
-    # --network=host avoids netns creation the same way (RHIDP-18915).
-    "${runner}" run --rm --network=host --cgroups=disabled "${user_args[@]}" \
-        -e HOME=/tmp -e GOCACHE=/tmp/go-cache -e GOPATH=/tmp/go \
-        -v "${repo_dir}:/src:Z" -w /src \
-        --entrypoint go "${image}" mod tidy
+    return 1
 }
 
 update_operator_go_mod() {
@@ -1754,9 +1620,70 @@ update_operator_go_mod() {
         cap_line="${renovate_line}"
     fi
 
+    # Repair drift above the Go line (RHIDP-18915): the Renovate pin is the
+    # source of truth for the go 1.y version on every branch, main included,
+    # so a go/toolchain/godebug sitting above it comes back down to the pin.
+    # (must-gather #674 and operator #4292 raised the pin to match drifted
+    # go.mod lines instead — the opposite of the policy.) Lowering to the pin
+    # is repair; lowering to match an older image stays forbidden.
+    if [[ -n "${renovate_line}" ]] \
+        && { go_version_above_line "${current_go}" "${renovate_line}" \
+             || go_version_above_line "${current_plain}" "${renovate_line}" \
+             || go_version_above_line "$(go_mod_godebug_pin)" "${renovate_line}"; }; then
+        local repair_go=0 repair_toolchain=0 repair_godebug=0 target_go="${current_go}" target_tc="${current_plain}"
+        if go_version_above_line "${current_go}" "${renovate_line}"; then
+            repair_go=1
+            target_go="${renovate_line}.0"
+        fi
+        if go_version_above_line "${current_plain}" "${renovate_line}"; then
+            repair_toolchain=1
+            # The toolchain lands on the image's Go when the image carries the
+            # pin's line, else on the pin's .0; Renovate raises the patch from
+            # there within the line.
+            if go_version_same_minor "${go_full}" "${renovate_line}"; then
+                target_tc="${go_full}"
+            else
+                target_tc="${renovate_line}.0"
+            fi
+        fi
+        if go_version_above_line "$(go_mod_godebug_pin)" "${renovate_line}" \
+            || { [[ ${repair_go} -eq 1 ]] && [[ -z "$(go_mod_godebug_pin)" ]]; }; then
+            repair_godebug=1
+        fi
+        log "Go toolchain: repairing go.mod back to the Go line ${renovate_line} on ${branch} (go ${current_go} / ${current_toolchain:-none} / godebug $(go_mod_godebug_pin || echo none) sit above the pin; RHIDP-18915)"
+        write_go_mod_versions "${target_go}" "${target_tc}" "${repair_go}" "${repair_toolchain}" "${repair_godebug}"
+        if ! go_mod_tidy "${image}" "${repo_dir}"; then
+            log "Go toolchain: go mod tidy failed; restoring go.mod / go.sum"
+            git checkout -- go.mod go.sum .github/renovate.json 2>/dev/null || true
+            status_fail "${kind}" "${branch}" go "Go toolchain: go mod tidy failed after repairing go.mod"
+            popd >/dev/null
+            return 0
+        fi
+        local post_repair_go
+        post_repair_go=$(grep -E '^go ' go.mod 2>/dev/null | awk '{print $2}' || true)
+        if [[ -n "${target_go}" && "${post_repair_go}" != "${target_go}" ]]; then
+            log "Go toolchain: go mod tidy moved the go directive to ${post_repair_go}; restoring go.mod / go.sum"
+            git checkout -- go.mod go.sum .github/renovate.json 2>/dev/null || true
+            status_fail "${kind}" "${branch}" go "Go toolchain: go mod tidy changed the go directive from ${target_go} to ${post_repair_go} during repair"
+            popd >/dev/null
+            return 0
+        fi
+        commit_push_paths "${branch}" "chore: repair go.mod to the Renovate go line ${renovate_line} [skip-build]" go.mod go.sum
+        popd >/dev/null
+        return 0
+    fi
+
     if go_directive_bump_allowed "${branch}"; then
         if [[ -z "${current_go}" ]] || ! go_version_gte "${current_go}" "${go_lang}"; then
             bump_go=1
+        fi
+        # The pin is the ceiling on main too: an image whose Go crosses the
+        # pin's line does not move the directive. Raise constraints.go
+        # deliberately to take a new minor.
+        if [[ ${bump_go} -eq 1 && -n "${renovate_line}" ]] \
+            && go_version_above_line "${go_lang}" "${renovate_line}"; then
+            bump_go=0
+            log "Go toolchain: not raising go to ${go_lang} on ${branch} (image crosses the Renovate pin ${renovate_line})"
         fi
     elif [[ -n "${current_go}" ]] && ! go_version_gte "${current_go}" "${go_lang}"; then
         log "Go toolchain: keeping go ${current_go} on ${branch} (go directive is main-only; toolchain only)"
