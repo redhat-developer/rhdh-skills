@@ -6,8 +6,21 @@ set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 SKILL_ROOT=$(cd "${SCRIPT_DIR}/.." && pwd)
-# Sibling skill scripts (override with RHDH_JIRA_LINK_SCRIPTS).
-JIRA_LINK_SCRIPTS="${RHDH_JIRA_LINK_SCRIPTS:-$(cd "${SKILL_ROOT}/../../jira/rhdh-jira-link/scripts" 2>/dev/null && pwd || true)}"
+# Sibling skill scripts (override with RHDH_JIRA_LINK_SCRIPTS). Two layouts:
+# the repo checkout (skills/ci/rhdh-pr-mr beside skills/jira/rhdh-jira-link)
+# and the installed pack, which flattens both into ~/.agents/skills/.
+resolve_jira_link_scripts() {
+  local d
+  for d in "${SKILL_ROOT}/../../jira/rhdh-jira-link/scripts" \
+           "${SKILL_ROOT}/../rhdh-jira-link/scripts"; do
+    if [ -f "${d}/link-pr-mr.js" ]; then
+      (cd "${d}" && pwd)
+      return 0
+    fi
+  done
+  return 1
+}
+JIRA_LINK_SCRIPTS="${RHDH_JIRA_LINK_SCRIPTS:-$(resolve_jira_link_scripts || true)}"
 
 CWD=""
 BASE=""

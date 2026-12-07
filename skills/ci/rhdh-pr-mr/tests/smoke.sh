@@ -131,4 +131,28 @@ if run_dry --attribution "${full_attribution}" >/dev/null 2>&1; then
   exit 1
 fi
 
+# The Jira-link default must resolve in both layouts: the repo checkout
+# (skills/ci/rhdh-pr-mr beside skills/jira/rhdh-jira-link) and the installed
+# pack, which flattens both into one directory.
+resolve_fn=$(sed -n '/^resolve_jira_link_scripts()/,/^}/p' "${SH}")
+flatdir=$(mktemp -d)
+mkdir -p "${flatdir}/rhdh-pr-mr/scripts" "${flatdir}/rhdh-jira-link/scripts"
+touch "${flatdir}/rhdh-jira-link/scripts/link-pr-mr.js"
+resolved=$(SKILL_ROOT="${flatdir}/rhdh-pr-mr" bash -c "${resolve_fn}; resolve_jira_link_scripts") || {
+  echo "flat-pack sibling not resolved" >&2
+  exit 1
+}
+[ "${resolved}" = "${flatdir}/rhdh-jira-link/scripts" ] || {
+  echo "unexpected flat-pack resolution: ${resolved}" >&2
+  exit 1
+}
+resolved=$(SKILL_ROOT="${ROOT}" bash -c "${resolve_fn}; resolve_jira_link_scripts") || {
+  echo "repo-layout sibling not resolved" >&2
+  exit 1
+}
+[ "${resolved}" = "$(cd "${ROOT}/../../jira/rhdh-jira-link/scripts" && pwd)" ] || {
+  echo "unexpected repo-layout resolution: ${resolved}" >&2
+  exit 1
+}
+
 echo "ok create-pr-mr smoke"
