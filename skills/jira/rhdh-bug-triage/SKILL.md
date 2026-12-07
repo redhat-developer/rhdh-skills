@@ -1,9 +1,15 @@
 ---
 name: rhdh-bug-triage
 description: >-
-  Use for triaging open, untriaged RHDHBUGS bugs: five per batch in priority
-  order, each with a cited-evidence verdict, fix plan, backport PRs and the
-  gated Jira outcome.
+  Investigates picked RHDHBUGS bugs and delivers the verdict, cited evidence,
+  current-release validation or honest uncertainty, a fix, and the Jira outcome
+  for each bug. Use for "triage aged bugs". Reviews open, untriaged RHDHBUGS
+  issues five per batch: RHDH-Customer-labelled bugs oldest first, then
+  non-customer Blocker/Critical/Major bugs newest first, then the rest oldest
+  first. Runs end-to-end by default: publishes the main-branch PR and, only for
+  bugs with Fix Versions set, the backport PRs, then delivers the Jira updates,
+  with each external write going through the approval gate. Ask for dry-run or
+  read-only mode to stop at local previews instead.
 metadata:
   author: RHDH Agent Skills Team
   tags: [jira, triage, rhdhbugs, delivery]
