@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-# Copy to .github/workflows/comment-skill-checks.yml alongside the stable scan.
-# Grant id-token: write in skill-checks.yml, then approve that file's Git blob below.
+# Optional standard PR feedback without hosted reports or Pages configuration.
+# Copy the stable files? No: pinned per bundle 1.4.0 with trusted-caller-blobs
+# set to this repository's scan file. Refresh whenever skill-checks.yml changes.
 name: Comment skill checks
 on:
   workflow_run:
@@ -25,9 +26,11 @@ jobs:
       contents: read
       actions: read
       pull-requests: write
-    uses: NVIDIA/SkillEvaluator/.github/workflows/comment-skill-checks-stable.yml@stable
+    uses: NVIDIA/SkillEvaluator/.github/workflows/comment-skill-checks.yml@4ed3aecd24d368b74e9e9ea21fac08a104723667
     with:
       run-id: ${{ format('{0}', github.event.workflow_run.id || inputs.run-id) }}
       run-attempt: ${{ format('{0}', github.event.workflow_run.run_attempt || inputs.run-attempt) }}
-      # Replace with: git hash-object .github/workflows/skill-checks.yml
-      trusted-caller-blobs: ea0c44911cd3650c0a52c4103517d8c45220c7d2
+      trusted-evaluator-shas: 4ed3aecd24d368b74e9e9ea21fac08a104723667
+      trusted-caller-blobs: 97f5110ee2d0f1cfda49d59a9c1683a841f0b18c
+      tools-ref: 4ed3aecd24d368b74e9e9ea21fac08a104723667
+      tools-repository: NVIDIA/SkillEvaluator

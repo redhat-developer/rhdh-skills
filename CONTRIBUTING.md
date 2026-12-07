@@ -3,16 +3,6 @@
 This guide explains how to change the promoted skill pack without widening its
 interfaces or breaking distribution.
 
-## Pull requests only from this repository
-
-This repository only accepts pull requests from its own branches. The `fork-guard` workflow rejects fork PRs. To propose a change, open an issue; a maintainer will push a branch and open the PR from here.
-
-Every change must pass [SkillEvaluator](https://docs.nvidia.com/skills/skillevaluator) before it merges. SkillEvaluator checks that an agent skill is well-formed, passes security scanning, and loads properly in an agent. It also flags overlap with existing guidance and runs the same tasks with and without the skill to measure whether it improves an agent's results.
-
-SkillEvaluator only publishes reports with verified provenance. The scanner does not execute or import the code it scans; if required evidence is missing or incomplete, it returns an `incomplete` verdict instead of passing. To publish results, the scan job mints a signed OIDC receipt using GitHub's `id-token`, and the comment and publisher workflows verify that receipt against the approved caller workflow before posting. Because GitHub withholds `id-token` from fork runs, a fork scan cannot produce a receipt this chain accepts, leaving fork PRs without verified SkillEvaluator comments.
-
-What the gate covers today: Tier 1 static checks only, on changed skills in PRs and on the full collection on pushes to main and manual dispatch. It runs in advisory mode: the verdict and reports are produced but the job stays green, so it does not block merges today. Flip to strict and make it required once the library meets the threshold.
-
 ## Set up the repository
 
 ```bash
