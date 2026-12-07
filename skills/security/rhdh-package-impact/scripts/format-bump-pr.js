@@ -30,27 +30,30 @@ import {
 } from './cve-version-status.js';
 
 function usage() {
-  console.error(`Usage: format-bump-pr.js [options] [bump.json]
-
-Reads bump-workspace-packages.js --json (file, or stdin) and prints PR
-markdown: Fully fixed / Partial leftovers / Unchanged tables.
-Partial leftovers rows include a CVEs remaining column.
-
-Skipped denylist packages (@backstage/* / @backstage-community/*) are omitted.
-
-Options:
-  --title              Print only the PR title
-  --with-title         Print title, then the PR body
-  --base <branch>      Base branch for the PR title prefix
-                       (release-X.Y → "[release-X.Y] fix(deps): …";
-                        also read from bump JSON \`base\` when omitted)
-  -h, --help           Show this help
-
-Examples:
-  node bump-workspace-packages.js --repo-root /path/to/plugins-repo <ws> --json \\
-    | node format-bump-pr.js
-  node format-bump-pr.js --with-title --base release-1.10 bump.json
-`);
+  console.error(
+    [
+      'Usage: format-bump-pr.js [options] [bump.json]',
+      '',
+      'Reads bump-workspace-packages.js --json (file, or stdin) and prints PR',
+      'markdown: Fully fixed / Partial leftovers / Unchanged tables.',
+      'Partial leftovers rows include a CVEs remaining column.',
+      '',
+      'Skipped denylist packages (@backstage/* / @backstage-community/*) are omitted.',
+      '',
+      'Options:',
+      '  --title              Print only the PR title',
+      '  --with-title         Print title, then the PR body',
+      '  --base BRANCH        Base branch for the PR title prefix',
+      '                       (release-X.Y -> "[release-X.Y] fix(deps): ...";',
+      '                        also read from bump JSON field base when omitted)',
+      '  -h, --help           Show this help',
+      '',
+      'Examples:',
+      '  node bump-workspace-packages.js --repo-root /path/to/plugins-repo WS --json \\',
+      '    | node format-bump-pr.js',
+      '  node format-bump-pr.js --with-title --base release-1.10 bump.json',
+    ].join('\n'),
+  );
 }
 
 function parseArgs(argv) {
@@ -72,7 +75,7 @@ function parseArgs(argv) {
     } else if (arg === '-h' || arg === '--help') {
       flags.add('help');
     } else if (arg.startsWith('-')) {
-      throw new Error(`Unknown option: ${arg}`);
+      throw new Error('Unknown option: ' + arg);
     } else {
       positional.push(arg);
     }
@@ -121,10 +124,10 @@ function escapeMarkdownCell(value) {
 }
 
 function printMarkdownTable(headers, rows) {
-  console.log(`| ${headers.join(' | ')} |`);
-  console.log(`| ${headers.map(() => '---').join(' | ')} |`);
+  console.log('| ' + headers.join(' | ') + ' |');
+  console.log('| ' + headers.map(() => '---').join(' | ') + ' |');
   for (const row of rows) {
-    console.log(`| ${row.map(escapeMarkdownCell).join(' | ')} |`);
+    console.log('| ' + row.map(escapeMarkdownCell).join(' | ') + ' |');
   }
 }
 
@@ -141,11 +144,13 @@ export function prTitle(workspace, layoutKind, base) {
     base && /^release-\d+\.\d+/.test(base)
       ? base.match(/^release-\d+\.\d+/)[0]
       : null;
-  const releasePrefix = release ? `[${release}] ` : '';
+  const releasePrefix = release ? '[' + release + '] ' : '';
   if (layoutKind === 'rhdh-core' || workspace === 'rhdh' || workspace === '.') {
-    return `${releasePrefix}fix(deps): bump yarn.lock packages for Dependabot CVEs`;
+    return releasePrefix + 'fix(deps): bump yarn.lock packages for Dependabot CVEs';
   }
-  return `${releasePrefix}fix(${workspace}): bump yarn.lock packages for Dependabot CVEs`;
+  return (
+    releasePrefix + 'fix(' + workspace + '): bump yarn.lock packages for Dependabot CVEs'
+  );
 }
 
 function remainingForRow(row, semver) {
@@ -255,7 +260,7 @@ function partialTableRows(rows, semver) {
 }
 
 function printSection(heading, headers, rows) {
-  console.log(`## ${heading}`);
+  console.log('## ' + heading);
   console.log('');
   if (!rows.length) {
     console.log('None.');
@@ -290,7 +295,7 @@ async function main() {
   const layoutKind = output.layout;
   const lockfileRel =
     output.lockfileRel ||
-    (layoutKind === 'rhdh-core' ? 'yarn.lock' : `workspaces/${workspace}`);
+    (layoutKind === 'rhdh-core' ? 'yarn.lock' : 'workspaces/' + workspace);
   const base = options.base || output.base || null;
   const title = prTitle(workspace, layoutKind, base);
 
@@ -326,16 +331,23 @@ async function main() {
   const skipDedupe =
     output.dedupeRequested === false ||
     (output.dedupeRequested == null && output.layout === 'rhdh-core');
+  const installTail = skipDedupe
+    ? 'then `yarn install` (no `yarn dedupe`; rhdh-core default).'
+    : 'then `yarn install` and `yarn dedupe`.';
   console.log(
-    skipDedupe
-      ? `- \`yarn up -R\` on \`${lockfileRel}\` for open Dependabot alert packages, then \`yarn install\` (no \`yarn dedupe\`; rhdh-core default).`
-      : `- \`yarn up -R\` on \`${lockfileRel}\` for open Dependabot alert packages, then \`yarn install\` and \`yarn dedupe\`.`,
+    '- `yarn up -R` on `' +
+      lockfileRel +
+      '` for open Dependabot alert packages, ' +
+      installTail,
   );
   if (output.dualLockfile?.enabled) {
     const attempted = output.dualLockfile.bump?.attempted || [];
+    const attemptedNote = attempted.length
+      ? ' (' + attempted.join(', ') + ')'
+      : '';
     console.log(
-      `- release-1.10 dual lockfile: also \`yarn up -R\` under \`dynamic-plugins/yarn.lock\` for the same Dependabot package list` +
-        (attempted.length ? ` (${attempted.join(', ')})` : '') +
+      '- release-1.10 dual lockfile: also `yarn up -R` under `dynamic-plugins/yarn.lock` for the same Dependabot package list' +
+        attemptedNote +
         ' (no dedupe; REMOVE WHEN release-1.10 EOL).',
     );
   }
@@ -343,12 +355,16 @@ async function main() {
     ? output.reactRouterPairAdded
     : [];
   if (pairAdded.length || output.reactRouterPairAlign?.aligned) {
+    const included = pairAdded.length
+      ? '; auto-included ' + pairAdded.join(', ')
+      : '';
+    const aligned = output.reactRouterPairAlign?.aligned
+      ? '; aligned via yarn set resolution'
+      : '';
     console.log(
-      `- Keep \`react-router\` / \`react-router-dom\` on the same patch (co-bump` +
-        (pairAdded.length ? `; auto-included ${pairAdded.join(', ')}` : '') +
-        (output.reactRouterPairAlign?.aligned
-          ? '; aligned via yarn set resolution'
-          : '') +
+      '- Keep `react-router` / `react-router-dom` on the same patch (co-bump' +
+        included +
+        aligned +
         ').',
     );
   }
@@ -384,7 +400,7 @@ const isMain =
 
 if (isMain) {
   main().catch(error => {
-    console.error(`Error: ${error.message}`);
+    console.error('Error: ' + error.message);
     process.exit(1);
   });
 }
