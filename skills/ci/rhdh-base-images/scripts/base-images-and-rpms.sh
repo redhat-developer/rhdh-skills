@@ -3,14 +3,7 @@
 # Update base images and RPM lockfiles in RHDH upstream GitHub repos.
 # See the local rhdh-base-images SKILL.md.
 #
-# SPDX-License-Identifier: EPL-2.0
-#
-# This script is container-free: the CI runner pods it runs on cannot start
-# containers (crun fails on mount `proc` to `proc` and on netns creation —
-# both hit read-only kernel files, RHIDP-18915). Every image probe therefore
-# reads image content with skopeo only — config Env, embedded binary
-# strings, extracted layers — and the one place that must execute Go
-# (`go mod tidy`) extracts the toolset's GOROOT and runs it natively.
+# SPDX-License-Identifier: Apache-2.0
 
 set -euo pipefail
 

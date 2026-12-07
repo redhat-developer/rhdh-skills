@@ -1,6 +1,6 @@
 # GitLab runner rebuild workflow
 
-Runs **after** a `builder.Containerfile` bump (from [update-base-images.md](update-base-images.md))
+Runs **after** a `builder.Containerfile` bump (the update-base-images run)
 has merged and Konflux has published the new `plugin-catalog-builder-rhel10` image.
 The runner image is built manually with podman — there is no CI for it — and both
 `rhdh` and `rhdh-plugin-catalog` pin it in `.gitlab-ci.yml`, so a builder bump that
@@ -93,11 +93,12 @@ pin can share one MR in rhdh):
 - `rhdh-plugin-catalog`: `.gitlab-ci.yml`
 
 Commit and push as the bot, not the driving human, so the DCO signoff and the
-MR author stay `rhdh-bot <rhdh-bot@redhat.com>` (the skill's other bump
-scripts do the same):
+MR author stay the `rhdh-bot` service identity (the skill's other bump
+scripts do the same — take the address from the pipeline environment,
+never a literal in this file):
 
 ```bash
-git -c user.name="rhdh-bot" -c user.email="rhdh-bot@redhat.com" \
+git -c user.name="${RHDH_BOT_NAME:-rhdh-bot}" -c user.email="${RHDH_BOT_EMAIL:?set by the weekly pipeline}" \
   commit -s -m "chore(runner): bump to X.Y-<yyyymmdd-hhmm> from builder X.Y-N [<branch>]"
 ```
 
