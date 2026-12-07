@@ -4,6 +4,13 @@
 # See the local rhdh-base-images SKILL.md.
 #
 # SPDX-License-Identifier: EPL-2.0
+#
+# This script is container-free: the CI runner pods it runs on cannot start
+# containers (crun fails on mount `proc` to `proc` and on netns creation —
+# both hit read-only kernel files, RHIDP-18915). Every image probe therefore
+# reads image content with skopeo only — config Env, embedded binary
+# strings, extracted layers — and the one place that must execute Go
+# (`go mod tidy`) extracts the toolset's GOROOT and runs it natively.
 
 set -euo pipefail
 
@@ -789,9 +796,6 @@ rhdh_nodejs_builder_image() {
 # earlier ones, matching how the container filesystem is assembled. Prints the
 # extraction root on success (the caller owns cleanup); returns 1 when the
 # copy or the manifest read fails, cleaning up after itself.
-# CI runner pods cannot start any container (crun: mount proc: Permission
-# denied, RHIDP-18915), so image contents — the node rpmdb, the go-toolset
-# GOROOT — are read this way instead of running a container.
 image_extract_paths() {
     local image="$1"
     shift
@@ -816,11 +820,10 @@ image_extract_paths() {
     printf '%s\n' "${dest}"
 }
 
-# Container-free node version: extract the image's node binaries and read
+# Node version: extract the image's node binaries and read
 # the version string they embed. RHEL splits node into a small
 # /usr/bin/node<major> launcher and the real code in /usr/lib64/libnode.so,
-# so grep both. No container runtime — works on the read-only CI runner
-# pods (RHIDP-18915). Callers treat an empty result as "use the other
+# so grep both. Callers treat an empty result as "use the other
 # version source" and warn.
 #
 # This reads the node baked into the image, not the nodejs RPM the image's
@@ -842,11 +845,6 @@ node_version_from_image() {
     [[ -n "${version}" ]] || return 1
     printf 'v%s\n' "${version}"
 }
-
-# NOTE: no podman/docker run path exists in this script — every version
-# probe reads image content with skopeo (embedded binary strings, config Env,
-# extracted layers), so nothing needs a container runtime on the read-only CI
-# runner pods (RHIDP-18915).
 
 # Headers version the catalog builder will see: the node baked into its
 # image (see node_version_from_image for the repo-drift caveat).
@@ -1403,9 +1401,7 @@ write_go_mod_versions() {
 
 go_version_from_toolset_image() {
     local image="$1" env_version
-    # Prefer image config Env: go-toolset images carry VERSION=<go X.Y.Z>,
-    # readable with skopeo — no container runtime needed, so this works on CI
-    # runner pods where podman cannot start containers (RHIDP-18915).
+    # Prefer image config Env: go-toolset images carry VERSION=<go X.Y.Z>.
     # skopeo rejects tag@digest refs ("both a tag and digest are currently
     # not supported"), and FROM lines carry digests; normalize to the
     # digest-only ref (RHIDP-18915).
@@ -1478,11 +1474,10 @@ write_renovate_go_pin() {
         && mv "${tmp}" .github/renovate.json
 }
 
-# Extract the go-toolset image's GOROOT without a container runtime (see
-# image_extract_paths): untar usr/lib/golang and hand the tree to go mod tidy,
-# which runs it natively because CI runner pods cannot start any container
-# (crun: mount `proc` to `proc`: Permission denied, RHIDP-18915). Prints the
-# extracted root directory on success; the caller owns cleanup.
+# Extract the go-toolset image's GOROOT via image_extract_paths: untar
+# usr/lib/golang and hand the tree to go mod tidy, which runs it natively
+# (see the header note). Prints the extracted root directory on success; the
+# caller owns cleanup.
 go_toolchain_root_from_image() {
     local image="$1" dest
     # RHEL go-toolset installs the toolchain under /usr/lib/golang
@@ -1496,11 +1491,9 @@ go_toolchain_root_from_image() {
 }
 
 # Run `go mod tidy` with the toolset image's Go, so go.mod and go.sum agree
-# after a directive edit. Prefers the container-free path above (CI runner
-# pods cannot start containers, RHIDP-18915); falls back to running tidy in
-# the toolset container on hosts that can. Returns non-zero when neither
-# path works; the caller then restores go.mod / go.sum instead of committing
-# an untidied module.
+# after a directive edit. The toolset is extracted and run natively (see
+# the header note). Returns non-zero when tidy cannot run; the caller then
+# restores go.mod / go.sum instead of committing an untidied module.
 go_mod_tidy() {
     # go mod tidy with cold caches downloads the whole module graph, so one
     # transient proxy error (proxy.golang.org stream errors on large zips)
