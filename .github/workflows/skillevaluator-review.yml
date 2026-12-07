@@ -165,7 +165,12 @@ jobs:
               }
               if (!r || r.overall_passed === undefined) continue;
               cliVersion = r.version || cliVersion;
-              const root = path.relative(process.cwd(), r.target_path || '.').split(path.sep).join('/');
+              // The report target may be a checkout path or a GitHub URL.
+              const target = r.target_path || '.';
+              const skillPath = target.split('/').filter(Boolean).slice(-3);
+              const root = skillPath.length === 3 && skillPath[0] === 'skills'
+                ? skillPath.join('/')
+                : path.relative(process.cwd(), target).split(path.sep).join('/');
               for (const g of r.finding_groups || []) {
                 const severity = String(g.severity || 'info').toUpperCase();
                 const skillName = root.split('/').pop();
