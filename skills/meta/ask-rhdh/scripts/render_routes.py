@@ -25,7 +25,7 @@ from pathlib import Path
 SKILL_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = SKILL_DIR.parent.parent.parent
 CATALOG_PATH = REPO_ROOT / "skills" / "meta" / "setup-rhdh-skills" / "assets" / "catalog.json"
-SKILL_MD = SKILL_DIR / "SKILL.md"
+ROUTES_MD = SKILL_DIR / "references" / "routes.md"
 
 BEGIN_MARKER = "<!-- BEGIN GENERATED ROUTES: python scripts/render_routes.py --write -->"
 END_MARKER = "<!-- END GENERATED ROUTES -->"
@@ -93,13 +93,13 @@ def render_table() -> str:
     return "\n".join(HEADER + build_rows())
 
 
-def split_skill_md() -> tuple[str, str, str]:
+def split_routes_md() -> tuple[str, str, str]:
     """Return the text before the block, the current block, and the text after."""
-    text = SKILL_MD.read_text(encoding="utf-8")
+    text = ROUTES_MD.read_text(encoding="utf-8")
     start = text.find(BEGIN_MARKER)
     end = text.find(END_MARKER)
     if start == -1 or end == -1 or end < start:
-        _fail(f"{SKILL_MD} is missing the generated-routes markers")
+        _fail(f"{ROUTES_MD} is missing the generated-routes markers")
     body_start = start + len(BEGIN_MARKER)
     return text[:body_start], text[body_start:end].strip("\r\n"), text[end:]
 
@@ -110,8 +110,12 @@ def main(argv: list[str] | None = None) -> None:
         description="Generate the ask-rhdh routing table from the skill catalog.",
     )
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--write", action="store_true", help="rewrite the block in SKILL.md")
-    mode.add_argument("--check", action="store_true", help="exit 1 if SKILL.md is stale")
+    mode.add_argument(
+        "--write", action="store_true", help="rewrite the block in references/routes.md"
+    )
+    mode.add_argument(
+        "--check", action="store_true", help="exit 1 if references/routes.md is stale"
+    )
     parser.add_argument("--json", action="store_true", help="structured output")
     args = parser.parse_args(argv)
 
@@ -129,13 +133,13 @@ def main(argv: list[str] | None = None) -> None:
             print(table)
         return
 
-    before, current, after = split_skill_md()
+    before, current, after = split_routes_md()
     in_sync = current == table
 
     if args.check:
         if args.json or not in_sync:
             json.dump(
-                {"ok": in_sync, "path": str(SKILL_MD), "expected": table, "found": current},
+                {"ok": in_sync, "path": str(ROUTES_MD), "expected": table, "found": current},
                 sys.stdout,
                 indent=2,
             )
@@ -143,10 +147,10 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(0 if in_sync else 1)
 
     if not in_sync:
-        SKILL_MD.write_text(f"{before}\n{table}\n{after}", encoding="utf-8")
+        ROUTES_MD.write_text(f"{before}\n{table}\n{after}", encoding="utf-8")
     if args.json:
         json.dump(
-            {"ok": True, "path": str(SKILL_MD), "rewritten": not in_sync}, sys.stdout, indent=2
+            {"ok": True, "path": str(ROUTES_MD), "rewritten": not in_sync}, sys.stdout, indent=2
         )
         print()
 
