@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-# Optional standard PR feedback without hosted reports or Pages configuration.
-# Copy the stable files? No: pinned per bundle 1.4.0 with trusted-caller-blobs
-# set to this repository's scan file. Refresh whenever skill-checks.yml changes.
+# Pinned per bundle 1.4.0 with trusted-caller-blobs set to this repository's
+# scan file; refresh whenever skill-checks.yml changes.
 name: Comment skill checks
 on:
   workflow_run:
