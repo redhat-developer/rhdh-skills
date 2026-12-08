@@ -183,7 +183,7 @@ markers).
      `.github/renovate.json` are all derived from it and move in one commit;
   2. on `release-*`, only the base image and the `toolchain` directive are
      updated, so the toolchain aligns with the go-toolset image's version
-     of go; `go`, `godebug`, and the pin are never changed by this skill.
+     of go; `go`, `godebug`, and the `constraints.go` pin in `.github/renovate.json` are never changed by this skill.
   Never lower `go`, `godebug`, `constraints.go`, or `toolchain` to match an
   older image. After every edit,
   run `go mod tidy` with the Go from the go-toolset image that builds the
