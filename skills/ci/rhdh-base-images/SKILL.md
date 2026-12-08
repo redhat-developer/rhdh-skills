@@ -73,7 +73,7 @@ scripts/base-images-and-rpms.sh -b <main|release-X.Y> [--push|--dry-run] \
 - Two Go rules (see the Go invariants below): on `main` the go-toolset image
   is the source of truth — `go`, `toolchain`, `godebug` and the Renovate
   `constraints.go` pin are all derived from it; on `release-*` only the base
-  image and the `toolchain` directive are updated.
+  image and the `toolchain` directive are updated, from the go-toolset image's version of go.
 
 ## Route
 
