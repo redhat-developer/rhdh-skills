@@ -70,8 +70,10 @@ scripts/base-images-and-rpms.sh -b <main|release-X.Y> [--push|--dry-run] \
   skill only reads images and pushes bot branches.
 - Never pushes to protected branches — only to its own `chore/automated-*`
   PR/MR branches (see `/mutation-gate`).
-- `go.mod` bumps respect the Renovate `constraints.go` pin; the `.y` value
-  never moves on a `release-*` branch (see the Go invariants below).
+- `go.mod` bumps derive from the go-toolset image on `main` (the Renovate
+  `constraints.go` pin follows the `go` directive); the `.y` value never
+  moves on a `release-*` branch, where the `toolchain` directive is the only
+  `go.mod` line touched (see the Go invariants below).
 - The operator `go` directive and `godebug`/pin move on `main` only.
 
 ## Route
@@ -180,14 +182,17 @@ markers).
   toolchain; the authoritative policy is
   [rhdh-operator `docs/go-version-policy.md#tldr`](https://github.com/redhat-developer/rhdh-operator/blob/main/docs/go-version-policy.md#tldr).
   Scope: rhdh-operator `main` + `release-*`, rhdh-must-gather `main` +
-  `release-2.*` (must-gather `release-1.*` has no Go module). The branch's Go
-  line — the `constraints.go` pin in `.github/renovate.json` — is the source of
-  truth and the ceiling: the `go` directive moves on `main` only, with `godebug`
-  and the pin in the same commit; `toolchain` tracks the go-toolset image within
-  the line. A `go`/`toolchain` sitting **above** the pin is drift — on a
-  `release-*` branch repair it back down to the pin (a pin of `1.26` with a
-  stray `1.27` line comes back down); on `main` the pin follows the directive
-  instead (the policy requires them equal). Never lower either to match an
+  `release-2.*` (must-gather `release-1.*` has no Go module). On `main` the
+  go-toolset image is the source of truth and everything else is derived from
+  it: `go`, `toolchain`, `godebug`, and the `constraints.go` pin in
+  `.github/renovate.json` move together in one commit. The pin only tells
+  Renovate which Go binary runs `go mod tidy`, so it is aligned on the `go`
+  directive — never the reverse: a stale pin is raised to the directive, and
+  a directive is never repaired down to the pin. On a `release-*` branch the
+  `toolchain` directive is the only `go.mod` line the skill touches, aligned
+  on the go-toolset image within the branch's frozen Go line (the newer of
+  the pin and the `go` directive); `go`, `godebug`, or pin changes there need
+  human case-by-case review. Never lower either to match an
   older **image**; a newer pin already
   present (for example from Renovate) is valid — leave it. After every edit,
   run `go mod tidy` with the Go from the go-toolset image that builds the

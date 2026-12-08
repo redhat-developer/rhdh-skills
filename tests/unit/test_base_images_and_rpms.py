@@ -888,14 +888,17 @@ class TestBaseImagesAndRpmsScript:
         """The toolchain never crosses the renovate go pin (RHIDP-18915)."""
         skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
         assert "`constraints.go`" in skill
-        assert "source of" in skill and "ceiling" in skill
+        assert "source of truth" in skill
+        assert "never the reverse" in skill
+        assert "only `go.mod` line the skill touches" in skill
         assert "docs/go-version-policy.md#tldr" in skill
         repos = (SKILL_DIR / "references" / "repos.md").read_text(encoding="utf-8")
         # repos.md owns facts + pointers; the rules live in the workflow.
         assert "rules in `references/update-base-images.md` → Go toolchain" in repos
         workflow = (SKILL_DIR / "references" / "update-base-images.md").read_text(encoding="utf-8")
         assert "Never bump `toolchain` across a Go minor" in workflow
-        assert "Go line — the Renovate pin, respected on every branch" in workflow
+        assert "Go line — the go-toolset image is the source of truth on `main`" in workflow
+        assert "never repaired down to it" in workflow
         assert "docs/go-version-policy.md#tldr" in workflow
         script = MAIN_SCRIPT.read_text(encoding="utf-8")
         assert "go_version_same_minor " in script
@@ -905,12 +908,22 @@ class TestBaseImagesAndRpmsScript:
         assert "go_version_same_minor" in decision
         assert "go_mod_renovate_go_line" in decision
 
+    def test_skill_never_repairs_go_down_to_the_renovate_pin(self) -> None:
+        """The image is the source of truth on main; the pin follows, never the
+        reverse (RHIDP-18915 review on rhdh-operator#4305)."""
+        script = MAIN_SCRIPT.read_text(encoding="utf-8")
+        assert "go_version_above_line" not in script
+        assert "repairing go.mod" not in script
+        assert "repair go.mod" not in script
+        skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+        assert "never repaired down to the pin" in skill or "never the reverse" in skill
+
     def test_skill_moves_renovate_pin_with_main_go_bumps(self) -> None:
         """A .y bump on main carries the renovate pin in the same commit."""
         skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
-        assert "pin in the same commit" in skill
+        assert "move together in one commit" in skill
         workflow = (SKILL_DIR / "references" / "update-base-images.md").read_text(encoding="utf-8")
-        assert "updates the pin in the same commit" in workflow
+        assert "move together in one commit" in workflow
         script = MAIN_SCRIPT.read_text(encoding="utf-8")
         assert "write_renovate_go_pin " in script
         assert "mod_paths+=(.github/renovate.json)" in script
