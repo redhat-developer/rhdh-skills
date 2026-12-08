@@ -143,6 +143,46 @@ uv run ruff check path/to/changed.py
 
 Do not invent a private quote or import style that the formatter will rewrite.
 
+## Keep Shell Parseable by the Security Scanners
+
+Bundled scripts run through SkillSpector's bounded static parser and
+Semgrep's tree-sitter-bash. A construct neither can resolve marks the scan
+"partial", and a partial scan blocks the CI gate's advisory downgrade — a
+baseline suppresses findings, never incompleteness. Keep to shapes both
+parsers resolve:
+
+- No `10#` arithmetic base prefixes (`((10#$v < 10#$w))`). Strip leading
+  zeros into plain decimals before comparing.
+- Do not embed a command substitution or a `printf … | sort -V` pipeline
+  inside a `[[ ]]` test or a double-quoted `echo`/`printf` argument; the
+  bounded parser leaves such nested shapes unresolved. Hoist them into a
+  local first and compare or print the local:
+
+```bash
+a="1.2.3"
+b="1.3.0"
+newest=$(printf '%s\n%s\n' "$a" "$b" | sort -V | tail -1)
+[[ "$newest" == "$b" ]]
+
+list=$(printf '%s\n' one two)
+rendered=$(echo "$list" | tr '\n' ' ')
+echo "found: ${rendered}"
+```
+
+- Wrapping a variable in a `printf '%s'` command substitution inside a
+  larger quoted string adds nothing; write the variable directly.
+
+In SKILL.md prose, a backticked path-like token is read as a reference to a
+file bundled in the skill. Mentioning another repository's file (`go.mod`,
+`rpms.lock.yaml`) or a hostname in backticks records a missing reference,
+which SkillSpector 2.13.4+ accepts as a non-blocking caveat. Leave such
+prose alone; do not contort it to silence the scanner.
+
+Backticked command snippets are parsed as commands too, including examples
+in documentation: a fenced or inline example showing a command substitution
+over an unbound variable degrades the scan exactly like real code. Keep
+doc examples in the shapes above, with their variables bound.
+
 ## Designing for Agents
 
 Scripts invoked by agents should follow these patterns:
