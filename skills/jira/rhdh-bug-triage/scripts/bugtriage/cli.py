@@ -375,9 +375,14 @@ def command_run(args: argparse.Namespace) -> int:
 
 
 def _count(packets, attribute: str) -> dict:
+    getters = {
+        "verdict": lambda packet: packet.verdict,
+        "action": lambda packet: packet.action,
+    }
+    getter = getters[attribute]
     counts: dict = {}
     for packet in packets:
-        value = getattr(packet, attribute)
+        value = getter(packet)
         counts[value] = counts.get(value, 0) + 1
     return dict(sorted(counts.items()))
 
@@ -549,6 +554,39 @@ def command_verify(args: argparse.Namespace) -> int:
             indent=2,
         )
     )
+    return 0
+
+
+def command_metrics(args: argparse.Namespace) -> int:
+    from .metrics import attach_receipts, harvest_run
+
+    rollup = harvest_run(run_root=args.run, db_path=args.db or "")
+    attached = []
+    if args.attach:
+        attached = attach_receipts(
+            args.run,
+            site=args.site,
+            email=args.email,
+            token=args.token_file and Path(args.token_file).read_text().strip(),
+            keys=args.key or None,
+        )
+    if args.json:
+        print(json.dumps({"rollup": rollup, "attached": attached}, indent=2))
+    else:
+        errors = rollup.get("errors") or []
+        print(
+            f"harvested {rollup.get('bugs', 0)} bugs into 01-triage/audit/metrics/"
+            f" ({len(errors)} errors)"
+        )
+        for entry in errors:
+            print(f"  {entry.get('key')}: {entry.get('error')}")
+        for entry in attached:
+            if entry.get("error"):
+                print(f"  attach {entry.get('key')}: {entry.get('error')}")
+            elif entry.get("alreadyAttached"):
+                print(f"  {entry.get('key')}: {entry.get('file')} already attached (verified)")
+            else:
+                print(f"  attached {entry.get('file')} to {entry.get('key')} (verified)")
     return 0
 
 
@@ -851,6 +889,36 @@ def build_parser() -> argparse.ArgumentParser:
         help="JSON mapping of custom-field IDs to their names, resolved through Jira",
     )
     backlog_parser.set_defaults(func=command_backlog)
+
+    metrics_parser = subparsers.add_parser(
+        "metrics",
+        help="harvest per-bug metrics receipts for a finished run (read-only)",
+    )
+    metrics_parser.add_argument("--run", required=True, help="run root written by `run`")
+    metrics_parser.add_argument(
+        "--db",
+        default="",
+        help="harness session store (default: $OPENCODE_DB or the local opencode store)",
+    )
+    metrics_parser.add_argument("--json", action="store_true")
+    metrics_parser.add_argument(
+        "--attach",
+        action="store_true",
+        help="also upload each bug's sanitized receipt to its Jira issue and verify it landed",
+    )
+    metrics_parser.add_argument("--site", default="", help="Jira site for --attach (or $JIRA_SITE)")
+    metrics_parser.add_argument(
+        "--email", default="", help="account email for --attach (or $JIRA_EMAIL)"
+    )
+    metrics_parser.add_argument(
+        "--token-file",
+        default="",
+        help="file holding the API token for --attach (or $JIRA_API_TOKEN)",
+    )
+    metrics_parser.add_argument(
+        "--key", action="append", help="restrict --attach to this issue key; repeatable"
+    )
+    metrics_parser.set_defaults(func=command_metrics)
 
     check_parser = subparsers.add_parser(
         "check", help="show what this tool can reach, without writing anything"
