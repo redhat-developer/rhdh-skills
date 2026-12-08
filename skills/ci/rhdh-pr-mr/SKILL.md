@@ -63,7 +63,11 @@ migration).
 - Jira linking (only when `--issue` is passed): `JIRA_API_TOKEN` and
   `JIRA_EMAIL` in the environment.
 - A topic branch whose latest commit carries an attribution trailer, and a
-  body file (or `--body`) for the description.
+  body file (or `--body`) for the description. The branch must already exist
+  and hold the commits to publish: the script checks it out as-is and never
+  resets it. Run it from a checkout where the branch exists (typically with
+  the branch checked out); a branch that does not exist locally is created
+  from the current HEAD — the commit-the-caller-just-made flow.
 
 ## Scripts
 

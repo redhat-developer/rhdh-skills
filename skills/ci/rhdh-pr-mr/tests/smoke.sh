@@ -183,4 +183,41 @@ case "${resolved}" in
     ;;
 esac
 
+# The head branch is checked out, never reset: standing on an unrelated
+# branch while invoking the script must not rewrite the head branch's tip
+# (the checkout -B footgun), and a missing branch is created from HEAD.
+guard_fn=$(mktemp)
+sed -n '/^checkout_head_branch()/,/^}/p' "${SH}" > "${guard_fn}"
+git -C "${tmpdir}" checkout -q -b chore/guard-tip
+git -C "${tmpdir}" commit --allow-empty -q -m 'guard' -m "${commit_trailer}"
+guard_tip=$(git -C "${tmpdir}" rev-parse HEAD)
+git -C "${tmpdir}" checkout -q -b unrelated-branch
+git -C "${tmpdir}" commit --allow-empty -q -m 'unrelated' -m "${commit_trailer}"
+(
+  cd "${tmpdir}"
+  FN="${guard_fn}" bash -c 'set -eu; . "${FN}"; checkout_head_branch chore/guard-tip'
+) || {
+  echo "expected checkout_head_branch to check out the existing branch" >&2
+  exit 1
+}
+[ "$(git -C "${tmpdir}" rev-parse refs/heads/chore/guard-tip)" = "${guard_tip}" ] || {
+  echo "existing head branch was reset to the caller's checkout" >&2
+  exit 1
+}
+[ "$(git -C "${tmpdir}" rev-parse HEAD)" = "${guard_tip}" ] || {
+  echo "expected HEAD on the head branch after checkout" >&2
+  exit 1
+}
+(
+  cd "${tmpdir}"
+  FN="${guard_fn}" bash -c 'set -eu; . "${FN}"; checkout_head_branch brand-new-branch'
+) || {
+  echo "expected checkout_head_branch to create a missing branch" >&2
+  exit 1
+}
+[ "$(git -C "${tmpdir}" rev-parse refs/heads/brand-new-branch)" = "${guard_tip}" ] || {
+  echo "missing branch was not created from the current HEAD" >&2
+  exit 1
+}
+
 echo "ok create-pr-mr smoke"
