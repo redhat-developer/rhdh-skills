@@ -15,12 +15,9 @@
  * limitations under the License.
  */
 
-import { execFile as execFileCb } from 'child_process';
 import { createRequire } from 'module';
-import { existsSync } from 'fs';
 import { readFile, writeFile } from 'fs/promises';
 import { resolve as resolvePath } from 'path';
-import { promisify } from 'util';
 
 import { isSkippedBumpPackage } from './bump-skip.js';
 import { isNoMajorBumpPackage, pinMajorJumps } from './same-major-yarn-up.js';
@@ -31,8 +28,8 @@ import {
   resolveDedupe,
   resolveRepoLayout,
 } from './repo-layout.js';
+import { runYarn, runYarnWhy, yarnFailureMessage } from './yarn-invoke.js';
 
-const execFile = promisify(execFileCb);
 const NPM_PKG_RE = /((?:@[^/\s]+\/)?[^\s@[]+)@npm:/;
 
 function usage() {
@@ -106,52 +103,6 @@ function parseArgs(argv) {
   }
 
   return { flags, options, positional };
-}
-
-async function resolveYarnInvocation(repoRoot) {
-  const yarnrcPath = resolvePath(repoRoot, '.yarnrc.yml');
-  if (!existsSync(yarnrcPath)) {
-    return { command: 'yarn', argsPrefix: [] };
-  }
-  const yarnrc = await readFile(yarnrcPath, 'utf8');
-  const match = yarnrc.match(/^yarnPath:\s*(.+)$/m);
-  if (!match) {
-    return { command: 'yarn', argsPrefix: [] };
-  }
-  const yarnPath = match[1].trim().replace(/^["']|["']$/g, '');
-  const yarnScript = resolvePath(repoRoot, yarnPath);
-  if (!existsSync(yarnScript)) {
-    return { command: 'yarn', argsPrefix: [] };
-  }
-  return { command: process.execPath, argsPrefix: [yarnScript] };
-}
-
-async function runYarn(repoRoot, cwd, args) {
-  const { command, argsPrefix } = await resolveYarnInvocation(repoRoot);
-  const { stdout, stderr } = await execFile(
-    command,
-    [...argsPrefix, '--cwd', cwd, ...args],
-    { cwd: repoRoot, maxBuffer: 20 * 1024 * 1024 },
-  );
-  return { stdout, stderr };
-}
-
-function yarnFailureMessage(error) {
-  return error.stderr?.toString().trim() || error.message;
-}
-
-async function runYarnWhy(repoRoot, workspaceDir, packageName) {
-  try {
-    const { stdout } = await runYarn(repoRoot, workspaceDir, ['why', '-R', packageName]);
-    if (!stdout.trim()) {
-      throw new Error(
-        "yarn why returned no output; run 'yarn install' in the workspace first",
-      );
-    }
-    return stdout;
-  } catch (error) {
-    throw new Error(('yarn why -R ' + packageName + ' failed: ' + yarnFailureMessage(error)));
-  }
 }
 
 function resolvedVersionsFromLockfile(lockfileText, packageName) {
