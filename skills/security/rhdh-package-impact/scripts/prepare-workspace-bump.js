@@ -44,37 +44,7 @@ const execFile = promisify(execFileCb);
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 function usage() {
-  console.error(`Usage: prepare-workspace-bump.js [options] <workspace>
-
-Prepare a plugins monorepo or rhdh core checkout for a CVE yarn.lock bump.
-
-Modes:
-  Interactive (default): verify lockfile, then
-    git fetch <upstream> <base>
-    git checkout -B chore/<workspace>-cve-bumps <upstream>/<base>
-  Fullsend / --verify-only: verify lockfile only. Do not fetch or checkout.
-
-<workspace> is a plugins name (homepage) or rhdh (or .) for redhat-developer/rhdh.
-
-Options:
-  --repo-root <path>   Local checkout (default: cwd walk-up / RHDH_PLUGINS_ROOT / RHDH_CORE_ROOT)
-  --upstream <remote>  Remote that tracks redhat-developer (default: upstream)
-  --base <branch>      Base branch to fetch/reset onto (default: main).
-                       Use release-X.Y for release trains (prefer a worktree).
-  --branch <name>      Branch to create/reset (default: chore/<workspace>-cve-bumps,
-                       or chore/<workspace>-cve-bumps-release-X.Y when --base is a release)
-  --verify-only        Verify lockfile + report HEAD; skip git fetch/checkout
-  --reset-branch       Force interactive reset even when FULLSEND_OUTPUT_DIR is set
-  --dry-run            Print the plan only; no git fetch/checkout
-  --json               Machine-readable JSON on stdout
-  -h, --help           Show this help
-
-Examples:
-  node prepare-workspace-bump.js --repo-root /path/to/rhdh-plugins scorecard
-  node prepare-workspace-bump.js --repo-root /path/to/rhdh rhdh
-  node prepare-workspace-bump.js --repo-root /path/to/rhdh --base release-1.10 rhdh
-  node prepare-workspace-bump.js --verify-only cost-management
-`);
+  console.error('Usage: prepare-workspace-bump.js [options] <workspace>\n\nPrepare a plugins monorepo or rhdh core checkout for a CVE yarn.lock bump.\n\nModes:\n  Interactive (default): verify lockfile, then\n    git fetch <upstream> <base>\n    git checkout -B chore/<workspace>-cve-bumps <upstream>/<base>\n  Fullsend / --verify-only: verify lockfile only. Do not fetch or checkout.\n\n<workspace> is a plugins name (homepage) or rhdh (or .) for redhat-developer/rhdh.\n\nOptions:\n  --repo-root <path>   Local checkout (default: cwd walk-up / RHDH_PLUGINS_ROOT / RHDH_CORE_ROOT)\n  --upstream <remote>  Remote that tracks redhat-developer (default: upstream)\n  --base <branch>      Base branch to fetch/reset onto (default: main).\n                       Use release-X.Y for release trains (prefer a worktree).\n  --branch <name>      Branch to create/reset (default: chore/<workspace>-cve-bumps,\n                       or chore/<workspace>-cve-bumps-release-X.Y when --base is a release)\n  --verify-only        Verify lockfile + report HEAD; skip git fetch/checkout\n  --reset-branch       Force interactive reset even when FULLSEND_OUTPUT_DIR is set\n  --dry-run            Print the plan only; no git fetch/checkout\n  --json               Machine-readable JSON on stdout\n  -h, --help           Show this help\n\nExamples:\n  node prepare-workspace-bump.js --repo-root /path/to/rhdh-plugins scorecard\n  node prepare-workspace-bump.js --repo-root /path/to/rhdh rhdh\n  node prepare-workspace-bump.js --repo-root /path/to/rhdh --base release-1.10 rhdh\n  node prepare-workspace-bump.js --verify-only cost-management\n');
 }
 
 function parseArgs(argv) {
@@ -120,7 +90,7 @@ function parseArgs(argv) {
         throw new Error('--branch requires a branch name');
       }
     } else if (arg.startsWith('-')) {
-      throw new Error(`Unknown option: ${arg}`);
+      throw new Error(('Unknown option: ' + arg));
     } else {
       positional.push(arg);
     }
@@ -166,15 +136,15 @@ async function remoteExists(repoRoot, remote) {
 function nextCommands(layout, skillDir, base) {
   const repo = layout.defaultDependabotRepo || 'redhat-developer/rhdh-plugins';
   const ws = layout.workspace;
-  const baseFlag = base && base !== 'main' ? ` --base ${base}` : '';
+  const baseFlag = base && base !== 'main' ? (' --base ' + base) : '';
   const alertsHint = process.env.FULLSEND_OUTPUT_DIR
     ? ' --alerts-json $FULLSEND_OUTPUT_DIR/dependabot-alerts.json'
     : '';
-  const bump = `node ${skillDir}/bump-workspace-packages.js --repo-root ${layout.repoRoot} --repo ${repo}${baseFlag}${alertsHint} ${ws} --json`;
-  const format = `node ${skillDir}/format-bump-pr.js --with-title${baseFlag}`;
+  const bump = ('node ' + skillDir + '/bump-workspace-packages.js --repo-root ' + layout.repoRoot + ' --repo ' + repo + baseFlag + alertsHint + ' ' + ws + ' --json');
+  const format = ('node ' + skillDir + '/format-bump-pr.js --with-title' + baseFlag);
   return [
-    `node ${skillDir}/list-dependabot-packages.js --repo ${repo}${baseFlag}${alertsHint} ${ws}`,
-    `${bump} | ${format}`,
+    ('node ' + skillDir + '/list-dependabot-packages.js --repo ' + repo + baseFlag + alertsHint + ' ' + ws),
+    ('' + bump + ' | ' + format),
   ];
 }
 
@@ -220,14 +190,14 @@ async function main() {
   const base = options.base;
   const branch =
     options.branch || defaultBumpBranch(workspace, base) || layout.bumpBranch;
-  const upstreamRef = `${upstream}/${base}`;
+  const upstreamRef = ('' + upstream + '/' + base);
   const dryRun = flags.has('dry-run');
   const verifyOnly = resolveVerifyOnly(flags);
   const fullsendDetected = isFullsendEnv();
   const skillDir = __dirname;
 
   if (!existsSync(resolvePath(repoRoot, '.git'))) {
-    throw new Error(`${repoRoot} is not a git checkout`);
+    throw new Error(('' + repoRoot + ' is not a git checkout'));
   }
 
   const plan = {
@@ -244,10 +214,10 @@ async function main() {
     fullsendDetected,
     mode: verifyOnly ? 'verify-only' : 'reset-branch',
     steps: verifyOnly
-      ? [`verify ${lockfileRel}`]
+      ? [('verify ' + lockfileRel)]
       : [
-          `git fetch ${upstream} ${base}`,
-          `git checkout -B ${branch} ${upstreamRef}`,
+          ('git fetch ' + upstream + ' ' + base),
+          ('git checkout -B ' + branch + ' ' + upstreamRef),
         ],
     next: nextCommands(layout, skillDir, base),
   };
@@ -268,23 +238,23 @@ async function main() {
       return;
     }
 
-    console.log(`Mode:      verify-only (no git fetch/checkout)`);
+    console.log('Mode:      verify-only (no git fetch/checkout)');
     if (fullsendDetected && !flags.has('verify-only')) {
       console.log(
         'Detected:  FULLSEND_OUTPUT_DIR — branch setup owned by Fullsend runner',
       );
     }
-    console.log(`Repo:      ${repoRoot}`);
-    console.log(`Workspace: ${workspace}`);
-    console.log(`Lockfile:  ${lockfileRel}`);
-    console.log(`Branch:    ${state.branch} @ ${state.head}`);
+    console.log(('Repo:      ' + repoRoot));
+    console.log(('Workspace: ' + workspace));
+    console.log(('Lockfile:  ' + lockfileRel));
+    console.log(('Branch:    ' + state.branch + ' @ ' + state.head));
     if (state.status) {
-      console.log(`Status:    ${state.status}`);
+      console.log(('Status:    ' + state.status));
     }
     console.log('');
     console.log('Next:');
     for (const cmd of plan.next) {
-      console.log(`  ${cmd}`);
+      console.log(('  ' + cmd));
     }
     console.log('');
     console.log(
@@ -295,7 +265,7 @@ async function main() {
 
   if (!(await remoteExists(repoRoot, upstream))) {
     throw new Error(
-      `git remote "${upstream}" not found in ${repoRoot} (expected fork→origin, redhat-developer→upstream)`,
+      ('git remote "' + upstream + '" not found in ' + repoRoot + ' (expected fork→origin, redhat-developer→upstream)'),
     );
   }
 
@@ -307,19 +277,19 @@ async function main() {
       return;
     }
     console.log('Mode:      dry-run (no git changes)');
-    console.log(`Repo:      ${repoRoot}`);
-    console.log(`Workspace: ${workspace}`);
-    console.log(`Lockfile:  ${lockfileRel}`);
-    console.log(`Branch:    ${branch} ← ${upstreamRef}`);
+    console.log(('Repo:      ' + repoRoot));
+    console.log(('Workspace: ' + workspace));
+    console.log(('Lockfile:  ' + lockfileRel));
+    console.log(('Branch:    ' + branch + ' ← ' + upstreamRef));
     console.log('');
     console.log('Would run:');
     for (const step of plan.steps) {
-      console.log(`  ${step}`);
+      console.log(('  ' + step));
     }
     console.log('');
     console.log('Then:');
     for (const cmd of plan.next) {
-      console.log(`  ${cmd}`);
+      console.log(('  ' + cmd));
     }
     return;
   }
@@ -342,18 +312,18 @@ async function main() {
     return;
   }
 
-  console.log(`Mode:      reset-branch`);
-  console.log(`Repo:      ${repoRoot}`);
-  console.log(`Workspace: ${workspace}`);
-  console.log(`Lockfile:  ${lockfileRel}`);
-  console.log(`Branch:    ${branch} @ ${state.head} (from ${upstreamRef})`);
+  console.log('Mode:      reset-branch');
+  console.log(('Repo:      ' + repoRoot));
+  console.log(('Workspace: ' + workspace));
+  console.log(('Lockfile:  ' + lockfileRel));
+  console.log(('Branch:    ' + branch + ' @ ' + state.head + ' (from ' + upstreamRef + ')'));
   if (state.status) {
-    console.log(`Status:    ${state.status}`);
+    console.log(('Status:    ' + state.status));
   }
   console.log('');
   console.log('Next:');
   for (const cmd of plan.next) {
-    console.log(`  ${cmd}`);
+    console.log(('  ' + cmd));
   }
   console.log('');
   console.log(
@@ -362,6 +332,6 @@ async function main() {
 }
 
 main().catch(error => {
-  console.error(`Error: ${error.message}`);
+  console.error(('Error: ' + error.message));
   process.exit(1);
 });

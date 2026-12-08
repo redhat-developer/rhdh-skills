@@ -36,7 +36,7 @@ Product alert/bump scope is root + `packages/**` + `plugins/**` only.
 only, product / main Dependabot alerts are assumed to also apply to
 wrapped plugins under `dynamic-plugins/`, and that package list drives a
 second `yarn up -R` there when still vulnerable. Imperfect but closes a
-patching gap — see [rhdh-core.md](rhdh-core.md) and
+patching gap — see references/rhdh-core.md and
 `scripts/release-1.10-dual-lockfile.js`. `main` and `release-2.1+` remain
 root-only. There is no `dynamic-plugins` workspace token. Scheduled CVE
 workflows that set `--base release-1.10` live in the **rhdh core** repo;
@@ -68,7 +68,7 @@ the **catalog** checkout as `--repo-root` for classify / bump / `yarn why`.
 | `--base release-X.Y` | Catalog release train |
 | `--no-dedupe` | Default for catalog release CVE bumps |
 
-Full operator flow: [bump-catalog-midstream.md](../workflows/bump-catalog-midstream.md).
+Full operator flow: references/workflows/bump-catalog-midstream.md (linked from SKILL.md Route).
 Human twin: catalog `docs/SYNC_MIDSTREAM.md` (CVE / yarn.lock section).
 Not for Version Packages → overlays → surgical catalog promote
 (`/rhdh-plugin-midstream-propagate`).
