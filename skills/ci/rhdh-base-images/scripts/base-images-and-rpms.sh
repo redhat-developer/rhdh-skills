@@ -1599,7 +1599,7 @@ update_operator_go_mod() {
             expected_go="${go_lang}"
         fi
     elif [[ -n "${current_go}" ]] && ! go_version_gte "${current_go}" "${go_lang}"; then
-        log "Go toolchain: keeping go ${current_go} on ${branch} (go directive is main-only)"
+        log "Go toolchain: keeping go ${current_go} on ${branch}"
     fi
 
     # The toolchain directive must align with the version of Go that ships
