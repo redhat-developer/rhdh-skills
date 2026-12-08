@@ -594,7 +594,7 @@ class TestMarkdown:
         report = build(fixture())
         markdown = alignment.render_markdown(report)
 
-        assert "https://issues.redhat.com/issues/?jql=" in markdown
+        assert "https://redhat.atlassian.net/issues/?jql=" in markdown
         # One Population line per section that has a source query.
         assert markdown.count("Population:") >= 6
         # The links re-run the real queries, URL-encoded.

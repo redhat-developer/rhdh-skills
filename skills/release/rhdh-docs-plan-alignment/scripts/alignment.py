@@ -43,7 +43,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable
 from urllib.parse import quote
 
-JIRA_BROWSE = "https://issues.redhat.com/browse/"
+JIRA_BROWSE = "https://redhat.atlassian.net/browse/"
 
 DOCS_TEAM = "RHDH Documentation"  # Team field (customfield_10001) .name value
 DOC_COMPONENT = "Documentation"
@@ -705,7 +705,7 @@ def _issue_table(rows: list[dict], *, parent: bool = False) -> str:
 
 def jql_link(jql: str) -> str:
     """A Jira search URL that re-runs one of the report's queries."""
-    return f"https://issues.redhat.com/issues/?jql={quote(jql)}"
+    return f"https://redhat.atlassian.net/issues/?jql={quote(jql)}"
 
 
 def population_line(report: dict, source: str, label: str, note: str) -> str:
