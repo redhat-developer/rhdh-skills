@@ -10,9 +10,11 @@ description: >-
   rhdh-X.Y-candidate label without a fix version, and labeled docs issues
   attached to nothing in the plan. Every row shows priority, status, and parent
   Feature, and the report ends with the docs team's in-scope must-have and
-  nice-to-have issues. Use for "docs plan for 2.2", "what did docs miss in
-  2.2", "docs eng alignment for 2.2", "documentation coverage of the release
-  plan", "did docs scope every feature in 2.2". Read-only.
+  nice-to-have issues. Resolved and dropped issues are excluded; completed
+  docs work still counts as engagement. Use for "docs plan for 2.2", "what
+  did docs miss in 2.2",
+  "docs eng alignment for 2.2", "documentation coverage of the release plan",
+  "did docs scope every feature in 2.2". Read-only.
 compatibility: "Python 3.9+ and uv; acli with a Jira session."
 ---
 

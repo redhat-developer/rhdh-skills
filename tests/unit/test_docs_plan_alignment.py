@@ -34,6 +34,7 @@ def issue(
     team: tuple[str, str] | None = None,
     parent: str = "",
     parent_link: str = "",
+    resolution: str = "",
 ) -> dict:
     """Build an issue shaped like an acli view payload."""
     fields: dict = {
@@ -46,6 +47,7 @@ def issue(
         "components": [{"name": c} for c in (components or [])],
         "fixVersions": [{"name": v} for v in (fix_versions or [])],
         "customfield_10001": ({"id": team[0], "name": team[1]} if team else None),
+        "resolution": ({"name": resolution} if resolution else None),
     }
     if parent:
         fields["parent"] = {"key": parent}
@@ -116,6 +118,8 @@ class FakeJira:
             return not team
         if clause == "Team[Team] is not EMPTY":
             return bool(team)
+        if clause == "resolution is EMPTY":
+            return not f.get("resolution")
         if clause.startswith("issuekey in ("):
             return issue["key"] in keys(clause)
         if clause.startswith("parent in ("):
@@ -149,6 +153,10 @@ def fixture() -> FakeJira:
     - RHIDP-103: must-have under RHDHPLAN-1 without fix version -> missing fix.
     - RHIDP-97: unteamed epic under RHDHPLAN-3 -> unattributed child.
     - RHIDP-98: eng sub-task -> skipped by the walk.
+    - RHDHPLAN-12 / RHIDP-96 / RHIDP-104 / RHIDP-105: resolved issues ->
+      excluded everywhere, but RHIDP-96 still proves feature two was engaged.
+    - RHDHPLAN-4 + RHIDP-99: open feature whose only docs work is done ->
+      not a gap.
     """
     return FakeJira(
         [
@@ -181,6 +189,36 @@ def fixture() -> FakeJira:
                 project="RHDHPLAN",
                 components=["Documentation"],
                 fix_versions=["2.2.0"],
+            ),
+            # Resolved-and-dropped feature: excluded from the report.
+            issue(
+                "RHDHPLAN-12",
+                summary="Dropped feature",
+                status="Closed",
+                itype="Feature",
+                project="RHDHPLAN",
+                components=["Documentation"],
+                fix_versions=["2.2.0"],
+                resolution="Obsolete",
+            ),
+            # Open feature whose only docs work is done: engaged, nothing
+            # open to scope, so it is not a gap.
+            issue(
+                "RHDHPLAN-4",
+                summary="Feature four",
+                itype="Feature",
+                project="RHDHPLAN",
+                components=["Documentation"],
+                fix_versions=["2.2.0"],
+            ),
+            issue(
+                "RHIDP-99",
+                summary="Done unlabeled docs epic for feature four",
+                status="Done",
+                itype="Epic",
+                team=DOCS,
+                parent_link="RHDHPLAN-4",
+                resolution="Done",
             ),
             issue(
                 "RHDHPLAN-10",
@@ -233,6 +271,17 @@ def fixture() -> FakeJira:
                 team=DOCS,
                 parent_link="RHDHPLAN-2",
             ),
+            # Resolved unlabeled docs epic under the same feature: engagement
+            # evidence, but not listed and not a scoping gap.
+            issue(
+                "RHIDP-96",
+                summary="Done unlabeled docs epic for feature two",
+                status="Done",
+                itype="Epic",
+                team=DOCS,
+                parent_link="RHDHPLAN-2",
+                resolution="Done",
+            ),
             issue(
                 "RHIDP-102",
                 summary="Orphan docs story",
@@ -254,6 +303,27 @@ def fixture() -> FakeJira:
                 team=DOCS,
                 labels=["must-have"],
                 parent_link="RHDHPLAN-1",
+            ),
+            # Resolved labeled docs issues: excluded from missing-fix and
+            # from the in-scope lists.
+            issue(
+                "RHIDP-104",
+                summary="Done labeled docs story without fix version",
+                status="Done",
+                team=DOCS,
+                labels=["must-have"],
+                parent_link="RHDHPLAN-1",
+                resolution="Done",
+            ),
+            issue(
+                "RHIDP-105",
+                summary="Done labeled docs story with fix version",
+                status="Done",
+                team=DOCS,
+                labels=["must-have"],
+                parent="RHIDP-90",
+                fix_versions=["2.2.0"],
+                resolution="Done",
             ),
             issue(
                 "RHIDP-97",
@@ -392,6 +462,32 @@ class TestWalkEfficiency:
         assert "RHIDP-97" not in viewed
         # The subsets that legitimately need fields JQL cannot return.
         assert set(viewed) >= {"RHIDP-103", "RHDHPLAN-10"}
+
+
+class TestResolutionFiltering:
+    """Resolved and dropped issues are excluded; completed docs work still
+    counts as engagement."""
+
+    def test_resolved_feature_is_not_reported(self):
+        report = build(fixture())
+        assert "RHDHPLAN-12" not in [r["key"] for r in report["unscoped"]]
+
+    def test_resolved_docs_work_proves_engagement_but_lists_open_only(self):
+        report = build(fixture())
+        group = report["engaged_unlabeled"][0]
+        assert group["feature"]["key"] == "RHDHPLAN-2"
+        assert [r["key"] for r in group["docs_issues"]] == ["RHIDP-95"]
+
+    def test_feature_with_only_done_docs_work_is_not_a_gap(self):
+        report = build(fixture())
+        flagged = {r["key"] for r in report["unscoped"]}
+        flagged |= {g["feature"]["key"] for g in report["engaged_unlabeled"]}
+        assert "RHDHPLAN-4" not in flagged
+
+    def test_resolved_labeled_issues_leave_missing_fix_and_scope(self):
+        report = build(fixture())
+        assert "RHIDP-104" not in [r["key"] for r in report["labeled_missing_fix"]]
+        assert "RHIDP-105" not in [r["key"] for r in report["must_have"]]
 
 
 class TestMarkdown:

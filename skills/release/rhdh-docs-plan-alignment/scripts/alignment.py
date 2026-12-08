@@ -50,6 +50,10 @@ LABEL_NICE = "nice-to-have"
 PRIORITY_RANK = {"Blocker": 0, "Critical": 1, "Major": 2, "Normal": 3, "Minor": 4}
 UNSET_PRIORITY = "Undefined"
 
+# Resolved and dropped issues (Done, Obsolete, Duplicate, Won't Do, ...) all
+# carry a resolution; the report shows open work only.
+OPEN_JQL = "resolution is EMPTY"
+
 MAX_DEPTH = 5  # feature -> epic -> story -> sub-task covers the docs subtree
 CHUNK_KEYS = 40  # keys per `parent in (...)` / `issuekey in (...)` query
 KEY_QUERY_CHUNK = 100  # keys per classification query
@@ -420,8 +424,13 @@ def build_report(
     def view_one(key: str) -> dict | None:
         return fetch([key]).get(key)
 
-    # In-plan Features: fix version is the commitment.
-    features = run(f'project = RHDHPLAN AND issuetype = Feature AND fixVersion = "{fix_version}"')
+    # In-plan Features: fix version is the commitment. Resolved and dropped
+    # Features (Done, Obsolete, Duplicate, ...) are excluded — the report
+    # shows open work only.
+    features = run(
+        f'project = RHDHPLAN AND issuetype = Feature AND fixVersion = "{fix_version}"'
+        f" AND {OPEN_JQL}"
+    )
     in_plan = {str(get(f, "key")) for f in features}
     doc_keys = {
         i["key"]
@@ -449,10 +458,13 @@ def build_report(
         str(get(issue, "key")): feature for feature, issues in subtrees.items() for issue in issues
     }
 
-    # Classify the walked keys in JQL: docs-team, and team-unset.
+    # Classify the walked keys in JQL: docs-team, team-unset, and unresolved.
+    # Completed docs work still counts as evidence that a Feature was engaged;
+    # only open work is flagged or listed.
     subtree_keys = sorted(key_to_root)
     docs_keys = matching_keys(subtree_keys, team_jql, run)
     unset_keys = matching_keys(subtree_keys, "Team[Team] is EMPTY", run)
+    open_docs_keys = matching_keys(sorted(docs_keys), OPEN_JQL, run)
 
     # Sections 1, 2, and the missing-fix-version note, per Feature.
     unscoped: list[dict] = []
@@ -471,21 +483,23 @@ def build_report(
             )
             unscoped.append(feature_row)
             continue
-        if not any(is_labeled(d) for d in docs_issues):
+        open_docs = [d for d in docs_issues if str(get(d, "key")) in open_docs_keys]
+        if open_docs and not any(is_labeled(d) for d in open_docs):
             engaged_unlabeled.append(
                 {
                     "feature": row(feature, fix_versions=[fix_version]),
                     "docs_issues": sorted(
-                        (row(d, key) for d in docs_issues),
+                        (row(d, key) for d in open_docs),
                         key=lambda r: priority_rank(r["priority"]),
                     ),
                 }
             )
-        labeled_missing_keys.update(str(get(d, "key")) for d in docs_issues if is_labeled(d))
+        labeled_missing_keys.update(str(get(d, "key")) for d in open_docs if is_labeled(d))
 
     # Labeled docs issues with the fix version: in scope, or orphaned.
     labeled = run(
-        f'labels in ("{LABEL_MUST}", "{LABEL_NICE}") AND fixVersion = "{fix_version}" AND {team_jql}'
+        f'labels in ("{LABEL_MUST}", "{LABEL_NICE}") AND fixVersion = "{fix_version}"'
+        f" AND {team_jql} AND {OPEN_JQL}"
     )
     must_have: list[dict] = []
     nice_to_have: list[dict] = []
@@ -523,7 +537,8 @@ def build_report(
     # Backstop: docs-team Features stuck on the candidate label. JQL narrows
     # to docs candidates; views settle the exact fix-version check.
     candidates = run(
-        f'project = RHDHPLAN AND issuetype = Feature AND labels = "{candidate_label}" AND {team_jql}'
+        f'project = RHDHPLAN AND issuetype = Feature AND labels = "{candidate_label}"'
+        f" AND {team_jql} AND {OPEN_JQL}"
     )
     viewed_candidates = fetch([str(get(c, "key")) for c in candidates])
     stuck = []
@@ -614,6 +629,11 @@ def render_markdown(report: dict) -> str:
     out.append(
         f"Fix version `{report['fix_version']}`, candidate label "
         f"`{report['candidate_label']}`. Read at {report['read_at']}."
+    )
+    out.append("")
+    out.append(
+        "Resolved and dropped issues are excluded — every list is open work. "
+        "Completed docs work still counts as evidence a Feature was engaged."
     )
     out.append("")
 

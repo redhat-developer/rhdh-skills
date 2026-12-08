@@ -39,7 +39,11 @@ shape this report cannot see.
 ## Step 2: Present the six sections, worst first
 
 Present them in the order the script prints them. The first four are the
-forensics; the last two show what docs actually committed to.
+forensics; the last two show what docs actually committed to. Resolved and
+dropped issues (any resolution set — Done, Obsolete, Duplicate, Won't Do)
+are excluded everywhere: the lists are open work. Completed docs work still
+counts as evidence a Feature was engaged, so a Feature whose docs finished
+is not reported as a gap.
 
 | Section | What it means when it is non-empty |
 |---|---|
