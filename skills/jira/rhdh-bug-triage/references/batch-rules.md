@@ -5,14 +5,20 @@ The workflow applies them; this page is the reference.
 
 ## Priority order
 
-Review open RHDHBUGS bugs in the priority order: bugs carrying the
-`RHDH-Customer` label first, oldest first; then non-customer bugs with a
-Blocker, Critical or Major priority, newest first; then everything else,
-oldest first. Break ties by Jira key. There is no minimum age. Include bugs
-across all affected versions, priorities, assignees and teams. Skip bugs
-carrying `rhdh-bug-triaged`. Finish the current five before refreshing the
-eligible Jira list. A completed investigation, including a blocked one with
-an evidenced handoff, proposes adding this label. Preserve other labels,
+Eligibility is opt-in: only bugs carrying the `rhdh-auto-triage-candidate`
+label are picked, and operator-named controls bypass that gate. Review the
+eligible bugs in the priority order: bugs carrying the `RHDH-Customer` label
+first, oldest first; then non-customer bugs with a Blocker, Critical or Major
+priority, newest first; then everything else, oldest first. Break ties by
+Jira key. There is no minimum age. Include bugs across all affected
+versions, priorities, assignees and teams. Skip bugs carrying
+`rhdh-bug-triaged`. A bug without the candidate label surfaces as a screened
+exclusion with that reason when a hand-supplied export contains one; the
+live JQL filters them out server-side. Finish the current five before
+refreshing the eligible Jira list. A completed investigation, including a
+blocked one with an evidenced handoff, proposes adding the `rhdh-bug-triaged`
+label — never the candidate label, which is a person's opt-in decision and
+stays on the bug. Preserve other labels,
 including `rhdh-bug-needs-cluster`. In the default end-to-end run the
 planned labels are applied and verified at the delivery stage, before the
 comment is posted; in dry-run or read-only mode both label operations stay

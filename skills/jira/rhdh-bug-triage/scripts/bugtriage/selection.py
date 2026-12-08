@@ -1,8 +1,11 @@
-"""Select open, untriaged bugs in the triage priority order.
+"""Select open, untriaged, opted-in bugs in the triage priority order.
 
-RHDH-Customer-labelled bugs come first, oldest first. Non-customer bugs with a
-Blocker, Critical or Major priority come next, newest first. Everything else
-follows, oldest first. Ties break by Jira key.
+Eligibility is opt-in: only bugs carrying the ``rhdh-auto-triage-candidate``
+label are picked. Within that population, RHDH-Customer-labelled bugs come
+first, oldest first. Non-customer bugs with a Blocker, Critical or Major
+priority come next, newest first. Everything else follows, oldest first. Ties
+break by Jira key. Operator-named controls bypass the label gate: naming a
+key is itself an explicit opt-in.
 """
 
 from __future__ import annotations
@@ -12,6 +15,7 @@ from datetime import datetime
 from typing import Dict, Iterable, List, Optional
 
 from .model import (
+    CANDIDATE_LABEL,
     CUSTOMER_LABELS,
     DEFAULT_AGED_DAYS,
     DEFAULT_SAMPLE_SIZE,
@@ -102,11 +106,13 @@ def bug_priority_jqls():
     Some Jira deployments refuse ``created`` in search output while honoring
     ``ORDER BY created``, so the ordering for the keys-only inventory comes
     from the query, one partition per tier. Concatenated in order, the keys
-    are in the triage priority sequence.
+    are in the triage priority sequence. Every partition requires the
+    ``rhdh-auto-triage-candidate`` opt-in label.
     """
     base = (
         "project = RHDHBUGS AND issuetype = Bug AND statusCategory != Done "
-        'AND (labels IS EMPTY OR labels NOT IN ("rhdh-bug-triaged"))'
+        'AND labels = "rhdh-auto-triage-candidate" '
+        'AND labels NOT IN ("rhdh-bug-triaged")'
     )
     return [
         (f'{base} AND labels = "RHDH-Customer" ORDER BY created ASC, key ASC', 0),
@@ -125,7 +131,9 @@ def bug_priority_jqls():
     ]
 
 
-def exclusion_reason(ticket: Ticket, *legacy_selection_args) -> str:
+def exclusion_reason(
+    ticket: Ticket, *legacy_selection_args, require_candidate_label: bool = True
+) -> str:
     validate_issue_key(ticket.key)
     if not ticket.key.startswith("RHDHBUGS-"):
         return "outside RHDHBUGS project"
@@ -137,6 +145,8 @@ def exclusion_reason(ticket: Ticket, *legacy_selection_args) -> str:
         return f"done ({ticket.status or 'unknown status'})"
     if not ticket.status and not ticket.status_category:
         return "status unreadable; cannot establish an open issue"
+    if require_candidate_label and CANDIDATE_LABEL not in ticket.labels:
+        return f"not opted in: no {CANDIDATE_LABEL} label"
     return ""
 
 
@@ -185,7 +195,7 @@ def select_sample(
         if ticket is None:
             excluded.append({"key": control.key, "reason": "control not present in the export"})
             continue
-        reason = exclusion_reason(ticket)
+        reason = exclusion_reason(ticket, require_candidate_label=False)
         if reason:
             excluded.append(
                 {

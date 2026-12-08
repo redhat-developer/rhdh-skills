@@ -485,7 +485,7 @@ def test_next_resumes_until_finish_then_advances(tmp_path, monkeypatch, capsys, 
                         "summary": "Fixture",
                         "issuetype": {"name": "Bug"},
                         "status": {"name": "Closed" if done_case and k == keys[-1] else "Open"},
-                        "labels": [],
+                        "labels": ["rhdh-auto-triage-candidate"],
                         "issuelinks": [],
                     },
                 }

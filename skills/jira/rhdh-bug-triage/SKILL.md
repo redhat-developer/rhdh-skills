@@ -3,12 +3,13 @@ name: rhdh-bug-triage
 description: >-
   Investigates picked RHDHBUGS bugs and delivers the verdict, cited evidence,
   current-release validation or honest uncertainty, a fix, and the Jira outcome
-  for each bug. Use for "triage aged bugs". Reviews open, untriaged RHDHBUGS
-  issues five per batch: RHDH-Customer-labelled bugs oldest first, then
-  non-customer Blocker/Critical/Major bugs newest first, then the rest oldest
-  first. Runs end-to-end by default: publishes the main-branch PR and, only for
-  bugs with Fix Versions set, the backport PRs, then delivers the Jira updates,
-  with each external write going through the approval gate. Ask for dry-run or
+  for each bug. Use for "triage aged bugs". Reviews open RHDHBUGS bugs opted
+  in with the `rhdh-auto-triage-candidate` label, five per batch:
+  RHDH-Customer-labelled bugs oldest first, then non-customer
+  Blocker/Critical/Major bugs newest first, then the rest oldest first. Runs
+  end-to-end by default: publishes the main-branch PR and, only for bugs with
+  Fix Versions set, the backport PRs, then delivers the Jira updates, with
+  each external write going through the approval gate. Ask for dry-run or
   read-only mode to stop at local previews instead.
 metadata:
   author: RHDH Agent Skills Team
@@ -173,6 +174,8 @@ in order. No command does the thinking for you.
 | `finish` | Verify and summarize every selected local outcome |
 | `event` | Consume one locally prepared, revisioned fix event |
 | `apply` | Deliver: labels, ADF comment, Review handoff |
+
+Eligibility is opt-in: only bugs carrying the `rhdh-auto-triage-candidate` label are picked. This is the rollout gate — a scheduled run is safe to point at prod Jira at any coverage level, because it only ever touches bugs a person explicitly labelled. Widening the rollout means labelling more bugs, never changing code. The skill never adds or removes the candidate label; adding it is a person's opt-in decision, and it stays on the bug after triage (the `rhdh-bug-triaged` label already removes the bug from eligibility). Operator-named controls bypass the gate: naming a key is itself an explicit opt-in. The priority order within the eligible set, the screened-exclusion rules and the label handling are in [batch rules](references/batch-rules.md).
 
 The scripts behind them:
 
