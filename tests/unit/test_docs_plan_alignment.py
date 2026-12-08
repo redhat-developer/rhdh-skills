@@ -7,6 +7,8 @@ import re
 import sys
 from pathlib import Path
 
+import pytest
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _SCRIPT = PROJECT_ROOT / "skills" / "release" / "rhdh-docs-plan-alignment" / "scripts"
 
@@ -61,11 +63,16 @@ COPE = (COPE_TEAM_ID, "RHDH Cope")
 
 
 def basic(issue: dict) -> dict:
-    """Strip the fields acli search leaves out and only view returns."""
+    """Strip the fields acli search leaves out and only view returns.
+
+    Real acli search cannot return team, parent, parent link, fix versions,
+    or components — popping them here enforces that contract, so a regression
+    reading them from a search payload fails the tests instead of failing
+    live.
+    """
     fields = dict(issue["fields"])
-    fields.pop("customfield_10001", None)
-    fields.pop("customfield_10018", None)
-    fields.pop("parent", None)
+    for field in ("customfield_10001", "customfield_10018", "parent", "fixVersions", "components"):
+        fields.pop(field, None)
     return {"key": issue["key"], "fields": fields}
 
 
@@ -353,6 +360,11 @@ class TestNormalizeRelease:
     def test_three_part_release_passes_through(self):
         assert alignment.normalize_release("1.10.0") == ("1.10.0", "rhdh-1.10-candidate")
 
+    def test_jql_metacharacters_are_rejected(self):
+        for bad in ('2.2" OR project = RHIDP', "2.2 AND 1=1", "x.y", "2..2", ""):
+            with pytest.raises(ValueError, match="digits and dots"):
+                alignment.normalize_release(bad)
+
 
 class TestPriority:
     def test_rank_orders_severity_with_unset_last(self):
@@ -471,6 +483,62 @@ class TestWalkEfficiency:
         assert set(viewed) >= {"RHIDP-103", "RHDHPLAN-10"}
 
 
+class TestWalkBoundaries:
+    """The walk's structural edges: chunking, and the depth cap."""
+
+    def test_frontiers_chunk_at_forty_keys(self):
+        children = [
+            issue(f"RHIDP-{2000 + n}", itype="Task", parent="RHDHPLAN-1") for n in range(45)
+        ]
+        queries: list[str] = []
+
+        def search(jql: str) -> list[dict]:
+            queries.append(jql)
+            keys = set(re.findall(r"[A-Z]+-\d+", jql))
+            return [c for c in children if c["fields"]["parent"]["key"] in keys]
+
+        found, capped = alignment.feature_subtree("RHDHPLAN-1", search)
+        assert len(found) == 45
+        assert not capped
+        # One level-1 query, then the 45-key frontier split into two chunks.
+        walk_queries = [q for q in queries if "parent in" in q]
+        assert len(walk_queries) == 3
+        chunked = walk_queries[1:]
+        seen = {k for q in chunked for k in re.findall(r"RHIDP-\d+", q)}
+        assert sorted(seen) == sorted(c["key"] for c in children)  # partition, no loss
+
+    def test_classification_chunks_at_hundred_keys(self):
+        keys = [f"RHIDP-{3000 + n}" for n in range(250)]
+        queries: list[str] = []
+
+        def search(jql: str) -> list[dict]:
+            queries.append(jql)
+            in_chunk = [k for k in keys if k in jql]
+            return [{"key": k} for k in in_chunk[:1]]
+
+        matched = alignment.matching_keys(keys, 'Team[Team] = "x"', search)
+        assert len(matched) == 3  # one match per chunk
+        assert len(queries) == 3
+
+    def test_depth_cap_is_reported_not_swallowed(self):
+        # A chain seven issues deep under one Feature.
+        chain = {"RHDHPLAN-1": [issue("RHIDP-4001", itype="Task")]}
+        for n in range(2, 8):
+            chain[f"RHIDP-400{n - 1}"] = [issue(f"RHIDP-400{n}", itype="Task")]
+
+        def search(jql: str) -> list[dict]:
+            found = []
+            for parent, kids in chain.items():
+                if parent in jql:
+                    found.extend(basic(k) for k in kids)
+            return found
+
+        found, capped = alignment.feature_subtree("RHDHPLAN-1", search)
+        # MAX_DEPTH levels below the Feature are walked, the rest are cut.
+        assert len(found) == alignment.MAX_DEPTH
+        assert capped
+
+
 class TestResolutionFiltering:
     """Resolved and dropped issues are excluded; completed docs work still
     counts as engagement."""
@@ -577,6 +645,27 @@ class TestBootstrap:
             assert "RHDH Documentation team id" in str(error)
         else:
             raise AssertionError("expected RuntimeError when the team id cannot resolve")
+
+    def test_windowing_finds_the_docs_team_beyond_the_first_results(self):
+        """The first labeled matches are not guaranteed to be docs-team work;
+        the bootstrap pages through them in windows until one is."""
+        fake = fixture()
+        # Twenty-five cope-team labeled issues sort ahead of the docs one.
+        for n in range(25):
+            key = f"RHIDP-7{n:03d}"
+            fake.by_key[key] = issue(
+                key,
+                summary=f"Other team labeled work {n}",
+                team=COPE,
+                labels=["nice-to-have"],
+                fix_versions=["2.2.0"],
+            )
+        # RHIDP-90 (docs, labeled) still exists; JQL order is insertion order
+        # in the fake, so the cope issues are viewed first.
+        report = alignment.build_report(
+            "2.2", "2.2.0", "rhdh-2.2-candidate", fake.search, fake.view_many
+        )
+        assert report["docs_team_id"] == DOCS_TEAM_ID
 
     def test_falls_back_to_team_bearing_children_when_no_labels_exist(self):
         """Early planning: nothing is labeled yet, but doc epics exist, so

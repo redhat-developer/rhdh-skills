@@ -33,9 +33,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any, Callable
@@ -63,7 +65,8 @@ SEARCH_TIMEOUT = 180
 VIEW_TIMEOUT = 30
 VIEW_WORKERS = 16  # concurrent acli views; measured safe against Jira rate limits
 SEARCH_WORKERS = 8  # concurrent acli searches: per-feature walks, level chunks
-BOOTSTRAP_VIEWS = 5  # issues viewed to learn the docs team's cloud id
+BOOTSTRAP_VIEWS = 20  # issues viewed per window while learning the team id
+BOOTSTRAP_WINDOWS = 5  # windows tried per bootstrap strategy
 SEARCH_FIELDS = "key,summary,status,priority,issuetype,labels"
 
 # ---------------------------------------------------------------------------
@@ -209,7 +212,9 @@ def make_view_many(acli: str, workers: int = VIEW_WORKERS) -> Callable[[list[str
             if result.returncode != 0 or not result.stdout:
                 return key, None
             data = json.loads(result.stdout)
-            return key, (data[0] if isinstance(data, list) else data)
+            if isinstance(data, list):
+                data = data[0] if data else None  # an empty list is a miss
+            return key, data
         except (subprocess.TimeoutExpired, json.JSONDecodeError, OSError):
             return key, None
 
@@ -226,12 +231,21 @@ def make_view_many(acli: str, workers: int = VIEW_WORKERS) -> Callable[[list[str
 # ---------------------------------------------------------------------------
 
 
+RELEASE_PATTERN = r"^\d+\.\d+(\.\d+)?$"
+
+
 def normalize_release(release: str) -> tuple[str, str]:
     """Split a user-facing release into its Jira fix version and candidate label.
 
     Jira names releases x.y.0; the candidate label on RHDHPLAN Features is
-    rhdh-x.y-candidate.
+    rhdh-x.y-candidate. Only digits and dots are accepted — the value is
+    interpolated into JQL, so anything else is rejected rather than escaped.
     """
+    if not re.match(RELEASE_PATTERN, release.strip()):
+        raise ValueError(
+            f"release must look like 2.2 or 2.2.0, not {release!r}; the value "
+            "is interpolated into JQL, so only digits and dots are accepted"
+        )
     release = release.strip()
     parts = release.split(".")
     if len(parts) == 2 and all(p.isdigit() for p in parts):
@@ -275,23 +289,28 @@ def resolve_docs_team_id(
     The id is an instance fact that can drift, so it is read at runtime from
     a member issue instead of hardcoded. Docs-scoped issues are found by the
     must-have/nice-to-have labels; failing that, any team-bearing child of a
-    doc-impacted Feature is tried.
+    doc-impacted Feature is tried, chunked over all such Features. Each
+    strategy's matches are viewed in windows, because the first results are
+    not guaranteed to be docs-team work.
     """
     strategies = [
         f'labels in ("{LABEL_MUST}", "{LABEL_NICE}") AND fixVersion = "{fix_version}"',
         f'labels in ("{LABEL_MUST}", "{LABEL_NICE}")',
     ]
-    if feature_keys:
-        keys = ", ".join(feature_keys[:CHUNK_KEYS])
+    for start in range(0, len(feature_keys), CHUNK_KEYS):
+        chunk = ", ".join(feature_keys[start : start + CHUNK_KEYS])
         strategies.append(
-            f"Team[Team] is not EMPTY AND (parent in ({keys}) OR 'Parent Link' in ({keys}))"
+            f"Team[Team] is not EMPTY AND (parent in ({chunk}) OR 'Parent Link' in ({chunk}))"
         )
     for jql in strategies:
-        found = search(jql)[:BOOTSTRAP_VIEWS]
-        for _, issue in view_many([i["key"] for i in found if i.get("key")]).items():
-            team_id, name = team_identity(issue or {})
-            if team_id and name.casefold() == DOCS_TEAM.casefold():
-                return team_id
+        found = [str(i.get("key", "")) for i in search(jql) if i.get("key")]
+        max_views = BOOTSTRAP_VIEWS * BOOTSTRAP_WINDOWS
+        for start in range(0, min(len(found), max_views), BOOTSTRAP_VIEWS):
+            window = found[start : start + BOOTSTRAP_VIEWS]
+            for _, issue in view_many(window).items():
+                team_id, name = team_identity(issue or {})
+                if team_id and name.casefold() == DOCS_TEAM.casefold():
+                    return team_id
     raise RuntimeError(
         "could not resolve the RHDH Documentation team id: no must-have or "
         "nice-to-have issue to read it from. Invoke /rhdh-jira-api to view an "
@@ -299,13 +318,19 @@ def resolve_docs_team_id(
     )
 
 
-def feature_subtree(feature_key: str, search: Callable[[str], list[dict]]) -> list[dict]:
+def feature_subtree(
+    feature_key: str, search: Callable[[str], list[dict]]
+) -> tuple[list[dict], bool]:
     """Every non-sub-task descendant of one Feature, from basic searches.
 
     Children match either the native parent field or the Parent Link (epic ->
     feature), so the doc epic the Jira automation creates and any docs issue
     hung directly under an eng epic are both found. Team classification of
     what this returns happens later, in JQL, over the collected keys.
+
+    Returns (descendants, hit_depth_cap); the cap flag is true when the walk
+    stopped at MAX_DEPTH rather than running out of children, so the report
+    can say so instead of silently under-walking.
     """
     descendants: list[dict] = []
     seen = {feature_key}
@@ -331,7 +356,10 @@ def feature_subtree(feature_key: str, search: Callable[[str], list[dict]]) -> li
         seen.update(str(c["key"]) for c in fresh)
         descendants.extend(fresh)
         frontier = [str(c["key"]) for c in fresh]
-    return descendants
+    else:
+        # The loop exhausted MAX_DEPTH with a frontier still to walk.
+        return descendants, bool(frontier)
+    return descendants, False
 
 
 def matching_keys(
@@ -408,15 +436,18 @@ def build_report(
     truncated = False
     unreadable: set[str] = set()
     cache: dict[str, dict] = {}
+    run_lock = threading.Lock()  # run() is called from the search pools
 
     def run(jql: str, source: str | None = None) -> list[dict]:
         nonlocal truncated
-        queries.append(jql)
-        if source:
-            sources[source] = jql
+        with run_lock:
+            queries.append(jql)
+            if source:
+                sources[source] = jql
         found = search(jql)
-        if len(found) >= DEFAULT_LIMIT:
-            truncated = True
+        with run_lock:
+            if len(found) >= DEFAULT_LIMIT:
+                truncated = True
         return found
 
     def fetch(missing: list[str]) -> dict[str, dict]:
@@ -467,16 +498,28 @@ def build_report(
     # Docs-team membership moves into JQL from here on.
     team_id = resolve_docs_team_id(run, view_many, fix_version, [f["key"] for f in doc_impacted])
     team_jql = f'Team[Team] = "{team_id}"'
+    # A reader-runnable JQL for the missing-fix-version section: its rows come
+    # from the walk plus a set difference, so no executed query shows them.
+    sources["missing_fix"] = (
+        f'labels in ("{LABEL_MUST}", "{LABEL_NICE}") AND {team_jql} AND {OPEN_JQL}'
+        f' AND (fixVersion != "{fix_version}" OR fixVersion is EMPTY)'
+    )
 
     # Structure walk of every doc-impacted Feature, in parallel; every issue
     # found under one Feature belongs to it, so lineage is by construction.
+    depth_capped: list[str] = []
     with ThreadPoolExecutor(max_workers=SEARCH_WORKERS) as pool:
-        walked = pool.map(
-            lambda feature: feature_subtree(feature, run), [f["key"] for f in doc_impacted]
+        walked = list(
+            pool.map(
+                lambda feature: feature_subtree(feature, run), [f["key"] for f in doc_impacted]
+            )
         )
-        subtrees: dict[str, list[dict]] = {
-            str(get(f, "key")): issues for f, issues in zip(doc_impacted, walked)
-        }
+    subtrees: dict[str, list[dict]] = {}
+    for feature, (issues, capped) in zip(doc_impacted, walked):
+        key = str(get(feature, "key"))
+        subtrees[key] = issues
+        if capped:
+            depth_capped.append(key)
     key_to_root = {
         str(get(issue, "key")): feature for feature, issues in subtrees.items() for issue in issues
     }
@@ -582,6 +625,12 @@ def build_report(
     if truncated:
         caveats.append(
             f"at least one query returned the {DEFAULT_LIMIT}-issue limit; counts are floors"
+        )
+    if depth_capped:
+        keys = ", ".join(depth_capped)
+        caveats.append(
+            f"the subtree walk stopped at depth {MAX_DEPTH} under {len(depth_capped)} "
+            f"Feature(s): {keys}; deeper issues were not classified"
         )
     if unreadable:
         caveats.append(
@@ -721,7 +770,7 @@ def render_markdown(report: dict) -> str:
             )
     out.append("")
 
-    out.append("### Docs work exists but nothing is labeled must-have or nice-to-have")
+    out.append("### Open docs work with no must-have or nice-to-have label")
     out.append("")
     line = population_line(
         report,
@@ -789,10 +838,10 @@ def render_markdown(report: dict) -> str:
     out.append("")
     line = population_line(
         report,
-        "labeled",
-        "open labeled docs issues",
-        "this section is that population minus the fix-version carriers, "
-        "restricted to the doc-impacted subtree walk",
+        "missing_fix",
+        "open labeled docs issues without the fix version",
+        "this link shows that population across all Features; the section "
+        "further restricts it to the doc-impacted subtree walk",
     )
     if line:
         out.append(line)
@@ -860,8 +909,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    fix_version, candidate_label = normalize_release(args.release)
     try:
+        fix_version, candidate_label = normalize_release(args.release)
         report = build_report(
             args.release,
             fix_version,
@@ -869,7 +918,13 @@ def main(argv: list[str] | None = None) -> int:
             make_search(acli, DEFAULT_LIMIT),
             make_view_many(acli),
         )
-    except (RuntimeError, json.JSONDecodeError) as error:
+    except (
+        RuntimeError,
+        ValueError,
+        json.JSONDecodeError,
+        subprocess.SubprocessError,
+        OSError,
+    ) as error:
         print(f"Jira read failed: {error}", file=sys.stderr)
         print("Invoke /rhdh-jira-api for the reads and say which sections stayed unverified.")
         return 1

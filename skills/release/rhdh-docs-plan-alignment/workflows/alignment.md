@@ -48,7 +48,7 @@ is not reported as a gap.
 | Section | What it means when it is non-empty |
 |---|---|
 | Doc-impacted Features with no docs work | Engineering committed a documented feature, but no docs-team issue exists anywhere under it. Usually nobody ran the Jira UI action **Feature → More → Create Doc EPIC from RHDHPlan** — an agent cannot run it; say so and name the Feature lead as the person who can. When a row names unattributed subtree issues (no Team set), the scan cannot tell whether they are docs work — present them as unverified, not as confirmation that docs never engaged. |
-| Docs work exists but nothing is labeled | Docs engaged — there is a docs epic or issue under the Feature — but nobody marked it `must-have` or `nice-to-have`, so it is not in the docs plan. |
+| Open docs work with no label | Docs engaged — there is a docs epic or issue under the Feature — but no *open* docs issue carries `must-have` or `nice-to-have`, so open work is not in the docs plan. A label on already-completed work does not clear this: new unlabeled work is drift. |
 | Docs-team Features stuck on the candidate label | The docs team's own feature requests carry `rhdh-X.Y-candidate` but never received the fix version — the commit step of the planning process stalled or is slow. |
 | Labeled docs issues attached to nothing in the plan | Docs scoped work (`must-have`/`nice-to-have`, fix version set) whose parent chain reaches no in-plan Feature — work that escaped containment, often under a de-scoped or never-committed Feature. |
 | Must-have / Nice-to-have | The docs team's committed plan for the release. No narration needed beyond the tables. |
@@ -73,11 +73,12 @@ in the answer — they are how the reader validates the counts.
 
 ## Step 4: Carry the caveats
 
-The script prints a Caveats section when a query hit its result limit or an
-issue could not be read. Repeat those caveats in the answer: a truncated
-count is a floor, not a total, and an unreadable issue's docs work may be
-missed. An issue with no priority set displays as `Undefined` — report it as
-unset, never as low.
+The script prints a Caveats section when a query hit its result limit, the
+subtree walk stopped at its depth cap, or an issue could not be read. Repeat
+those caveats in the answer: a truncated count is a floor, not a total; a
+depth-capped Feature may hold deeper docs work the walk never classified;
+and an unreadable issue's docs work may be missed. An issue with no priority
+set displays as `Undefined` — report it as unset, never as low.
 
 </process>
 
