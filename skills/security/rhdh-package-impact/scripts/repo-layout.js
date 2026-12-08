@@ -27,7 +27,7 @@ const CORE_PRODUCT_ALIASES = new Set(['', '.', 'rhdh', 'root']);
 const PLUGIN_RUNNER_PACKAGES = new Set(['app', 'app-legacy', 'backend']);
 
 /**
- * Whether CVE bump scripts should run `yarn dedupe` by default for a layout.
+ * Whether CVE bump scripts should run yarn dedupe by default for a layout.
  * Plugins monorepos need install→dedupe for Fullsend / --immutable hygiene.
  * RHDH core must not dedupe as a silent side effect of yarn up -R (older
  * release branches can lose large @react-aria / @react-stately lockfile
@@ -152,11 +152,9 @@ function envCheckout(kind, envName) {
   const detected = detectLayoutKind(root);
   if (detected !== kind) {
     throw new Error(
-      `${envName}=${root} is not a ${kind} checkout (expected ${
-        kind === LAYOUT_PLUGINS
+      ('' + envName + '=' + root + ' is not a ' + kind + ' checkout (expected ' + (kind === LAYOUT_PLUGINS
           ? 'a workspaces/ directory'
-          : 'root yarn.lock + packages/'
-      })`,
+          : 'root yarn.lock + packages/') + ')'),
     );
   }
   return { kind, repoRoot: root };
@@ -176,7 +174,7 @@ export function findCheckout({
     const kind = detectLayoutKind(root);
     if (!kind) {
       throw new Error(
-        `--repo-root ${root} is neither a plugins monorepo (workspaces/) nor rhdh core (root yarn.lock + packages/)`,
+        ('--repo-root ' + root + ' is neither a plugins monorepo (workspaces/) nor rhdh core (root yarn.lock + packages/)'),
       );
     }
     return { kind, repoRoot: root };
@@ -223,12 +221,12 @@ function parsePluginsWorkspace(input, exactManifestFlag) {
     !path.endsWith('.lock') &&
     !path.endsWith('.json')
   ) {
-    path = `workspaces/${path}`;
+    path = ('workspaces/' + path);
   }
 
   if (!path.startsWith('workspaces/')) {
     throw new Error(
-      `Expected workspace name or workspaces/<name>/… path, got "${input}"`,
+      ('Expected workspace name or workspaces/<name>/… path, got "' + input + '"'),
     );
   }
 
@@ -236,7 +234,7 @@ function parsePluginsWorkspace(input, exactManifestFlag) {
   const slash = rest.indexOf('/');
   const workspace = slash === -1 ? rest : rest.slice(0, slash);
   if (!workspace) {
-    throw new Error(`Could not parse workspace from "${input}"`);
+    throw new Error(('Could not parse workspace from "' + input + '"'));
   }
 
   const isFile =
@@ -249,14 +247,14 @@ function parsePluginsWorkspace(input, exactManifestFlag) {
       !path.endsWith('.lock') &&
       !path.endsWith('.json')
     ) {
-      manifest = `${path}/yarn.lock`;
+      manifest = ('' + path + '/yarn.lock');
     }
     return {
       workspace,
       scope: 'workspace',
       exactManifest: manifest,
-      lockfileRel: `workspaces/${workspace}/yarn.lock`,
-      alertPrefix: `workspaces/${workspace}/`,
+      lockfileRel: ('workspaces/' + workspace + '/yarn.lock'),
+      alertPrefix: ('workspaces/' + workspace + '/'),
     };
   }
 
@@ -264,8 +262,8 @@ function parsePluginsWorkspace(input, exactManifestFlag) {
     workspace,
     scope: 'workspace',
     exactManifest: null,
-    lockfileRel: `workspaces/${workspace}/yarn.lock`,
-    alertPrefix: `workspaces/${workspace}/`,
+    lockfileRel: ('workspaces/' + workspace + '/yarn.lock'),
+    alertPrefix: ('workspaces/' + workspace + '/'),
   };
 }
 
@@ -300,7 +298,7 @@ function parseCoreWorkspace(input, exactManifestFlag) {
       raw.endsWith('.lock') || raw.endsWith('.json')
         ? raw
         : exactManifestFlag
-          ? `${raw.replace(/\/+$/, '')}/yarn.lock`
+          ? ('' + raw.replace(/\/+$/, '') + '/yarn.lock')
           : raw === 'e2e-tests'
             ? null
             : raw;
@@ -318,7 +316,7 @@ function parseCoreWorkspace(input, exactManifestFlag) {
       raw.endsWith('.lock') || raw.endsWith('.json')
         ? raw
         : exactManifestFlag
-          ? `${raw.replace(/\/+$/, '')}/yarn.lock`
+          ? ('' + raw.replace(/\/+$/, '') + '/yarn.lock')
           : raw === '.ci'
             ? null
             : raw;
@@ -342,7 +340,7 @@ function parseCoreWorkspace(input, exactManifestFlag) {
   }
 
   throw new Error(
-    `rhdh core has no workspaces/${raw}. Use rhdh (or .) for the product lockfile, e2e-tests, or .ci.`,
+    ('rhdh core has no workspaces/' + raw + '. Use rhdh (or .) for the product lockfile, e2e-tests, or .ci.'),
   );
 }
 
@@ -378,9 +376,9 @@ function productManifest(manifestPath) {
  * reuse a merged PR branch tip.
  */
 export function defaultBumpBranch(workspace, base = 'main') {
-  const stem = `chore/${workspace}-cve-bumps`;
+  const stem = ('chore/' + workspace + '-cve-bumps');
   if (base && base !== 'main' && /^release-\d+\.\d+/.test(base)) {
-    return `${stem}-${base}`;
+    return ('' + stem + '-' + base);
   }
   return stem;
 }
@@ -528,17 +526,17 @@ function assertLockfile(layout) {
     return;
   }
   if (!existsSync(layout.lockPath)) {
-    throw new Error(`No yarn.lock at ${layout.lockfileRel}`);
+    throw new Error(('No yarn.lock at ' + layout.lockfileRel));
   }
   if (layout.kind === LAYOUT_PLUGINS && !existsSync(layout.workspaceDir)) {
-    throw new Error(`Workspace not found: workspaces/${layout.workspace}`);
+    throw new Error(('Workspace not found: workspaces/' + layout.workspace));
   }
 }
 
 /**
  * Resolve layout + workspace paths for classify / bump / list.
  *
- * `workspaceInput` may be omitted for rhdh-core (defaults to product `rhdh`).
+ * workspaceInput may be omitted for rhdh-core (defaults to product rhdh).
  */
 export function resolveRepoLayout({
   explicitRoot,
@@ -597,13 +595,13 @@ function coreOrPluginsDir(kind, repoRoot, parsed) {
 }
 
 /**
- * Paths prepare / agents use for `git status`. On rhdh product, include
- * `dynamic-plugins` when that lockfile exists so a release-1.10 dual bump
+ * Paths prepare / agents use for git status. On rhdh product, include
+ * dynamic-plugins when that lockfile exists so a release-1.10 dual bump
  * lands in one commit/PR with the root yarn.lock.
  */
 function resolveStatusPaths(kind, parsed, repoRoot) {
   if (kind === LAYOUT_PLUGINS) {
-    return [`workspaces/${parsed.workspace}`];
+    return [('workspaces/' + parsed.workspace)];
   }
   if (kind === LAYOUT_RHDH_CORE && parsed.scope === 'product') {
     const paths = ['yarn.lock', 'package.json', 'packages', 'plugins'];

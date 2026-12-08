@@ -894,7 +894,7 @@ update_nvm_releases_readme() {
         -e "s|^NODE_HEADERS_VERSION=v[0-9].*|NODE_HEADERS_VERSION=${node_version}|" \
         "${readme}"
     # Example `node --version` output in the first code block.
-    sed -i -E "s/^v[0-9]+\\.[0-9]+\\.[0-9]+$/$(printf '%s' "${node_version}")/" "${readme}"
+    sed -i -E "s/^v[0-9]+\\.[0-9]+\\.[0-9]+$/${node_version}/" "${readme}"
     # Example podman run image tags follow the pinned builder FROM tag
     # (digest stripped) so the README matches builder.Containerfile.
     if [[ -n "${image}" ]]; then
@@ -1254,7 +1254,9 @@ update_plugin_catalog_node() {
     fi
 
     if [[ -n "${rhdh_src}" && -n "${rhdh_plain}" ]]; then
-        if [[ "$(printf '%s\n%s\n' "${node_plain}" "${rhdh_plain}" | sort -V | tail -n1)" == "${rhdh_plain}" ]]; then
+        local newest_plain
+        newest_plain=$(printf '%s\n%s\n' "${node_plain}" "${rhdh_plain}" | sort -V | tail -n1)
+        if [[ "${newest_plain}" == "${rhdh_plain}" ]]; then
             copy_nvm_tree "${rhdh_src}" "${repo_dir}"
             node_plain="${rhdh_plain}"
         else
@@ -1426,9 +1428,10 @@ go_mod_language_version() {
 # Return 0 if version $1 is greater than or equal to version $2.
 # Accepts optional "go" prefix. Empty operands are not greater-or-equal.
 go_version_gte() {
-    local left="${1#go}" right="${2#go}"
+    local left="${1#go}" right="${2#go}" newest
     [[ -n "${left}" && -n "${right}" ]] || return 1
-    [[ "$(printf '%s\n%s\n' "${left}" "${right}" | sort -V | tail -n1)" == "${left}" ]]
+    newest=$(printf '%s\n%s\n' "${left}" "${right}" | sort -V | tail -n1)
+    [[ "${newest}" == "${left}" ]]
 }
 
 # Normalize a Go version or pin ("1.26.4", "go1.26", "1.26") to "X.Y".
