@@ -1,4 +1,4 @@
-"""The five copies of the Jira custom-field IDs must agree with fields.md.
+"""The six copies of the Jira custom-field IDs must agree with fields.md.
 
 ADR-0006 accepts duplicating these IDs so a skill installs alone. The cost is a
 failure mode with no symptom: a stale copy reads a `customfield_*` key that is
@@ -46,8 +46,8 @@ def test_the_validator_checks_every_declared_copy():
     """A copy that moves or is renamed must fail loudly, not drop out of scope."""
     report = json.loads(run_validator("--json").stdout)
 
-    assert report["copiesChecked"] == 5, (
-        "COPY_PATHS no longer lists five copies. If a skill gained or lost its "
+    assert report["copiesChecked"] == 6, (
+        "COPY_PATHS no longer lists six copies. If a skill gained or lost its "
         "own field IDs, update the list and this expectation together."
     )
     assert report["documentedCount"] > 0, "No custom fields parsed from fields.md"
