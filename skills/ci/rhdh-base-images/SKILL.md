@@ -70,11 +70,10 @@ scripts/base-images-and-rpms.sh -b <main|release-X.Y> [--push|--dry-run] \
   skill only reads images and pushes bot branches.
 - Never pushes to protected branches — only to its own `chore/automated-*`
   PR/MR branches (see `/mutation-gate`).
-- `go.mod` bumps derive from the go-toolset image on `main` (the Renovate
-  `constraints.go` pin follows the `go` directive); the `.y` value never
-  moves on a `release-*` branch, where the `toolchain` directive is the only
-  `go.mod` line touched (see the Go invariants below).
-- The operator `go` directive and `godebug`/pin move on `main` only.
+- Two Go rules (see the Go invariants below): on `main` the go-toolset image
+  is the source of truth — `go`, `toolchain`, `godebug` and the Renovate
+  `constraints.go` pin are all derived from it; on `release-*` only the base
+  image and the `toolchain` directive are updated.
 
 ## Route
 
@@ -182,19 +181,14 @@ markers).
   toolchain; the authoritative policy is
   [rhdh-operator `docs/go-version-policy.md#tldr`](https://github.com/redhat-developer/rhdh-operator/blob/main/docs/go-version-policy.md#tldr).
   Scope: rhdh-operator `main` + `release-*`, rhdh-must-gather `main` +
-  `release-2.*` (must-gather `release-1.*` has no Go module). On `main` the
-  go-toolset image is the source of truth and everything else is derived from
-  it: `go`, `toolchain`, `godebug`, and the `constraints.go` pin in
-  `.github/renovate.json` move together in one commit. The pin only tells
-  Renovate which Go binary runs `go mod tidy`, so it is aligned on the `go`
-  directive — never the reverse: a stale pin is raised to the directive, and
-  a directive is never repaired down to the pin. On a `release-*` branch the
-  `toolchain` directive is the only `go.mod` line the skill touches, aligned
-  on the go-toolset image within the branch's frozen Go line (the newer of
-  the pin and the `go` directive); `go`, `godebug`, or pin changes there need
-  human case-by-case review. Never lower either to match an
-  older **image**; a newer pin already
-  present (for example from Renovate) is valid — leave it. After every edit,
+  `release-2.*` (must-gather `release-1.*` has no Go module). Two rules:
+  1. on `main`, the go-toolset image is the source of truth — `go`,
+     `toolchain`, `godebug`, and the `constraints.go` pin in
+     `.github/renovate.json` are all derived from it and move in one commit;
+  2. on `release-*`, only the base image and the `toolchain` directive are
+     updated, so the toolchain aligns with the image's Go; `go`, `godebug`,
+     and the pin are never changed by this skill.
+  Never lower `go` or `toolchain` to match an older image. After every edit,
   run `go mod tidy` with the Go from the go-toolset image that builds the
   branch, and commit `go.mod` + `go.sum` together (plus
   `.github/renovate.json` when the pin moved).

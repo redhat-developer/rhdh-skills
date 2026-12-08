@@ -1585,92 +1585,51 @@ update_operator_go_mod() {
     current_go=$(grep -E '^go ' go.mod 2>/dev/null | awk '{print $2}' || true)
     current_plain="${current_toolchain#go}"
 
-    # Never lower go.mod to match an older toolset image. A newer toolchain
-    # (for example from Renovate) is valid in Konflux local-toolchain mode.
-    # The go directive moves on main only; on a release branch the gap to the
-    # image is expected and only the toolchain directive follows the image.
-
-    # The Go line rules follow rhdh-operator docs/go-version-policy.md (see
-    # its TL;DR). On main the go-toolset image is the source of truth: the
-    # go directive tracks the image's Go and the Renovate pin
-    # (.github/renovate.json constraints.go, for example "1.26") is derived
-    # from it — a minor bump on main updates go, toolchain, godebug and the
-    # pin in the same commit, and a pin left behind by an earlier bump is
-    # raised to the directive, never the reverse: the script never repairs a
-    # directive down to the pin. On a release-* branch the go directive is
-    # frozen and the toolchain is the only go.mod line this script touches:
-    # it never crosses the Go line, the cap being the newer of the Renovate
-    # pin and the current go directive (RHIDP-18915); anything else (go,
-    # godebug, pin) is left for human case-by-case review. Hermeto resolves
-    # gomod dependencies against the branch's go line and rejects a
-    # newer-minor toolchain ("Required/recommended Go toolchain version 'x'
-    # is not supported yet"), and Renovate itself pins golang-version to
-    # patch updates within constraints.go. The cap also implements the
-    # exception path: when a security fix raises a release branch's go line
-    # (and the pin with it), later runs keep aligning the toolchain to patch
-    # releases of that new, larger line — otherwise the .y value never moves
-    # on a release branch.
-    local cap_line renovate_line
-    cap_line=$(go_version_minor_line "${current_go}")
-    renovate_line=$(go_version_minor_line "$(go_mod_renovate_go_line)")
-    if [[ -n "${renovate_line}" ]] && { [[ -z "${cap_line}" ]] || \
-        [[ "$(printf '%s\n%s\n' "${cap_line}" "${renovate_line}" | sort -V | tail -n1)" == "${renovate_line}" ]]; }; then
-        cap_line="${renovate_line}"
-    fi
-
+    # Two rules (rhdh-operator docs/go-version-policy.md):
+    # 1. main — the go-toolset image is the source of truth: go, toolchain,
+    #    godebug and the renovate pin are all derived from it, in one commit.
+    # 2. release-* — only the toolchain directive is updated, aligned with the
+    #    go version that ships with the go-toolset image; go, godebug and the
+    #    pin are never touched.
+    # Never lower go.mod to match an older image.
+    local expected_go="${current_go}"
     if go_directive_bump_allowed "${branch}"; then
         if [[ -z "${current_go}" ]] || ! go_version_gte "${current_go}" "${go_lang}"; then
             bump_go=1
+            expected_go="${go_lang}"
         fi
     elif [[ -n "${current_go}" ]] && ! go_version_gte "${current_go}" "${go_lang}"; then
-        log "Go toolchain: keeping go ${current_go} on ${branch} (go directive is main-only; toolchain only)"
+        log "Go toolchain: keeping go ${current_go} on ${branch} (go directive is main-only)"
     fi
 
-    local expected_go="${current_go}"
-    if [[ ${bump_go} -eq 1 ]]; then
-        expected_go="${go_lang}"
-    fi
-
-    # On main the toolchain follows the (possibly just-bumped) go directive;
-    # on a release branch it stays within the cap — the newer of the Renovate
-    # pin and the frozen go directive. Patch releases within the line are how
-    # the branch keeps standard-library security fixes; when the image's Go
-    # is a newer minor than the allowed line, keep the toolchain pin and let
-    # the Dockerfile FROM bump ship alone.
+    # The toolchain directive must align with the version of Go that ships
+    # with the go-toolset image; on release-* it stays on the frozen go
+    # directive's minor line.
     local toolchain_line="${expected_go}"
     if ! go_directive_bump_allowed "${branch}"; then
-        toolchain_line="${cap_line}"
+        toolchain_line=$(go_version_minor_line "${current_go}")
     fi
     if [[ -z "${current_plain}" ]] || ! go_version_gte "${current_plain}" "${go_full}"; then
         if go_version_same_minor "${toolchain_line}" "${go_full}"; then
             bump_toolchain=1
         else
-            log "Go toolchain: not bumping toolchain on ${branch} (image go${go_full} crosses the Go line ${toolchain_line}; the .y value never moves on a release branch; RHIDP-18915)"
+            log "Go toolchain: not bumping toolchain on ${branch} (image go${go_full} crosses the go ${toolchain_line} line)"
         fi
     fi
 
-    # On main the Renovate pin must equal the go directive's minor, so a minor
-    # bump includes .github/renovate.json constraints.go in the same commit.
-    # This also repairs a pin left behind by an earlier bump (go 1.27.0 + pin
-    # "1.26"). Release branches never edit the pin: Renovate reads it from
-    # the default branch only (go-version-policy.md TL;DR).
+    # main only: the renovate pin and godebug follow the go directive.
     local bump_pin=0
     if go_directive_bump_allowed "${branch}" && [[ -f .github/renovate.json ]]; then
         local wanted_line
         wanted_line=$(go_version_minor_line "${expected_go}")
-        if [[ -n "${wanted_line}" && "${renovate_line}" != "${wanted_line}" ]]; then
+        if [[ -n "${wanted_line}" ]] \
+            && "${wanted_line}" != "$(go_version_minor_line "$(go_mod_renovate_go_line)")"; then
             bump_pin=1
         fi
     fi
-
-    # On main the godebug pin must equal the go directive's minor, so it moves
-    # with it; a stale pin is repaired. Release branches never touch godebug.
     if go_directive_bump_allowed "${branch}"; then
-        local resulting_go="${current_go}" wanted_pin
-        if [[ ${bump_go} -eq 1 ]]; then
-            resulting_go="${go_lang}"
-        fi
-        wanted_pin=$(go_mod_godebug_default "${resulting_go}")
+        local wanted_pin
+        wanted_pin=$(go_mod_godebug_default "${expected_go}")
         if [[ -n "${wanted_pin}" && "$(go_mod_godebug_pin)" != "${wanted_pin}" ]]; then
             bump_godebug=1
         fi

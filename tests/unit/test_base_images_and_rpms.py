@@ -877,62 +877,32 @@ class TestBaseImagesAndRpmsScript:
         assert 'git config user.email "${RHDH_BOT_EMAIL}"' in script
         assert 'git config user.name "${RHDH_BOT_NAME}"' in script
 
-    def test_skill_forbids_go_toolchain_downgrade(self) -> None:
+    def test_skill_states_the_two_go_rules(self) -> None:
+        """1. main: the image is the source of truth. 2. release-*: only the
+        base image and the toolchain directive are updated (RHIDP-18915)."""
         skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
-        assert "Never lower either to match an" in skill
-        assert "older **image**" in skill
-        script = MAIN_SCRIPT.read_text(encoding="utf-8")
-        assert "will not downgrade" in script
-
-    def test_skill_caps_toolchain_at_renovate_go_pin(self) -> None:
-        """The toolchain never crosses the renovate go pin (RHIDP-18915)."""
-        skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
-        assert "`constraints.go`" in skill
-        assert "source of truth" in skill
-        assert "never the reverse" in skill
-        assert "only `go.mod` line the skill touches" in skill
-        assert "docs/go-version-policy.md#tldr" in skill
+        workflow = (SKILL_DIR / "references" / "update-base-images.md").read_text(encoding="utf-8")
         repos = (SKILL_DIR / "references" / "repos.md").read_text(encoding="utf-8")
         # repos.md owns facts + pointers; the rules live in the workflow.
         assert "rules in `references/update-base-images.md` → Go toolchain" in repos
-        workflow = (SKILL_DIR / "references" / "update-base-images.md").read_text(encoding="utf-8")
-        assert "Never bump `toolchain` across a Go minor" in workflow
-        assert "Go line — the go-toolset image is the source of truth on `main`" in workflow
-        assert "never repaired down to it" in workflow
-        assert "docs/go-version-policy.md#tldr" in workflow
+        for doc in (skill, workflow):
+            assert "Two rules" in doc
+            assert "the go-toolset image is the source of truth" in doc
+            assert "one commit" in doc
+            assert "only the base image and the `toolchain` directive" in doc
+            assert "never changed by this skill" in doc
+            assert "Never lower `go` or `toolchain` to match an older image" in doc
         script = MAIN_SCRIPT.read_text(encoding="utf-8")
-        assert "go_version_same_minor " in script
-        assert "$(go_mod_renovate_go_line)" in script
-        # The gates must sit inside the bump decision, not beside it.
-        decision = script.split("bump_toolchain=1", 1)[0]
-        assert "go_version_same_minor" in decision
-        assert "go_mod_renovate_go_line" in decision
-
-    def test_skill_never_repairs_go_down_to_the_renovate_pin(self) -> None:
-        """The image is the source of truth on main; the pin follows, never the
-        reverse (RHIDP-18915 review on rhdh-operator#4305)."""
-        script = MAIN_SCRIPT.read_text(encoding="utf-8")
+        assert "Two rules" in script
+        # main bumps carry the renovate pin in the same commit.
+        assert "write_renovate_go_pin " in script
+        assert "mod_paths+=(.github/renovate.json)" in script
+        # The automation never repairs a directive down to the renovate pin.
         assert "go_version_above_line" not in script
         assert "repairing go.mod" not in script
         assert "repair go.mod" not in script
-        skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
-        assert "never repaired down to the pin" in skill or "never the reverse" in skill
-
-    def test_skill_moves_renovate_pin_with_main_go_bumps(self) -> None:
-        """A .y bump on main carries the renovate pin in the same commit."""
-        skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
-        assert "move together in one commit" in skill
-        workflow = (SKILL_DIR / "references" / "update-base-images.md").read_text(encoding="utf-8")
-        assert "move together in one commit" in workflow
-        script = MAIN_SCRIPT.read_text(encoding="utf-8")
-        assert "write_renovate_go_pin " in script
-        assert "mod_paths+=(.github/renovate.json)" in script
-
-    def test_skill_documents_release_exception_path(self) -> None:
-        """An exception-raised release go line keeps receiving patch updates."""
-        workflow = (SKILL_DIR / "references" / "update-base-images.md").read_text(encoding="utf-8")
-        assert "when a security fix raises a release branch's go line (1.26 → 1.27.1" in workflow
-        assert "later weekly runs then align `toolchain` to patch releases" in workflow
+        # The toolchain stays on the branch's frozen go line on release-*.
+        assert "go_version_same_minor " in script
 
     def test_catalog_git_branch_for_maps_release_line(self) -> None:
         function = _extract_bash_function(MAIN_SCRIPT, "catalog_git_branch_for")
