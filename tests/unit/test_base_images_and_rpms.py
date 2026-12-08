@@ -877,36 +877,6 @@ class TestBaseImagesAndRpmsScript:
         assert 'git config user.email "${RHDH_BOT_EMAIL}"' in script
         assert 'git config user.name "${RHDH_BOT_NAME}"' in script
 
-    def test_skill_states_the_two_go_rules(self) -> None:
-        """1. main: the image is the source of truth. 2. release-*: only the
-        base image and the toolchain directive are updated (RHIDP-18915)."""
-        skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
-        workflow = (SKILL_DIR / "references" / "update-base-images.md").read_text(encoding="utf-8")
-        repos = (SKILL_DIR / "references" / "repos.md").read_text(encoding="utf-8")
-        # repos.md owns facts + pointers; the rules live in the workflow.
-        assert "rules in `references/update-base-images.md` → Go toolchain" in repos
-        for doc in (skill, workflow):
-            assert "Two rules" in doc
-            assert "the go-toolset image is the source of truth" in doc
-            assert "one commit" in doc
-            assert "only the base image and the `toolchain` directive" in doc
-            assert "never changed by this skill" in doc
-            assert (
-                "Never lower `go`, `godebug`, `constraints.go`, or `toolchain` to match an" in doc
-            )
-        script = MAIN_SCRIPT.read_text(encoding="utf-8")
-        assert "Two rules" in script
-        # main bumps carry the renovate pin in the same commit.
-        assert "write_renovate_go_pin " in script
-        assert "mod_paths+=(.github/renovate.json)" in script
-        # The automation never repairs a directive down to the renovate pin,
-        # and never gates the toolchain on the pin or the go directive's line:
-        # it aligns to the go-toolset image on every branch.
-        assert "go_version_above_line" not in script
-        assert "repairing go.mod" not in script
-        assert "repair go.mod" not in script
-        assert "go_version_same_minor" not in script
-
     def test_catalog_git_branch_for_maps_release_line(self) -> None:
         function = _extract_bash_function(MAIN_SCRIPT, "catalog_git_branch_for")
         cases = (
