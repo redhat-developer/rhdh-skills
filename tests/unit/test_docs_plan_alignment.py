@@ -385,8 +385,15 @@ class TestClassification:
         assert orphan["priority"] == "Critical"
         assert orphan["status"] == "To Do"
         assert orphan["parent_feature"] == "RHDHPLAN-99"
+        assert orphan["parent_summary"] == "Descoped feature"  # from the root walk
         assert orphan["url"] == f"{alignment.JIRA_BROWSE}RHIDP-102"
         assert orphan["fix_versions"] == ["2.2.0"]  # guaranteed by the query
+
+    def test_parent_summaries_come_from_the_plan_query(self):
+        report = build(fixture())
+        must = {r["key"]: r for r in report["must_have"]}
+        assert must["RHIDP-100"]["parent_feature"] == "RHDHPLAN-1"
+        assert must["RHIDP-100"]["parent_summary"] == "Feature one"
 
     def test_eng_team_candidates_are_not_a_backstop_signal(self):
         report = build(fixture())
@@ -502,6 +509,13 @@ class TestMarkdown:
         assert "RHIDP-97" in markdown  # unattributed child is named, not dropped
         assert "Must-have" in markdown
         assert "Nice-to-have" in markdown
+
+    def test_parent_column_sits_after_summary_and_carries_its_own(self):
+        markdown = alignment.render_markdown(build(fixture()))
+        header = "| Issue | Type | Priority | Status | Summary | Parent feature |"
+        assert header in markdown
+        # The orphan's parent cell names the descoped feature's summary.
+        assert f"[RHDHPLAN-99]({alignment.JIRA_BROWSE}RHDHPLAN-99) — Descoped feature" in markdown
 
     def test_carries_caveats_into_the_answer(self):
         report = build(fixture())

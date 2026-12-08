@@ -373,7 +373,12 @@ def root_feature(issue: dict, view: Callable[[str], dict | None], cache: dict[st
     return ""
 
 
-def row(issue: dict, parent: str = "", fix_versions: list[str] | None = None) -> dict:
+def row(
+    issue: dict,
+    parent: str = "",
+    fix_versions: list[str] | None = None,
+    parent_summary: str = "",
+) -> dict:
     """Flatten an issue into one report row."""
     key = str(get(issue, "key"))
     return {
@@ -386,6 +391,7 @@ def row(issue: dict, parent: str = "", fix_versions: list[str] | None = None) ->
         "labels": get(issue, "labels"),
         "fix_versions": fix_versions if fix_versions is not None else get(issue, "fix_versions"),
         "parent_feature": parent,
+        "parent_summary": parent_summary,
     }
 
 
@@ -437,6 +443,17 @@ def build_report(
         source="in_plan",
     )
     in_plan = {str(get(f, "key")) for f in features}
+
+    def summary_of(key: str) -> str:
+        """A Feature's summary: from the plan query, or the root-walk cache
+        for Features outside the plan (orphans attach to those)."""
+        if not key:
+            return ""
+        for f in features:
+            if str(get(f, "key")) == key:
+                return str(get(f, "summary"))
+        return str(get(cache.get(key) or {}, "summary"))
+
     doc_keys = {
         i["key"]
         for i in run(
@@ -495,7 +512,7 @@ def build_report(
                 {
                     "feature": row(feature, fix_versions=[fix_version]),
                     "docs_issues": sorted(
-                        (row(d, key) for d in open_docs),
+                        (row(d, key, parent_summary=summary_of(key)) for d in open_docs),
                         key=lambda r: priority_rank(r["priority"]),
                     ),
                 }
@@ -524,10 +541,12 @@ def build_report(
                 # example a docs sub-task); count it as in scope regardless.
                 pass
             else:
-                orphans.append(row(issue, root, fix_versions=[fix_version]))
+                orphans.append(
+                    row(issue, root, fix_versions=[fix_version], parent_summary=summary_of(root))
+                )
                 continue
         target = must_have if LABEL_MUST in get(issue, "labels") else nice_to_have
-        target.append(row(issue, root, fix_versions=[fix_version]))
+        target.append(row(issue, root, fix_versions=[fix_version], parent_summary=summary_of(root)))
 
     # Labeled docs issues under walked Features but without the fix version.
     labeled_fix_keys = {str(get(i, "key")) for i in labeled}
@@ -537,6 +556,7 @@ def build_report(
         row(
             viewed_missing.get(k) or next(i for i in subtrees[key_to_root[k]] if i["key"] == k),
             key_to_root[k],
+            parent_summary=summary_of(key_to_root[k]),
         )
         for k in missing
     ]
@@ -607,7 +627,7 @@ def _feature_table(rows: list[dict]) -> str:
 
 def _issue_table(rows: list[dict], *, parent: bool = False) -> str:
     header = (
-        "| Issue | Type | Priority | Status | Parent feature | Summary |"
+        "| Issue | Type | Priority | Status | Summary | Parent feature |"
         if parent
         else "| Issue | Type | Priority | Status | Summary |"
     )
@@ -618,14 +638,18 @@ def _issue_table(rows: list[dict], *, parent: bool = False) -> str:
             r["type"],
             r["priority"],
             r["status"],
+            r["summary"],
         ]
         if parent:
-            cells.append(
-                f"[{r['parent_feature']}]({JIRA_BROWSE}{r['parent_feature']})"
-                if r["parent_feature"]
-                else "—"
-            )
-        cells.append(r["summary"])
+            # The parent cell carries its own summary after the key link, so
+            # the issue's Summary column and the parent's stay distinct.
+            if r["parent_feature"]:
+                parent_text = f"[{r['parent_feature']}]({JIRA_BROWSE}{r['parent_feature']})"
+                if r.get("parent_summary"):
+                    parent_text += f" — {r['parent_summary']}"
+                cells.append(parent_text)
+            else:
+                cells.append("—")
         lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines)
 
