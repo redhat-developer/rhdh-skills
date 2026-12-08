@@ -26,6 +26,6 @@ jobs:
       # here would fail every PR on preexisting findings. Flip back to
       # strict once the library is clean.
       enforcement-mode: advisory
-      security-baselines: false
+      security-baselines: true
       scan-mode: auto
       llm: false

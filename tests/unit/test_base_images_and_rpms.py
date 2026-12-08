@@ -323,58 +323,49 @@ class TestBaseImagesAndRpmsScript:
         assert result.returncode == 0, result.stderr
         assert result.stdout == ""
 
-    def test_node_version_from_image_surfaces_runtime_stderr(self, tmp_path: Path) -> None:
-        """A failing container runtime must say why, not fail silently (RHIDP-18915)."""
+    def test_node_version_from_image_fails_when_extraction_fails(self, tmp_path: Path) -> None:
+        """A failed image extraction returns nonzero; callers warn (RHIDP-18915)."""
         function = _extract_bash_function(MAIN_SCRIPT, "node_version_from_image")
-        stub = tmp_path / "podman"
-        stub.write_text(
-            "#!/usr/bin/env bash\necho 'pasta layer failed: no /dev/net/tun' >&2\nexit 1\n",
-            encoding="utf-8",
-        )
-        stub.chmod(0o755)
         result = subprocess.run(
             [
                 "bash",
                 "-c",
-                "node_version_from_image_rpmdb() { return 1; }\n"
-                f'warn() {{ echo "[WARN] $*" >&2; }}\n{function}\n'
+                "image_extract_paths() { return 1; }\n"
+                f"{function}\n"
                 "node_version_from_image registry.example.com/ubi10/nodejs-24:10.3",
             ],
             capture_output=True,
             text=True,
             check=False,
-            env={**_clean_rhdh_env(), "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"},
+            env=_clean_rhdh_env(),
         )
-        assert result.returncode == 0, result.stderr
+        assert result.returncode == 1
         assert result.stdout == ""
-        assert "[WARN]" in result.stderr
-        assert "pasta layer failed" in result.stderr
-        assert "nodejs-24:10.3" in result.stderr
 
     def test_node_version_from_image_returns_version(self, tmp_path: Path) -> None:
+        """The version is grepped from the image's node binaries."""
         function = _extract_bash_function(MAIN_SCRIPT, "node_version_from_image")
-        stub = tmp_path / "podman"
-        stub.write_text(
-            "#!/usr/bin/env bash\necho 'v24.22.1'\n",
-            encoding="utf-8",
-        )
-        stub.chmod(0o755)
         result = subprocess.run(
             [
                 "bash",
                 "-c",
-                "node_version_from_image_rpmdb() { return 1; }\n"
-                f'warn() {{ echo "[WARN] $*" >&2; }}\n{function}\n'
+                "image_extract_paths() {\n"
+                "  d=$(mktemp -d)\n"
+                '  mkdir -p "$d/usr/bin" "$d/usr/lib64"\n'
+                "  printf 'node-v24.22.3\\n' > \"$d/usr/bin/node24\"\n"
+                "  printf 'libnode.so node-v24.22.3\\n' > \"$d/usr/lib64/libnode.so.124\"\n"
+                '  echo "$d"\n'
+                "}\n"
+                f"{function}\n"
                 "node_version_from_image registry.example.com/ubi10/nodejs-24:10.3",
             ],
             capture_output=True,
             text=True,
             check=False,
-            env={**_clean_rhdh_env(), "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"},
+            env=_clean_rhdh_env(),
         )
         assert result.returncode == 0, result.stderr
-        assert result.stdout == "v24.22.1"
-        assert result.stderr == ""
+        assert result.stdout == "v24.22.3\n"
 
     def test_update_nvm_releases_readme_rewrites_example_image_tags(self, tmp_path: Path) -> None:
         """README example podman run tags must follow the pinned builder FROM (RHIDP-18915)."""
@@ -878,6 +869,13 @@ class TestBaseImagesAndRpmsScript:
             'commit_push_paths "${branch}" "chore: update rpms.lock.yaml [skip-build]" rpms.lock.yaml rpms.in.yaml'
             in script
         )
+
+    def test_bot_identity_is_env_driven(self) -> None:
+        """No hardcoded bot mailbox in the skill (SkillEvaluator PII check)."""
+        script = MAIN_SCRIPT.read_text(encoding="utf-8")
+        assert "rhdh-bot@redhat.com" not in script
+        assert 'git config user.email "${RHDH_BOT_EMAIL}"' in script
+        assert 'git config user.name "${RHDH_BOT_NAME}"' in script
 
     def test_skill_forbids_go_toolchain_downgrade(self) -> None:
         skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
@@ -1525,12 +1523,15 @@ class TestGoDirectiveReleaseBranchScope:
         function = _extract_bash_function(MAIN_SCRIPT, "update_operator_go_mod")
         assert 'local expected_go="${current_go}"' in function
         assert 'expected_go="${go_lang}"' in function
-        assert function.index("expected_go") < function.index('go_mod_tidy "${image}"')
+        # The main flow computes expected_go before its tidy call (the repair
+        # path has its own earlier tidy with target_go).
+        main_tidy = function.rindex("go mod tidy failed; restoring")
+        assert function.index('local expected_go="${current_go}"') < main_tidy
 
     def test_tidy_runs_in_the_toolset_image(self) -> None:
         function = _extract_bash_function(MAIN_SCRIPT, "go_mod_tidy_once")
-        assert "--entrypoint go" in function
-        assert "mod tidy" in function
+        assert '"${goroot}/bin/go" mod tidy' in function
+        assert "GOTOOLCHAIN=local" in function
 
     def test_go_mod_tidy_retries_transient_failures(self) -> None:
         """A proxy hiccup on the first attempts must not cost the bump."""
