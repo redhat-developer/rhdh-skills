@@ -122,12 +122,19 @@ function escapeMarkdownCell(value) {
     .replace(/\n/g, ' ');
 }
 
-function printMarkdownTable(headers, rows) {
-  console.log('| ' + headers.join(' | ') + ' |');
-  console.log('| ' + headers.map(() => '---').join(' | ') + ' |');
+function markdownTable(headers, rows) {
+  const lines = [
+    '| ' + headers.join(' | ') + ' |',
+    '| ' + headers.map(() => '---').join(' | ') + ' |',
+  ];
   for (const row of rows) {
-    console.log('| ' + row.map(escapeMarkdownCell).join(' | ') + ' |');
+    lines.push('| ' + row.map(escapeMarkdownCell).join(' | ') + ' |');
   }
+  return lines.join('\n');
+}
+
+function printMarkdownTable(headers, rows) {
+  console.log(markdownTable(headers, rows));
 }
 
 function versionsCell(versions) {
@@ -258,14 +265,57 @@ function partialTableRows(rows, semver) {
   ]);
 }
 
-function printSection(heading, headers, rows) {
-  console.log('## ' + heading);
-  console.log('');
+function sectionMarkdown(heading, headers, rows) {
   if (!rows.length) {
-    console.log('None.');
-    return;
+    return '## ' + heading + '\n\nNone.';
   }
-  printMarkdownTable(headers, rows);
+  return '## ' + heading + '\n\n' + markdownTable(headers, rows);
+}
+
+function printSection(heading, headers, rows) {
+  console.log(sectionMarkdown(heading, headers, rows));
+}
+
+/**
+ * Build the Fully fixed / Partial leftovers / Unchanged markdown body for tests
+ * and callers that do not want to spawn the CLI.
+ *
+ * @param {{ results?: object[] }} output
+ * @param {object | null} semver
+ * @returns {string}
+ */
+export function formatBumpPrBody(output, semver = null) {
+  const rows = (output.results || [])
+    .filter(row => row.status !== 'skipped' && row.status !== 'dry-run')
+    .map(row => ({
+      ...row,
+      alerts: compactAlerts(row.alerts),
+    }));
+  const fullyFixed = rows.filter(row => isFullyFixed(row, semver));
+  const partial = rows.filter(row => isPartialLeftover(row, semver));
+  const unchanged = rows.filter(row => isUnchangedLeftover(row, semver));
+  return [
+    sectionMarkdown(
+      'Fully fixed',
+      ['package', 'before', 'after', 'CVEs cleared'],
+      fullyFixed.map(row => [
+        row.package,
+        versionsCell(row.versionsBefore),
+        versionsCell(row.versionsAfter),
+        cvesClearedCell(row),
+      ]),
+    ),
+    sectionMarkdown(
+      'Partial leftovers',
+      ['package', 'before', 'after', 'remaining', 'CVEs remaining'],
+      partialTableRows(partial, semver),
+    ),
+    sectionMarkdown(
+      'Unchanged',
+      ['package', 'before', 'after', 'remaining'],
+      leftoverTableRows(unchanged, semver),
+    ),
+  ].join('\n\n');
 }
 
 async function main() {

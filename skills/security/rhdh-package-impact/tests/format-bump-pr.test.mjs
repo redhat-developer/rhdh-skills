@@ -1,19 +1,18 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const scripts = resolve(dirname(fileURLToPath(import.meta.url)), '../scripts');
-const formatScript = resolve(scripts, 'format-bump-pr.js');
 const { advisoriesStillOpen } = await import(
   resolve(scripts, 'cve-version-status.js')
 );
+const { formatBumpPrBody } = await import(resolve(scripts, 'format-bump-pr.js'));
 
 function makeSemver() {
   const coerce = v => {
     const m = String(v).match(/^(\d+)\.(\d+)\.(\d+)/);
-    return m ? { version: `${m[1]}.${m[2]}.${m[3]}` } : null;
+    return m ? { version: m[1] + '.' + m[2] + '.' + m[3] } : null;
   };
   const parts = v => coerce(v).version.split('.').map(Number);
   const cmp = (a, b) => {
@@ -47,18 +46,9 @@ function makeSemver() {
   };
 }
 
-function formatBody(payload) {
-  const result = spawnSync(process.execPath, [formatScript], {
-    input: JSON.stringify(payload),
-    encoding: 'utf8',
-  });
-  assert.equal(result.status, 0, result.stderr);
-  return result.stdout;
-}
-
 function section(body, heading) {
   const match = body.match(
-    new RegExp(`## ${heading}\\n([\\s\\S]*?)(?=\\n## |$)`),
+    new RegExp('## ' + heading + '\\n([\\s\\S]*?)(?=\\n## |$)'),
   );
   return match ? match[1] : '';
 }
@@ -101,7 +91,9 @@ describe('advisoriesStillOpen', () => {
 
 describe('format-bump-pr Partial leftovers', () => {
   it('prints still-open CVE ids on the partial row and leaves other tables alone', () => {
-    const body = formatBody({
+    // Omit semver (same as CLI when repoRoot is absent) so the formatter uses
+    // the bump JSON's cvesRemaining / openCves fields.
+    const body = formatBumpPrBody({
       workspace: 'orchestrator',
       results: [
         {
@@ -165,7 +157,7 @@ describe('format-bump-pr Partial leftovers', () => {
   });
 
   it('prints a dash when a partial row has no advisory id', () => {
-    const body = formatBody({
+    const body = formatBumpPrBody({
       workspace: 'orchestrator',
       results: [
         {
