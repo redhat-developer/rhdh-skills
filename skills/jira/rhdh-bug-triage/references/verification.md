@@ -10,8 +10,8 @@ In the source checkout run `uv run pytest`, `uv run ruff check .` and
 `uv run ruff format --check .`. Verify installed-skill links and regenerated
 catalog routing too. A prose-only change must preserve the CLI/schema contracts,
 not an exact incidental heading or sentence. The
-[workflow](../workflows/triage-aged-bugs.md) owns runnable end-to-end commands;
-the [schema](report-schema.md) owns fields and migration.
+the step-by-step workflow owns runnable end-to-end commands;
+the schema owns fields and migration.
 
 ## Known-answer and hard-negative matrix
 
@@ -76,7 +76,7 @@ release-record read occurred.
    End-to-end agent review must also confirm no remote writer or cluster mutation
    is invoked outside the workflow's gated delivery step.
 7. Verify general diagnosis follows the owning
-   [bug-verification loop](bug-verification.md) for every bug type. Verify
+   bug-verification loop for every bug type. Verify
    `/rhdh-context`, `/rhdh-jira-api`, `/rhdh-forge` and any available inspection-only
    specialist assistance are actually used as needed, and `/prose-editing` runs
    once on the final draft batch before preview.

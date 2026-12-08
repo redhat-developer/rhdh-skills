@@ -87,7 +87,7 @@ Optional assessment block:
 Structural checks reject unsupported positive states; humans must still read
 the artifacts. These fields never replace whole-report coverage, exact reviewed
 release incorporation, customer screening or two independent closure reviews.
-See the [assessment schema](report-schema.md) for production proof fields.
+See the assessment schema for production proof fields.
 
 ## Read-only repository diagnosis
 
@@ -110,7 +110,7 @@ evidence, not durable truth. Recheck on release, source/artifact, dependency,
 configuration, linked evidence, policy or comparison-list changes. There is no automatic
 verdict reuse or private backlog ledger in the implementation repository.
 
-Use [verification acquisition](verification-acquisition.md) to make actual source,
+Use verification acquisition to make actual source,
 diff, ancestry and exact release-artifact metadata reads part of the runnable
 workflow, not an unrecorded manual exercise. Acquisition still needs semantic
 inspection; source identity is not acceptance coverage.

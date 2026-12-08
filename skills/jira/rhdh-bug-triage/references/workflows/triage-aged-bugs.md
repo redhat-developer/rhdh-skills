@@ -102,7 +102,7 @@ diffs, and check what release a fix really shipped in. Search the bug key,
 the keys it links to, the symptoms, and the promising candidates from the
 list. Read the URLs hidden inside links and inline cards too. Finding
 nothing does not prove there is no fix. See
-[evidence sources](../references/evidence-sources.md).
+[evidence sources](../evidence-sources.md).
 
 Then give each investigator its own small file, instead of the whole export:
 
@@ -127,7 +127,7 @@ code is written:
 - Rebuild the failure from the report and discussion, then trace it in the
   release's own sources. Record the method, outcome, exact release and links
   in `validation` — or state exactly what is still unknown.
-- Follow [bug verification](../references/bug-verification.md) for every kind
+- Follow [bug verification](../bug-verification.md) for every kind
   of bug: frontend, backend, configuration, docs, dependencies, installation.
   Record the checks in `investigation`. For each new assessment, set
   `investigation.classification` with `kind`, `basis`, and an evidence `ref`.
@@ -205,7 +205,7 @@ inputs, which hashes, which code, and `writes: []`).
 
 To make the source citations tamper-evident, write a read plan first (which
 sources, which checks — see
-[verification acquisition](../references/verification-acquisition.md)), run
+[verification acquisition](../verification-acquisition.md)), run
 `python3 scripts/triage.py verify --plan verification-plan.json --out
 verification`, read what came back, and add `--verification verification` to
 `run`. This step makes network reads and hashes them; it runs no code and
@@ -243,6 +243,63 @@ as "Proposed Team: …; components: …." for every stage. Delivery applies it
 through `/rhdh-jira-update`, which fills only the fields that are still
 missing; a dry-run or read-only run leaves it as a recorded proposal.
 
+## Harvest the run metrics
+
+Run this the same day the run finishes: the harness store prunes per-call
+detail after roughly a week, and a late harvest silently loses it.
+
+```bash
+python3 scripts/triage.py metrics --run review
+```
+
+The harvest is read-only and never blocks triage: a bug that cannot be
+harvested is recorded as an error in the rollup and the rest still write. It
+writes one receipt per bug under `01-triage/audit/metrics/<KEY>.json`, a
+sanitized copy named `<KEY>-triage-metrics.json` for Jira
+attachment — the name is stable per bug, so a re-harvest overwrites the
+local copy rather than adding another file, and delivery skips a bug
+whose receipt is already attached — and the batch rollup
+`01-triage/audit/metrics.json`. Timings,
+turns, tokens and every tool call come from the harness store; verdict,
+verification and the estimate block come from `packets.json`. The receipt
+schema is documented in [report schema](../report-schema.md).
+
+Two ledger lines make the receipts trustworthy, and both are one append
+each — the only cost the harvest adds to a live run:
+
+- when the orchestrator spawns an investigator, append
+  `{"event": "bug.start", "key": "RHDHBUGS-3050", "session": "ses_…"}`
+  to `01-triage/audit/metrics/ledger.jsonl`, so the receipt resolves its
+  sessions by record instead of by session-title convention;
+- when a composed skill (for example `/rhdh-context`) returns, append
+  `{"event": "skill.end", "skill": "rhdh-context", "session": "ses_…"}`,
+  which upgrades that skill's attribution from a bounded segment to a
+  measured one.
+
+Without a ledger the harvest falls back to matching session titles
+(`Investigate <KEY>`, `Retry <KEY>`) and marks the receipt
+`recordSource: "heuristic-title-match"`.
+
+The `Triage metrics:` footer pointer and the Jira attachment are on by
+default (`ATTACH_METRICS_RECEIPT` in `scripts/bugtriage/comments.py`); the
+footer renders the pointer only when the sanitized receipt is attached, so
+a draft never references a file the ticket does not carry. At delivery
+time, after posting the ADF comment, attach each bug's sanitized receipt
+and verify it landed:
+
+```bash
+JIRA_SITE=stage-redhat.atlassian.net JIRA_EMAIL=you@example.com \
+JIRA_API_TOKEN=… python3 scripts/triage.py metrics --run review --attach
+```
+
+The upload uses `POST /rest/api/3/issue/KEY/attachments` (acli has no
+attachment upload command), reads the issue back to confirm the filename,
+and records every verified write in `01-triage/audit/delivery.json`.
+Credentials come from the environment or `--site/--email/--token-file`;
+the harvest itself never reads secrets. If the comment was already posted
+without the pointer, update that comment in place rather than posting
+again — the repeat-suppression marker matches both footer forms.
+
 ## Scoring against known answers
 
 ```bash
@@ -251,7 +308,7 @@ python3 scripts/triage.py evaluate --packets review/01-triage/audit/packets.json
 ```
 
 Use bugs whose answers were established independently (see
-[verification](../references/verification.md)). Report wrong "still valid"
+[verification](../verification.md)). Report wrong "still valid"
 calls as readily as wrong close recommendations. A good score on one run
 certifies nothing about accuracy in general, and never certifies unattended
 delivery or closure.
