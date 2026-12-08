@@ -20,6 +20,7 @@ import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 RENDERER = PROJECT_ROOT / "skills" / "meta" / "ask-rhdh" / "scripts" / "render_routes.py"
+ROUTES_MD = RENDERER.parent.parent / "references" / "routes.md"
 
 
 def load_renderer():
@@ -60,7 +61,7 @@ def test_the_renderer_can_read_its_inputs():
     """
     assert check_exit_code() != 2, (
         f"render_routes.py could not read its inputs. Check that CATALOG_PATH "
-        f"still resolves and that {RENDERER.parent.parent / 'SKILL.md'} keeps its "
+        f"still resolves and that {ROUTES_MD} keeps its "
         f"BEGIN/END GENERATED ROUTES markers."
     )
 

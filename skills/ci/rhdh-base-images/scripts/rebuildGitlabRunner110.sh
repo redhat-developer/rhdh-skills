@@ -5,7 +5,7 @@
 # available under the terms of the Eclipse Public License 2.0
 # which is available at https://www.eclipse.org/legal/epl-2.0/
 #
-# SPDX-License-Identifier: EPL-2.0
+# SPDX-License-Identifier: Apache-2.0
 #
 # Rebuild quay.io/rhdh/gitlab-runner for the RHDH 1.10 stream ONLY, from the
 # published plugin-catalog-builder-rhel9 image, and re-pin .gitlab-ci.yml.

@@ -9,38 +9,75 @@ description: >-
   skill needs a shared opener. Not for plugin changeset publish
   (/rhdh-pr-create) and not a replacement for midstream createPR.sh inside
   updateBaseImages.sh.
-compatibility: "bash, git, jq, curl; gh for GitHub; PRIVATE_TOKEN for GitLab CEE (falls back to the glab keyring login for the host); JIRA_API_TOKEN when linking."
+compatibility: "bash, git, jq, curl; gh for GitHub; PRIVATE_TOKEN for GitLab CEE (falls back to the host's stored glab login); JIRA_API_TOKEN when linking."
+metadata:
+  author: Red Hat Developer Hub
+  tags:
+    - ci
+    - github
+    - gitlab
+    - pull-request
+    - merge-request
+    - jira
+allowed-tools: Bash(git:*) Bash(gh:*) Bash(glab:*) Bash(curl:*) Bash(jq:*)
+permissions:
+  - network
+  - env
 ---
 
 # RHDH PR / MR opener
 
-Shared script for push + open. Caller owns the commit and `/mutation-gate`
-approval when an agent is driving. Weekly bots may call the script unattended.
+## Purpose
 
-## Boundaries
+Push a topic branch and open a GitHub pull request or GitLab CEE merge request
+for CI and agent automation: validate the AI/tool attribution trailer, add a
+linked Jira issue to the description when one is given, and link Jira via
+`/rhdh-jira-link` after opening. The caller owns the commit and the
+`/mutation-gate` approval when an agent is driving; weekly bots may call the
+script unattended.
 
-- **Not** `/rhdh-pr-create` (plugin changesets, recordings, monorepo publish).
-- Links a known Jira key via `/rhdh-jira-link` after opening; never invent
-  one. Unattended Jira-less automation (e.g. the weekly-maintenance yarn bump)
-  may open without an issue key, with attribution only.
-- **Requires** an attribution trailer on the commit and in the description. The
-  payload is open: name the tool, then add only the agent, model, provider and
-  thinking level that are actually known.
-- Midstream `createPR.sh` (distgit) stays for `updateBaseImages.sh` until a later migration.
-- **Always opens rebased to the tip.** Before pushing, the script fetches the
-  remote topic branch (when it exists) and the target branch — from `origin`,
-  or from an `upstream` remote when origin is a fork that lacks the target —
-  rebases onto both, and refuses to push a HEAD that is still behind the base
-  tip. A rebase that rewrites an already-pushed topic branch is followed by a
-  single named `--force-with-lease` push; a first push stays a normal
-  `git push -u`. A conflicted rebase aborts and fails loudly rather than
-  opening a behind-the-base PR/MR.
+Not this skill: plugin changeset publish (`/rhdh-pr-create`), and the midstream
+dist-git PR flow that updateBaseImages.sh drives (stays there until a later
+migration).
+
+## Instructions
+
+1. Resolve `SKILL_DIR` to this skill directory (where SKILL.md lives).
+2. Add an `Assisted-By:` trailer to the commit naming what produced the change
+   (see [Attribution](#attribution)).
+3. Resolve the Jira key from the conversation when one is tracked, and pass it;
+   never invent one.
+4. Follow `/mutation-gate` for push + open (+ Jira link when an issue is passed).
+5. Invoke this skill by name (or run the script path when already inside a
+   skill clone), passing `--attribution` and `--issue` when one is tracked.
+   Run [scripts/create-pr-mr.sh](scripts/create-pr-mr.sh) through the
+   harness's `run_script`/Bash tool with the flags from [Script](#script).
+6. Report the `url:` line from the script output.
+
+## Prerequisites
+
+- `bash`, `git`, `jq`, `curl` on PATH.
+- GitHub: `gh` authenticated, or `GITHUB_TOKEN` in the environment.
+- GitLab CEE: `PRIVATE_API_TOKEN` or `PRIVATE_TOKEN` in the environment, or an
+  authenticated `glab` login for the host.
+- Jira linking (only when `--issue` is passed): `JIRA_API_TOKEN` and
+  `JIRA_EMAIL` in the environment.
+- A topic branch whose latest commit carries an attribution trailer, and a
+  body file (or `--body`) for the description.
+
+## Scripts
+
+| Script | Purpose |
+| --- | --- |
+| [scripts/create-pr-mr.sh](scripts/create-pr-mr.sh) | Push the topic branch rebased to the tip and open the PR/MR; verify the attribution trailer; add Jira metadata and link when `--issue` is given. |
+| [tests/smoke.sh](tests/smoke.sh) | Offline smoke tests: `bash -n`, shellcheck, dry-run flag handling, attribution and Jira-link resolution in both pack layouts. |
 
 ## Script
 
+Run [scripts/create-pr-mr.sh](scripts/create-pr-mr.sh):
+
 ```bash
-SKILL=<this skill's directory>
-"$SKILL/scripts/create-pr-mr.sh" \
+"$SKILL_DIR/scripts/create-pr-mr.sh" \
   --cwd /path/to/checkout \
   --base main \
   --head chore/my-topic \
@@ -52,15 +89,30 @@ SKILL=<this skill's directory>
   [--dry-run]
 ```
 
-Default is `--no-open` (no browser). Pass `--open` only for interactive agent runs.
-`GITLAB_PIPELINE=true` forces no browser.
+Default is `--no-open` (no browser). Pass `--open` only for interactive agent
+runs. `GITLAB_PIPELINE=true` forces no browser.
 
-The script appends ` [<base>]` to `--title` when that suffix is missing, including
-for `main` (`chore: short summary` becomes `chore: short summary [main]`). A
-title that already ends with the base branch is left as-is.
+The script appends ` [<base>]` to `--title` when that suffix is missing,
+including for `main` (`chore: short summary` becomes
+`chore: short summary [main]`). A title that already ends with the base branch
+is left as-is.
 
-Resolve the `--attribution` value from the current work, filling in whatever is
-known and stopping there:
+Before pushing, the script verifies that the latest commit carries an
+attribution trailer, always opens rebased to the tip — it fetches the remote
+topic branch and the target branch from `origin` (or `upstream` when origin is
+a fork), rebases onto both, and refuses to push a HEAD still behind the base
+tip — and after a rebase that rewrote an already-pushed branch it makes a
+single lease-pinned push; a first push stays a normal `git push -u`. A
+conflicted rebase aborts and fails loudly.
+
+GitLab MRs set `remove_source_branch: true` so merging deletes the topic
+branch. Stdout includes `url: …`. Exit 0 if a PR/MR already exists for
+`--head`.
+
+## Attribution
+
+Resolve the `--attribution` value from the current work, filling in whatever
+is known and stopping there:
 
 | Known | Value |
 | --- | --- |
@@ -76,22 +128,17 @@ known and stopping there:
   `Unknown AI`, no invented version numbers, no borrowed IDE name.
 - If `--attribution` is omitted, the script falls back to `PI_MODEL` and
   `PI_REASONING_LEVEL` (`pi (<model>, thinking: <level>)`) before failing.
-- The trailer key written is `Assisted-By:`; `Generated-by:` is accepted on read,
-  so older callers and existing commits keep working. A value that already starts
-  with either key is used verbatim.
+- The trailer key written is `Assisted-By:`; `Generated-by:` is accepted on
+  read, so older callers and existing commits keep working. A value that
+  already starts with either key is used verbatim.
 - `--assisted-by` and `RHDH_ASSISTED_BY` remain accepted as aliases of
   `--attribution` and `RHDH_ATTRIBUTION`.
 
-Before pushing, the script verifies that the latest commit carries an attribution
-trailer. Any payload satisfies it — the commit trailer and the `--attribution`
-value do not have to match, so a caller can pass less detail than the commit has.
-The script adds the resolved line (when the description has none) and
+The commit trailer and the `--attribution` value do not have to match, so a
+caller can pass less detail than the commit has. The script adds the resolved
+line (when the description has none) and
 `Related Jira: [KEY](https://redhat.atlassian.net/browse/KEY)` to the PR/MR
 description.
-
-GitLab MRs set `remove_source_branch: true` so merging deletes the topic branch.
-
-Stdout includes `url: …`. Exit 0 if a PR/MR already exists for `--head`.
 
 ## Jira
 
@@ -102,29 +149,36 @@ Stdout includes `url: …`. Exit 0 if a PR/MR already exists for `--head`.
 | No issue given | Open with attribution only; skip the `Related Jira:` line and backlink (Jira-less automation, e.g. the GitLab weekly-maintenance yarn bump). |
 
 Override the link scripts directory with `RHDH_JIRA_LINK_SCRIPTS` when the
-sibling skill is not next to this one in the pack checkout.
-
-## Agents
-
-1. Resolve the most specific available attribution from the table above — fill
-   in what you know, stop at the tool name — and add that `Assisted-By:`
-   trailer to the commit.
-2. Resolve the Jira key from the conversation when one is tracked, and pass it;
-   never invent one, and never turn a plain issue key in the description into an
-   unlinked label.
-3. Follow `/mutation-gate` for push + open (+ Jira link when an issue is passed).
-4. Invoke `/rhdh-pr-mr` by name (or run the script path when already inside a
-   skill clone), passing `--attribution` and `--issue` when one is tracked.
-5. Report the `url:` line.
+sibling skill is not next to this one in the pack checkout. The default
+resolves both the repo checkout layout and the flat installed pack.
 
 ## Tests
 
+[tests/smoke.sh](tests/smoke.sh) runs `bash -n`, shellcheck, and dry-run cases
+with no network:
+
 ```bash
-bash -n "$SKILL/scripts/create-pr-mr.sh"
-shellcheck --severity=warning "$SKILL/scripts/create-pr-mr.sh"
-"$SKILL/scripts/create-pr-mr.sh" --help
-"$SKILL/tests/smoke.sh"
+bash tests/smoke.sh
 ```
+
+## Troubleshooting
+
+- `missing attribution` — the latest commit has no `Assisted-By:`/`Generated-by:`
+  trailer; amend the commit message or pass `--attribution`.
+- `refuses to push ... behind` — the rebase onto the base tip did not land;
+  rebase manually, resolve, and re-run.
+- `[WARN] rhdh-jira-link script missing` — the sibling skill was not found next
+  to this one; set `RHDH_JIRA_LINK_SCRIPTS` to its scripts directory.
+- `[WARN] JIRA_API_TOKEN unset` — the PR/MR still opens; the Jira backlink is
+  skipped. Re-run the linker with the token set.
+
+## Limitations
+
+- One PR/MR per `--head` branch; an existing PR/MR for the branch is reused,
+  not updated beyond the description metadata.
+- No fork-PR authoring: pushes go to `origin` (or `upstream` when origin is a
+  fork that lacks the target branch).
+- Jira linking covers one `--issue` key per run.
 
 ## Completion
 

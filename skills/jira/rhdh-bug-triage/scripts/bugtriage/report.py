@@ -93,7 +93,7 @@ def render_report(
         f"- Comparisons with other bugs that the evidence supports: {sum(c.get('relationship') == 'duplicate_supported' for p in packets for c in p.comparisons)}. Fixes fully verified in their stated scope: {sum(p.fix_evidence.get('state') == 'verified_for_stated_scope' for p in packets)}. Partial fixes: {sum(p.fix_evidence.get('state') == 'partial_fix_supported' for p in packets)}. None of these are closures.",
         f"- Investigations finished: {investigations['completed']}; stopped at a missing check: {investigations['blocked']}. A stopped check is not a finished one.",
         f"- What the checks found: passed {outcomes['requirements_satisfied_in_stated_scope']}, failed {outcomes['requirement_violated']}, not settled {outcomes['not_determined']}. This only covers the scope each investigator looked at.",
-        f"- Reviewed: {len(packets)} bugs ({control_count} of them control bugs with known answers). Scope: open, untriaged bugs.",
+        f"- Reviewed: {len(packets)} bugs ({control_count} of them control bugs with known answers). Scope: open, untriaged bugs opted in with the `rhdh-auto-triage-candidate` label.",
         f"- Bugs searched for duplicates and fixes: {backlog_size}. Release under review: {current_release}.",
         f"- Proof of that release: {release_evidence or 'not supplied'}.",
         f"- Picked {coverage.get('selectedIssues', len(packets))} of {coverage.get('eligibleIssues', 'unknown')} eligible bugs; {len(excluded)} were excluded, with reasons in audit/selection.json.",

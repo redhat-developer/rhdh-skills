@@ -109,12 +109,12 @@ Definitive `still_valid` needs cited `persists` validation. Definitive
 scope-removal reason. Open status, age, silence, old affects versions, empty
 fixVersions and no PR match support neither conclusion. Distinguish "not found
 in the list we searched" from "it does not exist". See the
-[rubric](verdicts.md) for decision gates.
+rubric for decision gates.
 
 ## Citation quality and conflicts
 
 Each evidence item has `type`, `ref`, `why` and `strength`, as defined in the
-[schema](report-schema.md). References are real HTTPS URLs or Jira keys; bare
+schema. References are real HTTPS URLs or Jira keys; bare
 SHAs and local pseudo-links cannot carry definitive proof. Cite immutable
 release-specific file/commit URLs where available, and explain the inference
 in `why`. A link count is not causal validation.

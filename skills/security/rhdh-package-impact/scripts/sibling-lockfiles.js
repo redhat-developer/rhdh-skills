@@ -30,7 +30,7 @@ import { dualLockfilePaths } from './release-1.10-dual-lockfile.js';
 export function resolvedVersionsFromLockfile(lockfileText, packageName) {
   const escaped = String(packageName).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const blockRe = new RegExp(
-    `(?:^|\\n)(?:"?${escaped}@[^:\\n]+"?(?:,\\s*"?${escaped}@[^:\\n]+"?)*:)([\\s\\S]*?)(?=\\n[^\\s]|\\n?$)`,
+    ('(?:^|\\n)(?:"?' + escaped + '@[^:\\n]+"?(?:,\\s*"?' + escaped + '@[^:\\n]+"?)*:)([\\s\\S]*?)(?=\\n[^\\s]|\\n?$)'),
     'g',
   );
   const versions = new Set();
@@ -109,7 +109,7 @@ export async function auditSiblingLockfiles({
       remaining,
       note:
         status === 'needs bump'
-          ? `sibling still in advisory range (${remaining.join(', ')})`
+          ? ('sibling still in advisory range (' + remaining.join(', ') + ')')
           : status === 'ok'
             ? 'sibling versions outside advisory ranges'
             : 'present (no advisories to score)',
@@ -145,19 +145,19 @@ export function formatSiblingGapTable(gaps) {
     'remaining',
   ];
   const lines = [
-    `| ${headers.join(' | ')} |`,
-    `| ${headers.map(() => '---').join(' | ')} |`,
+    ('| ' + headers.join(' | ') + ' |'),
+    ('| ' + headers.map(() => '---').join(' | ') + ' |'),
   ];
   for (const row of gaps) {
     lines.push(
-      `| ${[
+      ('| ' + [
         row.package,
         row.sibling,
         row.status,
         (row.productVersions || []).join(', ') || '-',
         (row.siblingVersions || []).join(', ') || '-',
         (row.remaining || []).join(', ') || '-',
-      ].join(' | ')} |`,
+      ].join(' | ') + ' |'),
     );
   }
   return lines.join('\n');

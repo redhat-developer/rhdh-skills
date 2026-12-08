@@ -1,6 +1,6 @@
 # Dismiss Dependabot alerts
 
-External write. Load [dismissal-policy.md](../references/dismissal-policy.md),
+External write. Load [dismissal-policy.md](../dismissal-policy.md),
 state the exact close commands through `/mutation-gate`, then run.
 
 ## Dry run first

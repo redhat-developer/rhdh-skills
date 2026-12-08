@@ -28,13 +28,36 @@ from .policy import (
 DEFAULT_COOLDOWN_DAYS = 14
 MARKER_PREFIX = "rhdh-bug-triage:v1:"
 ATTRIBUTION = "rhdh-agentic-bug-triager · AI-generated. Check for accuracy."
+# The optional "Triage metrics:" pointer line must not break marker detection
+# on already-posted comments, with or without the pointer.
 MARKER_RE = re.compile(
-    rf"(?:{re.escape(MARKER_PREFIX)}|{re.escape(ATTRIBUTION)}\s+`?v1:)([a-f0-9]{{64}})\b"
+    rf"(?:{re.escape(MARKER_PREFIX)}|{re.escape(ATTRIBUTION)}\s+(?:Triage metrics:[^\n]*\s+)?`?v1:)"
+    rf"([a-f0-9]{{64}})\b"
 )
+METRICS_POINTER_RE = re.compile(r"Triage metrics:[^\n]*\n")
+
+# Delivery attaches the sanitized metrics receipt to the ticket and renders
+# the footer pointer with it. Set to False to keep receipts internal-only;
+# the pointer never renders without the attachment.
+ATTACH_METRICS_RECEIPT = True
 
 
-def comment_footer(reference: str) -> str:
-    return f"{ATTRIBUTION}  \n`{reference.removeprefix('rhdh-bug-triage:')}`"
+def metrics_receipt_name(key: str) -> str:
+    """One stable name per bug, shared by the footer and the attachment.
+
+    Deliberately date-free: a later harvest of the same bug mints the same
+    name, so the footer's pointer stays true and delivery never attaches a
+    second metrics file to a bug that already has one.
+    """
+    return f"{key}-triage-metrics.json"
+
+
+def comment_footer(reference: str, metrics_file: str = "") -> str:
+    footer = ATTRIBUTION
+    if metrics_file:
+        footer += f"  \nTriage metrics: `{metrics_file}`"
+    footer += f"  \n`{reference.removeprefix('rhdh-bug-triage:')}`"
+    return footer
 
 
 ADF_HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)")
@@ -232,13 +255,16 @@ def plan_comment(
     marker = MARKER_PREFIX + fingerprint
 
     def decision(status: str, reason: str, **details) -> dict:
-        return {
+        plan = {
             "status": status,
             "reason": reason,
             "reference": marker,
             "cooldownDays": cooldown_days,
             **details,
         }
+        if ATTACH_METRICS_RECEIPT:
+            plan["metricsFile"] = metrics_receipt_name(packet.key)
+        return plan
 
     # Exact repeat suppression does not require a trustworthy timestamp, an ID,
     # or complete history: seeing the marker is enough to avoid another post.
@@ -264,8 +290,10 @@ def plan_comment(
         )
     body = packet.proposed_comment
     expected = recommendation_comment(packet, ticket)
-    unsigned = body.removesuffix(comment_footer(marker)).removesuffix(
-        f"Triage reference: `{marker}`."
+    unsigned = (
+        METRICS_POINTER_RE.sub("", body, count=1)
+        .removesuffix(comment_footer(marker))
+        .removesuffix(f"Triage reference: `{marker}`.")
     )
     if unsigned.rstrip() not in {expected, short_draft(packet)}:
         return decision(
@@ -285,7 +313,10 @@ def plan_comment(
         return decision(
             "review_required", "Comment needs linked evidence from the packet; check its citations."
         )
+    # Markdown links and code spans (a filename carrying an issue key, for
+    # example) are not bare key references the reader must chase.
     unlinked = re.sub(r"\[[^\]]+\]\([^\s)]+\)", "", body)
+    unlinked = re.sub(r"`[^`\n]+`", "", unlinked)
     if re.search(r"https?://", unlinked):
         return decision("review_required", "Format the evidence URLs as Markdown links.")
     if re.search(r"\b(?:RHDHBUGS|RHIDP|RHDHPLAN|RHDHSUPP|ACCOUNT)-\d+\b", unlinked):
@@ -412,4 +443,6 @@ def attach_comment_plan(
     # writer must preserve it through Markdown-to-ADF conversion and readback.
     if packet.proposed_comment:
         packet.proposed_comment = short_draft(packet)
-        packet.proposed_comment += "\n\n" + comment_footer(packet.comment_plan["reference"])
+        packet.proposed_comment += "\n\n" + comment_footer(
+            packet.comment_plan["reference"], packet.comment_plan.get("metricsFile", "")
+        )
