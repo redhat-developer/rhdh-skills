@@ -29,7 +29,7 @@ If yes, provide the issue ID (e.g., `RHIDP-12345`). JIRA tickets often contain:
 
 This can skip much of Phase 1 discovery.
 
-**Reference:** [RHIDP-11137](https://issues.redhat.com/browse/RHIDP-11137) — example plugin onboarding ticket
+**Reference:** [RHIDP-11137](https://redhat.atlassian.net/browse/RHIDP-11137) — example plugin onboarding ticket
 </jira_kickstart>
 
 <process>
@@ -355,7 +355,7 @@ The onboarding request approves no merge.
 
 If tracking this work in JIRA, update the ticket after merge.
 
-**Reference:** See [RHIDP-11137](https://issues.redhat.com/browse/RHIDP-11137) for an example of how plugin onboarding was tracked.
+**Reference:** See [RHIDP-11137](https://redhat.atlassian.net/browse/RHIDP-11137) for an example of how plugin onboarding was tracked.
 
 **Details:** Invoke `/rhdh-jira-update` by name with the update you want. That
 skill owns the Jira write, states the operation, and reports its outcome. Do not

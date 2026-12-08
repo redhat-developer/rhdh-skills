@@ -22,7 +22,7 @@ mirrors each shipped `x.y.0` release into it as an `x.y` stream version.
 
 ## Notes
 
-- All four projects live on `issues.redhat.com` (Jira Cloud).
+- All four projects live on Atlassian Cloud at `https://redhat.atlassian.net`.
 - `acli` can query all four; fix-version CRUD requires the Jira REST API
   (version endpoints are outside `acli`'s supported commands).
 - Administer Projects permission is required for fix-version create/update/delete.
