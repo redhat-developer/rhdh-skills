@@ -196,7 +196,22 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
   exit 0
 fi
 
-git checkout -B "${HEAD}" >/dev/null
+# Check out the head branch without ever resetting it. checkout -B on an
+# existing branch silently rewrites it to whatever commit happens to be
+# checked out, so a caller invoking the script while standing on an
+# unrelated branch loses the head branch's tip and only finds out as a
+# bogus "rebase conflicts" error later. An existing branch is checked out
+# as-is; a branch that does not exist yet is created from the current HEAD
+# (the commit-the-caller-just-made flow).
+checkout_head_branch() {
+  if git show-ref -q --verify "refs/heads/${1}"; then
+    git checkout "${1}" >/dev/null
+  else
+    git checkout -B "${1}" >/dev/null
+  fi
+}
+
+checkout_head_branch "${HEAD}"
 
 # Rebase to the tip of the remote topic branch (when it exists) and the target
 # branch before pushing, so the PR/MR never opens behind the base.
