@@ -3,7 +3,8 @@
 
 Handles: headings (hN.), paragraphs, bullet lists (* item), ordered lists (# item),
          task items ((?) TODO, (/) DONE), bold (*text*), italic (_text_),
-         monospace ({{text}} and `backtick`).
+         monospace ({{text}} and `backtick`), and URLs (https://, http://,
+         oci://, file://) as links.
 
 Usage:
     python scripts/jira-wiki-to-adf.py <input.txt>              # stdout
@@ -13,27 +14,65 @@ Usage:
 import json
 import re
 
+# Inline marks, in priority order. Code spans come first so their contents
+# (including URLs) stay shielded. URL tokens are matched before emphasis so
+# underscores inside URLs and OCI references are never treated as italic
+# delimiters. Emphasis delimiters must sit at word boundaries (CommonMark
+# rule of thumb: an opening * or _ not preceded by a word character, a
+# closing one not followed by one), so snake_case identifiers and intraword
+# asterisks stay literal.
+INLINE_RE = re.compile(
+    r"\{\{([^}]+)\}\}"
+    r"|`([^`\n]+)`"
+    r"|(?<!\w)((?:https?|oci|file)://\S+)"
+    r"|(?<!\w)\*([^*\n]+)\*(?!\w)"
+    r"|(?<!\w)_([^_\n]+)_(?!\w)"
+)
+
+# Sentence punctuation clinging to a URL token is not part of the URL
+# (GFM autolink behaviour): trim it from the link and emit it as text.
+_URL_TRAILING = ".,;:!?'\""
+_URL_BRACKETS = {")": "(", "]": "[", "}": "{"}
+
+
+def _split_url(token):
+    """Split a matched URL token into (url, trailing literal text)."""
+    url = token.rstrip(_URL_TRAILING)
+    # Trim closing brackets that have no matching opener inside the token,
+    # so "https://x/a_b)" loses the ")" but wiki/Foo_(bar) keeps its pair.
+    while (
+        url and url[-1] in _URL_BRACKETS and url.count(url[-1]) > url.count(_URL_BRACKETS[url[-1]])
+    ):
+        url = url[:-1]
+    return url, token[len(url) :]
+
 
 def parse_inline(text):
     """Parse Jira wiki inline marks into ADF text nodes.
 
-    Order matters: bold (*text*) is matched before bare asterisks,
-    monospace before backticks.
+    Order matters: monospace ({{text}}) before backticks, URLs before
+    emphasis, bold (*text*) before bare asterisks.
     """
     nodes = []
-    pattern = re.compile(r"\*([^*\n]+)\*|_([^_\n]+)_|\{\{([^}]+)\}\}|`([^`\n]+)`")
     last = 0
-    for m in pattern.finditer(text):
+    for m in INLINE_RE.finditer(text):
         if m.start() > last:
             nodes.append({"type": "text", "text": text[last : m.start()]})
-        if m.group(1) is not None:  # *bold*
-            nodes.append({"type": "text", "text": m.group(1), "marks": [{"type": "strong"}]})
-        elif m.group(2) is not None:  # _italic_
-            nodes.append({"type": "text", "text": m.group(2), "marks": [{"type": "em"}]})
-        elif m.group(3) is not None:  # {{monospace}}
-            nodes.append({"type": "text", "text": m.group(3), "marks": [{"type": "code"}]})
-        else:  # `backtick`
-            nodes.append({"type": "text", "text": m.group(4), "marks": [{"type": "code"}]})
+        if m.group(1) is not None:  # {{monospace}}
+            nodes.append({"type": "text", "text": m.group(1), "marks": [{"type": "code"}]})
+        elif m.group(2) is not None:  # `backtick`
+            nodes.append({"type": "text", "text": m.group(2), "marks": [{"type": "code"}]})
+        elif m.group(3) is not None:  # URL
+            url, trailing = _split_url(m.group(3))
+            nodes.append(
+                {"type": "text", "text": url, "marks": [{"type": "link", "attrs": {"href": url}}]}
+            )
+            if trailing:
+                nodes.append({"type": "text", "text": trailing})
+        elif m.group(4) is not None:  # *bold*
+            nodes.append({"type": "text", "text": m.group(4), "marks": [{"type": "strong"}]})
+        else:  # _italic_
+            nodes.append({"type": "text", "text": m.group(5), "marks": [{"type": "em"}]})
         last = m.end()
     if last < len(text):
         nodes.append({"type": "text", "text": text[last:]})
