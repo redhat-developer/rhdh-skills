@@ -16,7 +16,9 @@ versions, priorities, assignees and teams. Skip bugs carrying
 exclusion with that reason when a hand-supplied export contains one; the
 live JQL filters them out server-side. Finish the current five before
 refreshing the eligible Jira list. A completed investigation, including a
-blocked one with an evidenced handoff, proposes adding this label. Preserve other labels,
+blocked one with an evidenced handoff, proposes adding the `rhdh-bug-triaged`
+label — never the candidate label, which is a person's opt-in decision and
+stays on the bug. Preserve other labels,
 including `rhdh-bug-needs-cluster`. In the default end-to-end run the
 planned labels are applied and verified at the delivery stage, before the
 comment is posted; in dry-run or read-only mode both label operations stay
