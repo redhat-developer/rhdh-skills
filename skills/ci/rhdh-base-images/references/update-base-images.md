@@ -193,7 +193,7 @@ See [rhdh `.nvm/releases/README.adoc`](https://github.com/redhat-developer/rhdh/
 
 ### Go toolchain (rhdh-operator main and release-*; rhdh-must-gather main and release-2.*)
 
-On **rhdh-operator** and **rhdh-must-gather**  `main` and `release-*`** branches, after base image bumps, reads `go version` from the `ubi9/go-toolset` or `ubi10/go-toolset` image. Must-gather `release-1.*` has no Go module and is skipped. Operator reads `.rhdh/docker/Dockerfile` on release-1.* and the root `Dockerfile` otherwise; must-gather reads the root `Containerfile`. When `go.mod` has no `toolchain` line, one is inserted. The lines look like:
+On **rhdh-operator** and **rhdh-must-gather** `main` and `release-*` branches, after base image bumps, reads `go version` from the `ubi9/go-toolset` or `ubi10/go-toolset` image. Must-gather `release-1.*` has no Go module and is skipped. Operator reads `.rhdh/docker/Dockerfile` on release-1.* and the root `Dockerfile` otherwise; must-gather reads the root `Containerfile`. When `go.mod` has no `toolchain` line, one is inserted. The lines look like:
 
 ```text
 go 1.26.0
@@ -203,9 +203,9 @@ toolchain go1.26.4
 Two rules (questions → [rhdh-operator `docs/go-version-policy.md#tldr`](https://github.com/redhat-developer/rhdh-operator/blob/main/docs/go-version-policy.md#tldr), the authoritative policy this implements):
 
 1. **`main`: the go-toolset image is the source of truth.** `go`, `toolchain`, `godebug`, and the `constraints.go` pin in `.github/renovate.json` are all derived from it and move together in one commit.
-2. **`release-*`: only the base image and the `toolchain` directive are updated**, so the toolchain aligns with the version of Go that ships with the go-toolset image (staying on the frozen `go` directive's minor line). `go`, `godebug`, and the renovate pin are never changed by this skill.
+2. **`release-*`: only the base image and the `toolchain` directive are updated**, from the go-toolset image's version of go. `go`, `godebug`, and the renovate pin are never changed by this skill.
 
-Never lower `go` or `toolchain` to match an older image.
+Never lower `go`, `godebug`, `constraints.go`, or `toolchain` to match an older image — the toolchain is derived from the go-toolset image and must align with that value.
 
 After editing, run `go mod tidy` with the Go from the go-toolset image — the compiler that builds the branch; the script runs it inside that image — then commit `go.mod` and `go.sum` together, plus `.github/renovate.json` when the pin moved. If tidy cannot run (no container runtime, no network), restore the files and report the component as unresolved rather than pushing an untidied module.
 

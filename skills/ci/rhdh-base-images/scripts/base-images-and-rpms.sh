@@ -1441,16 +1441,6 @@ go_version_minor_line() {
     echo "${major}.${minor}"
 }
 
-# Return 0 when both versions share a major.minor line (go1.26.11, 1.26.0).
-# Accepts optional "go" prefix and Renovate pins ("1.26"). Empty operands
-# never share a line.
-go_version_same_minor() {
-    local left right
-    left=$(go_version_minor_line "${1}")
-    right=$(go_version_minor_line "${2}")
-    [[ -n "${left}" && -n "${right}" && "${left}" == "${right}" ]]
-}
-
 # The repo's declared Go line from Renovate constraints.go ("1.26"), or empty
 # when .github/renovate.json has no pin. Run inside the repo directory.
 go_mod_renovate_go_line() {
@@ -1603,18 +1593,10 @@ update_operator_go_mod() {
     fi
 
     # The toolchain directive must align with the version of Go that ships
-    # with the go-toolset image; on release-* it stays on the frozen go
-    # directive's minor line.
-    local toolchain_line="${expected_go}"
-    if ! go_directive_bump_allowed "${branch}"; then
-        toolchain_line=$(go_version_minor_line "${current_go}")
-    fi
+    # with the go-toolset image; on both main and release-* branches, it
+    # aligns to the go-toolset image.
     if [[ -z "${current_plain}" ]] || ! go_version_gte "${current_plain}" "${go_full}"; then
-        if go_version_same_minor "${toolchain_line}" "${go_full}"; then
-            bump_toolchain=1
-        else
-            log "Go toolchain: not bumping toolchain on ${branch} (image go${go_full} crosses the go ${toolchain_line} line)"
-        fi
+        bump_toolchain=1
     fi
 
     # main only: the renovate pin and godebug follow the go directive.

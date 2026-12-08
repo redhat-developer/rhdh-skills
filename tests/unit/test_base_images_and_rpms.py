@@ -891,18 +891,21 @@ class TestBaseImagesAndRpmsScript:
             assert "one commit" in doc
             assert "only the base image and the `toolchain` directive" in doc
             assert "never changed by this skill" in doc
-            assert "Never lower `go` or `toolchain` to match an older image" in doc
+            assert (
+                "Never lower `go`, `godebug`, `constraints.go`, or `toolchain` to match an" in doc
+            )
         script = MAIN_SCRIPT.read_text(encoding="utf-8")
         assert "Two rules" in script
         # main bumps carry the renovate pin in the same commit.
         assert "write_renovate_go_pin " in script
         assert "mod_paths+=(.github/renovate.json)" in script
-        # The automation never repairs a directive down to the renovate pin.
+        # The automation never repairs a directive down to the renovate pin,
+        # and never gates the toolchain on the pin or the go directive's line:
+        # it aligns to the go-toolset image on every branch.
         assert "go_version_above_line" not in script
         assert "repairing go.mod" not in script
         assert "repair go.mod" not in script
-        # The toolchain stays on the branch's frozen go line on release-*.
-        assert "go_version_same_minor " in script
+        assert "go_version_same_minor" not in script
 
     def test_catalog_git_branch_for_maps_release_line(self) -> None:
         function = _extract_bash_function(MAIN_SCRIPT, "catalog_git_branch_for")
@@ -1148,48 +1151,6 @@ class TestGoVersionGte:
 
     def test_empty_is_not_gte(self) -> None:
         assert self._gte("", "1.26.5") == 1
-
-
-class TestGoVersionSameMinor:
-    """The toolchain never crosses the renovate go pin (RHIDP-18915)."""
-
-    @staticmethod
-    def _same_minor(left: str, right: str) -> int:
-        helpers = (
-            _extract_bash_function(MAIN_SCRIPT, "go_version_minor_line")
-            + "\n"
-            + _extract_bash_function(MAIN_SCRIPT, "go_version_same_minor")
-        )
-        quoted_left = "''" if left == "" else left
-        quoted_right = "''" if right == "" else right
-        result = subprocess.run(
-            ["bash", "-c", f"{helpers}\ngo_version_same_minor {quoted_left} {quoted_right}"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        return result.returncode
-
-    def test_same_minor_patch_gap_shares_line(self) -> None:
-        assert self._same_minor("go1.26.11", "1.26.0") == 0
-
-    def test_equal_shares_line(self) -> None:
-        assert self._same_minor("1.26.5", "1.26.5") == 0
-
-    def test_renovate_pin_matches_patch_versions(self) -> None:
-        assert self._same_minor("1.26", "go1.26.11") == 0
-
-    def test_cross_minor_does_not_share_line(self) -> None:
-        assert self._same_minor("go1.27.4", "1.26.0") == 1
-
-    def test_renovate_pin_rejects_newer_minor(self) -> None:
-        assert self._same_minor("1.26", "go1.27.4") == 1
-
-    def test_major_gap_does_not_share_line(self) -> None:
-        assert self._same_minor("2.0.0", "1.26.0") == 1
-
-    def test_empty_never_shares_line(self) -> None:
-        assert self._same_minor("", "1.26.0") == 1
 
 
 class TestGoModRenovateGoLine:
@@ -1506,8 +1467,6 @@ class TestGoDirectiveReleaseBranchScope:
         function = _extract_bash_function(MAIN_SCRIPT, "update_operator_go_mod")
         assert 'local expected_go="${current_go}"' in function
         assert 'expected_go="${go_lang}"' in function
-        # The main flow computes expected_go before its tidy call (the repair
-        # path has its own earlier tidy with target_go).
         main_tidy = function.rindex("go mod tidy failed; restoring")
         assert function.index('local expected_go="${current_go}"') < main_tidy
 

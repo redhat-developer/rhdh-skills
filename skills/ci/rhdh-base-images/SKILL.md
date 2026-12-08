@@ -70,10 +70,6 @@ scripts/base-images-and-rpms.sh -b <main|release-X.Y> [--push|--dry-run] \
   skill only reads images and pushes bot branches.
 - Never pushes to protected branches — only to its own `chore/automated-*`
   PR/MR branches (see `/mutation-gate`).
-- Two Go rules (see the Go invariants below): on `main` the go-toolset image
-  is the source of truth — `go`, `toolchain`, `godebug` and the Renovate
-  `constraints.go` pin are all derived from it; on `release-*` only the base
-  image and the `toolchain` directive are updated, from the go-toolset image's version of go.
 
 ## Route
 
@@ -186,9 +182,10 @@ markers).
      `toolchain`, `godebug`, and the `constraints.go` pin in
      `.github/renovate.json` are all derived from it and move in one commit;
   2. on `release-*`, only the base image and the `toolchain` directive are
-     updated, so the toolchain aligns with the image's Go; `go`, `godebug`,
-     and the pin are never changed by this skill.
-  Never lower `go`, `godebug`, `contraints.go`, or `toolchain` to match an older image. After every edit,
+     updated, so the toolchain aligns with the go-toolset image's version
+     of go; `go`, `godebug`, and the pin are never changed by this skill.
+  Never lower `go`, `godebug`, `constraints.go`, or `toolchain` to match an
+  older image. After every edit,
   run `go mod tidy` with the Go from the go-toolset image that builds the
   branch, and commit `go.mod` + `go.sum` together (plus
   `.github/renovate.json` when the pin moved).
