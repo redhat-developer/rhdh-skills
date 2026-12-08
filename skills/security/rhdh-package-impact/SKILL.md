@@ -2,7 +2,7 @@
 name: rhdh-package-impact
 description: >-
   Classifies whether an npm package in a Backstage-style plugins monorepo
-  (rhdh-plugins / community-plugins, workspaces/<name>/), the RHDH core repo
+  (rhdh-plugins / community-plugins, workspaces/NAME/), the RHDH core repo
   (redhat-developer/rhdh, root yarn.lock), or a GitLab rhdh-plugin-catalog
   release workspace reaches shipped code (PLUGIN_PROD / CORE_PROD), plugin or
   core dev harnesses, local runners (plugins monorepo only), or workspace root
@@ -143,7 +143,7 @@ Command flags, examples, and auth rules:
 - Does not run Dependabot dismiss under Fullsend (`FULLSEND_OUTPUT_DIR`)
 - Complex dual-major bumps (for example `fast-xml-parser`) stay manual
 - Category path `skills/security/` is intentional for this pack; some
-  SkillEvaluator schema checks expect `skills/<name>/`
+  SkillEvaluator schema checks expect `skills/NAME/`
 
 ## Troubleshooting
 

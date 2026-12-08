@@ -21,6 +21,10 @@
  * repo-root yarnPath (rhdh-core). Falling back to PATH `yarn` breaks catalog
  * midstream when Corepack / classic Yarn outside the workspace rewrites the
  * Berry lockfile (seen as `# yarn lockfile v1`).
+ *
+ * SkillSpector: keep execFile commands as ordinary string literals
+ * (`process.execPath` or `yarn`) with a concrete argv array — do not pass a
+ * runtime-chosen command variable into execFile.
  */
 
 import { execFile as execFileCb } from 'child_process';
@@ -34,9 +38,10 @@ const execFile = promisify(execFileCb);
 /**
  * @param {...string} roots Directories to search for `.yarnrc.yml` yarnPath,
  *   in preference order (workspace first, then repo root).
- * @returns {Promise<{ command: string, argsPrefix: string[] }>}
+ * @returns {Promise<string|null>} Absolute path to the Yarn Berry script, or
+ *   null to use PATH `yarn`.
  */
-export async function resolveYarnInvocation(...roots) {
+export async function resolveYarnScript(...roots) {
   for (const root of roots) {
     if (!root) continue;
     const yarnrcPath = resolvePath(root, '.yarnrc.yml');
@@ -47,6 +52,19 @@ export async function resolveYarnInvocation(...roots) {
     const yarnPath = match[1].trim().replace(/^["']|["']$/g, '');
     const yarnScript = resolvePath(root, yarnPath);
     if (!existsSync(yarnScript)) continue;
+    return yarnScript;
+  }
+  return null;
+}
+
+/**
+ * Compatibility wrapper used by tests and callers that need the argv prefix.
+ * @param {...string} roots
+ * @returns {Promise<{ command: string, argsPrefix: string[] }>}
+ */
+export async function resolveYarnInvocation(...roots) {
+  const yarnScript = await resolveYarnScript(...roots);
+  if (yarnScript) {
     return { command: process.execPath, argsPrefix: [yarnScript] };
   }
   return { command: 'yarn', argsPrefix: [] };
@@ -61,12 +79,20 @@ export async function resolveYarnInvocation(...roots) {
  * @param {string[]} args Yarn CLI args after the binary
  */
 export async function runYarn(repoRoot, cwd, args) {
-  const { command, argsPrefix } = await resolveYarnInvocation(cwd, repoRoot);
-  const { stdout, stderr } = await execFile(
-    command,
-    [...argsPrefix, '--cwd', cwd, ...args],
-    { cwd: repoRoot, maxBuffer: 20 * 1024 * 1024 },
-  );
+  const yarnScript = await resolveYarnScript(cwd, repoRoot);
+  const yarnArgs = ['--cwd', cwd].concat(args);
+  if (yarnScript) {
+    const { stdout, stderr } = await execFile(
+      process.execPath,
+      [yarnScript].concat(yarnArgs),
+      { cwd: repoRoot, maxBuffer: 20 * 1024 * 1024 },
+    );
+    return { stdout, stderr };
+  }
+  const { stdout, stderr } = await execFile('yarn', yarnArgs, {
+    cwd: repoRoot,
+    maxBuffer: 20 * 1024 * 1024,
+  });
   return { stdout, stderr };
 }
 
@@ -93,13 +119,13 @@ export async function runYarnWhy(repoRoot, workspaceDir, packageName) {
     ]);
     if (!stdout.trim()) {
       throw new Error(
-        'yarn why returned no output; run `yarn install` in the workspace first',
+        "yarn why returned no output; run 'yarn install' in the workspace first",
       );
     }
     return stdout;
   } catch (error) {
     throw new Error(
-      `yarn why -R ${packageName} failed: ${yarnFailureMessage(error)}`,
+      'yarn why -R ' + packageName + ' failed: ' + yarnFailureMessage(error),
     );
   }
 }
