@@ -193,7 +193,7 @@ See [rhdh `.nvm/releases/README.adoc`](https://github.com/redhat-developer/rhdh/
 
 ### Go toolchain (rhdh-operator main and release-*; rhdh-must-gather main and release-2.*)
 
-On **rhdh-operator `main` and `release-*`**, and on **rhdh-must-gather `main` and `release-2.*`**, after base image bumps, reads `go version` from the `ubi9/go-toolset` or `ubi10/go-toolset` image. Must-gather `release-1.*` has no Go module and is skipped. Operator reads `.rhdh/docker/Dockerfile` on release-1.* and the root `Dockerfile` otherwise; must-gather reads the root `Containerfile`. When `go.mod` has no `toolchain` line, one is inserted. The lines look like:
+On **rhdh-operator** and **rhdh-must-gather**  `main` and `release-*`** branches, after base image bumps, reads `go version` from the `ubi9/go-toolset` or `ubi10/go-toolset` image. Must-gather `release-1.*` has no Go module and is skipped. Operator reads `.rhdh/docker/Dockerfile` on release-1.* and the root `Dockerfile` otherwise; must-gather reads the root `Containerfile`. When `go.mod` has no `toolchain` line, one is inserted. The lines look like:
 
 ```text
 go 1.26.0
