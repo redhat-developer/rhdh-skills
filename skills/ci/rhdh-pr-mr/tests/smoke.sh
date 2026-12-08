@@ -131,4 +131,56 @@ if run_dry --attribution "${full_attribution}" >/dev/null 2>&1; then
   exit 1
 fi
 
+# The Jira-link default must resolve in both layouts: the repo checkout
+# (skills/ci/rhdh-pr-mr beside skills/jira/rhdh-jira-link) and the installed
+# pack, which flattens both into one directory. The flat layout must never
+# reach outside its own directory: a grouped sibling planted next to the
+# pack (e.g. ~/.agents/jira/) is ignored.
+resolve_fn=$(mktemp)
+sed -n '/^resolve_jira_link_scripts()/,/^}/p' "${SH}" > "${resolve_fn}"
+flatroot=$(mktemp -d)
+mkdir -p "${flatroot}/skills/rhdh-pr-mr/scripts" \
+         "${flatroot}/skills/rhdh-jira-link/scripts" \
+         "${flatroot}/jira/rhdh-jira-link/scripts"
+touch "${flatroot}/skills/rhdh-jira-link/scripts/link-pr-mr.js" \
+      "${flatroot}/jira/rhdh-jira-link/scripts/link-pr-mr.js"
+resolved=$(FN="${resolve_fn}" SKILL_ROOT="${flatroot}/skills/rhdh-pr-mr" \
+  bash -c 'set -eu; . "${FN}"; resolve_jira_link_scripts') || {
+  echo "flat-pack sibling not resolved" >&2
+  exit 1
+}
+[ "${resolved}" = "${flatroot}/skills/rhdh-jira-link/scripts" ] || {
+  echo "flat pack reached outside its directory: ${resolved}" >&2
+  exit 1
+}
+# A flat pack without its sibling stays unresolved even when a grouped
+# sibling exists one level up — the probe is layout-gated, not existence-gated.
+noroot=$(mktemp -d)
+mkdir -p "${noroot}/skills/rhdh-pr-mr/scripts" \
+         "${noroot}/jira/rhdh-jira-link/scripts"
+touch "${noroot}/jira/rhdh-jira-link/scripts/link-pr-mr.js"
+resolved=$(FN="${resolve_fn}" SKILL_ROOT="${noroot}/skills/rhdh-pr-mr" \
+  bash -c 'set -eu; . "${FN}"; resolve_jira_link_scripts || echo UNRESOLVED')
+[ "${resolved}" = "UNRESOLVED" ] || {
+  echo "flat pack resolved a planted grouped sibling: ${resolved}" >&2
+  exit 1
+}
+resolved=$(FN="${resolve_fn}" SKILL_ROOT="${ROOT}" \
+  bash -c 'set -eu; . "${FN}"; resolve_jira_link_scripts') || {
+  echo "repo-layout sibling not resolved" >&2
+  exit 1
+}
+# From the repo checkout this is the grouped sibling; from a flat installed
+# pack (running the pack's own copy) it is the flat sibling. Both are the
+# real skill directory — anything else is a misresolution.
+expected_grouped=$(cd "${ROOT}/../.." && cd jira/rhdh-jira-link/scripts 2>/dev/null && pwd || true)
+expected_flat=$(cd "${ROOT}/.." && cd rhdh-jira-link/scripts 2>/dev/null && pwd || true)
+case "${resolved}" in
+  "${expected_grouped}"|"${expected_flat}") ;;
+  *)
+    echo "unexpected sibling resolution: ${resolved}" >&2
+    exit 1
+    ;;
+esac
+
 echo "ok create-pr-mr smoke"

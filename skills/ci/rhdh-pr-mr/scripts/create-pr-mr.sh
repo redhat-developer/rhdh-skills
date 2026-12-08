@@ -6,8 +6,26 @@ set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 SKILL_ROOT=$(cd "${SCRIPT_DIR}/.." && pwd)
-# Sibling skill scripts (override with RHDH_JIRA_LINK_SCRIPTS).
-JIRA_LINK_SCRIPTS="${RHDH_JIRA_LINK_SCRIPTS:-$(cd "${SKILL_ROOT}/../../jira/rhdh-jira-link/scripts" 2>/dev/null && pwd || true)}"
+# Sibling skill scripts (override with RHDH_JIRA_LINK_SCRIPTS). Two layouts:
+# the repo checkout (skills/ci/rhdh-pr-mr beside skills/jira/rhdh-jira-link)
+# and the installed pack, which flattens both into ~/.agents/skills/. The
+# grouped path is probed only when SKILL_ROOT really sits in a group, so a
+# flat pack never resolves outside its own directory.
+resolve_jira_link_scripts() {
+  local d
+  local candidates=("${SKILL_ROOT}/../rhdh-jira-link/scripts")
+  if [ "$(basename "$(dirname "${SKILL_ROOT}")")" = "ci" ]; then
+    candidates=("${SKILL_ROOT}/../../jira/rhdh-jira-link/scripts" "${candidates[0]}")
+  fi
+  for d in "${candidates[@]}"; do
+    if [ -f "${d}/link-pr-mr.js" ]; then
+      (cd "${d}" && pwd)
+      return 0
+    fi
+  done
+  return 1
+}
+JIRA_LINK_SCRIPTS="${RHDH_JIRA_LINK_SCRIPTS:-$(resolve_jira_link_scripts || true)}"
 
 CWD=""
 BASE=""
@@ -49,7 +67,7 @@ Env: GITHUB_TOKEN|GH_TOKEN; PRIVATE_TOKEN (git)|PRIVATE_API_TOKEN (REST); CI_SER
 merge-when-pipeline-succeeds (merges immediately when the MR carries no
 pipeline). By default it applies only to chore/automated-bump-* heads
 (pinned digest and tag bumps) submitted by a bot account
-(RHDH_BOT_LOGINS, or a GitLab group access token service user);
+(RHDH_BOT_LOGINS, or a GitLab group service-user bot);
 --auto-merge forces it on for any branch, --no-auto-merge forces it off.
 EOF
 }
@@ -232,7 +250,7 @@ if [[ -n "${lease_expected}" ]]; then
   # Remote topic branch exists: force-with-lease with the tip we fetched.
   # A rebase or tip replace rewrote local history, so this needs the lease;
   # a plain fast-forward push also succeeds under it.
-  git push -u origin --force-with-lease="refs/heads/${HEAD}:${lease_expected}" "HEAD:${HEAD}" 2>"${push_err}" || push_rc=$?
+  git push --force-with-lease="refs/heads/${HEAD}:${lease_expected}" -u origin "HEAD:${HEAD}" 2>"${push_err}" || push_rc=$?
 else
   git push -u origin "HEAD:${HEAD}" 2>"${push_err}" || push_rc=$?
 fi
@@ -293,14 +311,16 @@ if [[ "${host}" == "github" ]]; then
 else
   # GitLab CEE
   glab_host="${CI_SERVER_HOST:-gitlab.cee.redhat.com}"
-  # API token first (rhidp group PAT, MR create/read); the git PAT is the
-  # fallback for local single-token runs, then the glab keyring (RHIDP-18799).
+  # API credential first (rhidp group PAT, MR create/read); the git PAT is
+  # the fallback for local single-credential runs, then the host's stored
+  # glab login (RHIDP-18799).
   tok="${PRIVATE_API_TOKEN:-${PRIVATE_TOKEN:-}}"
   if [[ -z "${tok}" ]] && command -v glab >/dev/null 2>&1; then
-    # Keyring fallback: capture inside command substitution only; the token
-    # never crosses stdout of this script. glab prints the token line on stderr.
+    # Stored-login fallback: capture inside command substitution only; the
+    # credential never crosses stdout of this script. glab prints its value
+    # on the 'Token found in operating system' stderr line.
     tok=$(glab auth status --hostname "${glab_host}" -t 2>&1 \
-      | sed -nE 's/^.*keyring: ([A-Za-z0-9._-]+)$/\1/p; s/^Token:[[:space:]]+([A-Za-z0-9._-]+)$/\1/p' \
+      | sed -nE 's/^Token found in operating system [^:]*: ([A-Za-z0-9._-]+)$/\1/p; s/^Token:[[:space:]]+([A-Za-z0-9._-]+)$/\1/p' \
       | head -1)
   fi
   if [[ -z "${tok}" ]]; then
@@ -374,7 +394,7 @@ fi
 
 # True when the PR/MR was submitted by a bot account: one of the configured
 # bot logins (RHDH_BOT_LOGINS, comma-separated; GitHub default rhdh-bot) or
-# a GitLab group access token service user (group_<id>_bot_<hash>).
+# a GitLab group service-user bot (group_<id>_bot_<hash>).
 mr_author_is_bot() {
   local logins="${RHDH_BOT_LOGINS:-rhdh-bot}" author
   if [[ "${host}" == "github" ]]; then
