@@ -188,7 +188,7 @@ markers).
   2. on `release-*`, only the base image and the `toolchain` directive are
      updated, so the toolchain aligns with the image's Go; `go`, `godebug`,
      and the pin are never changed by this skill.
-  Never lower `go` or `toolchain` to match an older image. After every edit,
+  Never lower `go`, `godebug`, `contraints.go`, or `toolchain` to match an older image. After every edit,
   run `go mod tidy` with the Go from the go-toolset image that builds the
   branch, and commit `go.mod` + `go.sum` together (plus
   `.github/renovate.json` when the pin moved).
