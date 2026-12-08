@@ -26,7 +26,6 @@ DOCS_TEAM = "RHDH Documentation"
 # field. Triage suggests a level; it never edits one.
 PRIORITY_LEVELS = ("Blocker", "Critical", "Major", "Normal", "Minor")
 UNSET_PRIORITIES = {"", "undefined"}
-DEFAULT_AGED_DAYS = 90
 DEFAULT_SAMPLE_SIZE = 5
 DEFAULT_SEED = 18094
 

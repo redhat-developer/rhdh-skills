@@ -37,7 +37,6 @@ from .jira import (
 )
 from .layout import fix_outcome
 from .model import (
-    DEFAULT_AGED_DAYS,
     DEFAULT_SAMPLE_SIZE,
     DEFAULT_SEED,
     load_export,
@@ -233,7 +232,6 @@ def command_select(args: argparse.Namespace) -> int:
     jql = args.jql or default_jql()
     config = SelectionConfig(
         size=args.size,
-        aged_days=args.aged_days,
         seed=args.seed,
         controls=_controls(args.control),
         current_release=args.current_release,
@@ -307,7 +305,6 @@ def command_run(args: argparse.Namespace) -> int:
             assessments_dir=args.assessments or "",
             current_release=args.current_release,
             as_of=args.as_of,
-            aged_days=args.aged_days,
             size=args.size,
             seed=args.seed,
             controls=_controls(args.control),
@@ -655,9 +652,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--field-names", help="field-ID map for live Jira reads; exports carry their own"
     )
     select_parser.add_argument("--jql", help="JQL for acli or for the manifest record")
-    select_parser.add_argument(
-        "--aged-days", type=int, default=DEFAULT_AGED_DAYS, help=argparse.SUPPRESS
-    )
     select_parser.add_argument("--size", type=int, default=DEFAULT_SAMPLE_SIZE)
     select_parser.add_argument(
         "--batch", type=int, default=1, help="one-based page of the same frozen selection"
@@ -774,9 +768,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Code Freeze date for the release under review (YYYY-MM-DD); a critical customer bug still gets a fix proposal during Code Freeze",
     )
     run_parser.add_argument("--as-of", default="")
-    run_parser.add_argument(
-        "--aged-days", type=int, default=DEFAULT_AGED_DAYS, help=argparse.SUPPRESS
-    )
     run_parser.add_argument("--size", type=int, default=DEFAULT_SAMPLE_SIZE)
     run_parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help=argparse.SUPPRESS)
     run_parser.add_argument("--control", action="append", help="control key, KEY=label")
