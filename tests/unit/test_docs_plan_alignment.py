@@ -508,6 +508,19 @@ class TestMarkdown:
         report["caveats"] = ["at least one query returned the 1000-issue limit"]
         assert "Caveats" in alignment.render_markdown(report)
 
+    def test_every_section_links_its_population_jql(self):
+        report = build(fixture())
+        markdown = alignment.render_markdown(report)
+
+        assert "https://issues.redhat.com/issues/?jql=" in markdown
+        # One Population line per section that has a source query.
+        assert markdown.count("Population:") >= 6
+        # The links re-run the real queries, URL-encoded.
+        for source in ("in_plan", "doc_impacted", "labeled", "candidates"):
+            assert source in report["sources"]
+        assert "component" in report["sources"]["doc_impacted"]
+        assert "must-have" in report["sources"]["labeled"]
+
 
 class TestUnreadableIssues:
     def test_view_failure_falls_back_and_records_a_caveat(self):

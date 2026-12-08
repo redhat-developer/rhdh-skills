@@ -48,8 +48,9 @@ speak about priorities and unverified reads.
 
 ## Completion
 
-Complete when every section states the count behind it, every row links its
-Jira issue and names its parent Feature, the answer says when the data was
-read, and the caveats from the CLI output — truncated counts, unreadable
-issues, unset priorities, subtree issues whose Team is unset — are carried
-into the answer rather than dropped.
+Complete when every section states the count behind it, carries the Jira
+search link that re-runs its population query, every row links its Jira
+issue and names its parent Feature, the answer says when the data was read,
+and the caveats from the CLI output — truncated counts, unreadable issues,
+unset priorities, subtree issues whose Team is unset — are carried into the
+answer rather than dropped.

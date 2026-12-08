@@ -39,6 +39,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any, Callable
+from urllib.parse import quote
 
 JIRA_BROWSE = "https://issues.redhat.com/browse/"
 
@@ -397,13 +398,16 @@ def build_report(
 ) -> dict:
     """Compute every alignment section for one release."""
     queries: list[str] = []
+    sources: dict[str, str] = {}
     truncated = False
     unreadable: set[str] = set()
     cache: dict[str, dict] = {}
 
-    def run(jql: str) -> list[dict]:
+    def run(jql: str, source: str | None = None) -> list[dict]:
         nonlocal truncated
         queries.append(jql)
+        if source:
+            sources[source] = jql
         found = search(jql)
         if len(found) >= DEFAULT_LIMIT:
             truncated = True
@@ -429,14 +433,16 @@ def build_report(
     # shows open work only.
     features = run(
         f'project = RHDHPLAN AND issuetype = Feature AND fixVersion = "{fix_version}"'
-        f" AND {OPEN_JQL}"
+        f" AND {OPEN_JQL}",
+        source="in_plan",
     )
     in_plan = {str(get(f, "key")) for f in features}
     doc_keys = {
         i["key"]
         for i in run(
             f'project = RHDHPLAN AND issuetype = Feature AND fixVersion = "{fix_version}"'
-            f' AND component = "{DOC_COMPONENT}"'
+            f' AND component = "{DOC_COMPONENT}" AND {OPEN_JQL}',
+            source="doc_impacted",
         )
     }
     doc_impacted = [f for f in features if f["key"] in doc_keys]
@@ -499,7 +505,8 @@ def build_report(
     # Labeled docs issues with the fix version: in scope, or orphaned.
     labeled = run(
         f'labels in ("{LABEL_MUST}", "{LABEL_NICE}") AND fixVersion = "{fix_version}"'
-        f" AND {team_jql} AND {OPEN_JQL}"
+        f" AND {team_jql} AND {OPEN_JQL}",
+        source="labeled",
     )
     must_have: list[dict] = []
     nice_to_have: list[dict] = []
@@ -538,7 +545,8 @@ def build_report(
     # to docs candidates; views settle the exact fix-version check.
     candidates = run(
         f'project = RHDHPLAN AND issuetype = Feature AND labels = "{candidate_label}"'
-        f" AND {team_jql} AND {OPEN_JQL}"
+        f" AND {team_jql} AND {OPEN_JQL}",
+        source="candidates",
     )
     viewed_candidates = fetch([str(get(c, "key")) for c in candidates])
     stuck = []
@@ -571,6 +579,7 @@ def build_report(
         "docs_team_id": team_id,
         "read_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "queries": queries,
+        "sources": sources,
         "caveats": caveats,
         "unscoped": sorted(unscoped, key=order),
         "engaged_unlabeled": sorted(engaged_unlabeled, key=lambda g: order(g["feature"])),
@@ -621,6 +630,19 @@ def _issue_table(rows: list[dict], *, parent: bool = False) -> str:
     return "\n".join(lines)
 
 
+def jql_link(jql: str) -> str:
+    """A Jira search URL that re-runs one of the report's queries."""
+    return f"https://issues.redhat.com/issues/?jql={quote(jql)}"
+
+
+def population_line(report: dict, source: str, label: str, note: str) -> str:
+    """One 'Population:' validation line for a report section, or ''."""
+    jql = report.get("sources", {}).get(source)
+    if not jql:
+        return ""
+    return f"Population: [{label}]({jql_link(jql)}) — {note}"
+
+
 def render_markdown(report: dict) -> str:
     """Render the report as the conversation-facing markdown answer."""
     out: list[str] = []
@@ -636,11 +658,28 @@ def render_markdown(report: dict) -> str:
         "Completed docs work still counts as evidence a Feature was engaged."
     )
     out.append("")
+    line = population_line(
+        report, "in_plan", "open in-plan Features", "fix version is the commitment"
+    )
+    if line:
+        out.append(line)
+        out.append("")
 
     out.append("## Needs attention")
     out.append("")
     out.append("### Doc-impacted Features with no docs work")
     out.append("")
+    line = population_line(
+        report,
+        "doc_impacted",
+        "open doc-impacted Features",
+        "whether docs work exists underneath comes from walking each Feature's "
+        "subtree (parent and Parent Link) and classifying teams in JQL, not "
+        "from a single query",
+    )
+    if line:
+        out.append(line)
+        out.append("")
     body = (
         _feature_table(report["unscoped"])
         if report["unscoped"]
@@ -660,6 +699,16 @@ def render_markdown(report: dict) -> str:
 
     out.append("### Docs work exists but nothing is labeled must-have or nice-to-have")
     out.append("")
+    line = population_line(
+        report,
+        "doc_impacted",
+        "open doc-impacted Features",
+        "docs work under each Feature and its labels come from the subtree "
+        "walk, not from a single query",
+    )
+    if line:
+        out.append(line)
+        out.append("")
     if report["engaged_unlabeled"]:
         for group in report["engaged_unlabeled"]:
             f = group["feature"]
@@ -675,6 +724,15 @@ def render_markdown(report: dict) -> str:
 
     out.append("### Docs-team Features stuck on the candidate label")
     out.append("")
+    line = population_line(
+        report,
+        "candidates",
+        "open docs-team candidate Features",
+        "the missing fix version is checked per issue by reading it back",
+    )
+    if line:
+        out.append(line)
+        out.append("")
     body = (
         _feature_table(report["stuck_candidates"])
         if report["stuck_candidates"]
@@ -685,6 +743,16 @@ def render_markdown(report: dict) -> str:
 
     out.append("### Labeled docs issues attached to nothing in the plan")
     out.append("")
+    line = population_line(
+        report,
+        "labeled",
+        "open labeled docs issues with the fix version",
+        "attachment to a Feature comes from the subtree walk; issues the walk "
+        "did not reach were traced up their parent chain",
+    )
+    if line:
+        out.append(line)
+        out.append("")
     body = (
         _issue_table(report["orphans"], parent=True)
         if report["orphans"]
@@ -695,6 +763,16 @@ def render_markdown(report: dict) -> str:
 
     out.append("### Labeled docs issues missing the fix version")
     out.append("")
+    line = population_line(
+        report,
+        "labeled",
+        "open labeled docs issues",
+        "this section is that population minus the fix-version carriers, "
+        "restricted to the doc-impacted subtree walk",
+    )
+    if line:
+        out.append(line)
+        out.append("")
     body = (
         _issue_table(report["labeled_missing_fix"], parent=True)
         if report["labeled_missing_fix"]
@@ -705,6 +783,15 @@ def render_markdown(report: dict) -> str:
 
     out.append("## Docs in scope")
     out.append("")
+    line = population_line(
+        report,
+        "labeled",
+        "open labeled docs issues with the fix version",
+        "must-have takes precedence when an issue carries both labels",
+    )
+    if line:
+        out.append(line)
+        out.append("")
     out.append("### Must-have")
     out.append("")
     body = (

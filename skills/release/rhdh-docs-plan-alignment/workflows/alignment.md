@@ -66,6 +66,11 @@ Never soften a gap into a plan of action: this skill reports, it does not
 file, comment, or transition. Point the user at `/rhdh-jira-update` or
 `/rhdh-jira-create` when they want to act on a row.
 
+Each section header carries a `Population:` line linking the Jira search
+that re-runs its defining query, plus a note where a determination is
+structural (the subtree walk) rather than a single query. Keep those lines
+in the answer — they are how the reader validates the counts.
+
 ## Step 4: Carry the caveats
 
 The script prints a Caveats section when a query hit its result limit or an
