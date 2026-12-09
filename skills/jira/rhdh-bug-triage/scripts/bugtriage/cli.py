@@ -588,9 +588,13 @@ def command_verify(args: argparse.Namespace) -> int:
 def command_metrics(args: argparse.Namespace) -> int:
     from .metrics import attach_receipts, harvest_run
 
-    rollup = harvest_run(run_root=args.run, db_path=args.db or "")
+    rollup = (
+        {}
+        if args.attach_only
+        else harvest_run(run_root=args.run, db_path=args.db or "", packets_only=args.packets_only)
+    )
     attached = []
-    if args.attach:
+    if args.attach or args.attach_only:
         attached = attach_receipts(
             args.run,
             site=args.site,
@@ -602,10 +606,11 @@ def command_metrics(args: argparse.Namespace) -> int:
         print(json.dumps({"rollup": rollup, "attached": attached}, indent=2))
     else:
         errors = rollup.get("errors") or []
-        print(
-            f"harvested {rollup.get('bugs', 0)} bugs into 01-triage/audit/metrics/"
-            f" ({len(errors)} errors)"
-        )
+        if not args.attach_only:
+            print(
+                f"harvested {rollup.get('bugs', 0)} bugs into 01-triage/audit/metrics/"
+                f" ({len(errors)} errors)"
+            )
         for entry in errors:
             print(f"  {entry.get('key')}: {entry.get('error')}")
         for entry in attached:
@@ -615,7 +620,13 @@ def command_metrics(args: argparse.Namespace) -> int:
                 print(f"  {entry.get('key')}: {entry.get('file')} already attached (verified)")
             else:
                 print(f"  attached {entry.get('file')} to {entry.get('key')} (verified)")
-    return 0
+    if (
+        (args.attach or args.attach_only)
+        and args.key
+        and set(args.key) - {item["key"] for item in attached}
+    ):
+        raise ValueError("no harvested receipt for a requested attachment key")
+    return int(bool(rollup.get("errors")) or any(item.get("error") for item in attached))
 
 
 def command_check(args: argparse.Namespace) -> int:
@@ -962,8 +973,17 @@ def build_parser() -> argparse.ArgumentParser:
         default="",
         help="harness session store (default: $OPENCODE_DB or the local opencode store)",
     )
-    metrics_parser.add_argument("--json", action="store_true")
     metrics_parser.add_argument(
+        "--packets-only",
+        action="store_true",
+        help="use this run’s triage packets without reading a harness store",
+    )
+    metrics_parser.add_argument("--json", action="store_true")
+    upload = metrics_parser.add_mutually_exclusive_group()
+    upload.add_argument(
+        "--attach-only", action="store_true", help="upload a previously harvested receipt"
+    )
+    upload.add_argument(
         "--attach",
         action="store_true",
         help="also upload each bug's sanitized receipt to its Jira issue and verify it landed",

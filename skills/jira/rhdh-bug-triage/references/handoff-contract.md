@@ -18,7 +18,7 @@ these fields and applies only the operations it approves.
 | `proposedComment` | string | Final Markdown comment text |
 | `01-triage/comments/KEY.adf.json` | file | ADF body for the Jira REST API |
 | `01-triage/comments/KEY.md` | file | Markdown draft for review |
-| `delivery` | string | `"review_required"` or `"suppress"` |
+| `delivery` | string | `"review_required"`, `"suppress"`, `"comment_only"` or `"review_only"` |
 
 ### Labels
 
@@ -118,71 +118,31 @@ instructions, and not idempotent write receipts.
   label that a prior approved delivery already wrote. The
   `commentPlan.reference` fingerprint identifies the content version.
 
-## Review-only handoff (`delivery: "review_only"`)
+## Inconclusive findings
 
-When a blocked investigation produces an unclear verdict with
-outstanding evidence gaps, `finish` replaces the deliverable Jira
-fields with a structured review-only preview. The host surfaces the
-preview for human review without executing any Jira mutation.
+For a blocked, unclear finding with outstanding gaps, verification errors or
+an undetermined investigation outcome, read the finished case in `run.json`.
+When `delivery` is `comment_only`, preview the standard ADF comment. It
+identifies the established finding, checks performed, remaining uncertainty,
+next action and packet fingerprint. Only the comment and sanitized metrics
+receipt are eligible for approval. Keep the issue's status, labels and fields
+as observed. Resolve any comment-history review hold before posting.
+A suppressed comment plan retains the private `review_only` preview.
+Dry runs end at the preview.
 
-### When it triggers
-
-A case receives `delivery: "review_only"` when the follow-through
-stage is `blocked`, the triage packet verdict is `unclear`, and the
-finding is genuinely inconclusive — meaning at least one of:
-
-- The packet carries outstanding `verificationErrors` or `gaps`.
-- The `investigationOutcome` is `"not_determined"` (a blocked
-  investigation with unknown requirements).
-
-An unclear verdict with complete evidence, no gaps, and a recorded
-investigation outcome still delivers normally through the existing
-blocked path.
-
-### Payload shape
-
-| Field | Type | Description |
-|---|---|---|
-| `reviewPreview` | object | The structured preview (see below) |
-| `delivery` | `"review_only"` | Marks the case as non-actionable |
-| `jiraTransition` | object | `state: "no_action"` with reason |
-
-The following deliverable fields are **absent** from the case:
-`proposedComment`, `triagedLabelPlan`, `jiraLabelPlan`,
-`proposedJiraFields`, `jiraFieldSummary`, `reporterNextStep`,
-`reporterMention`, `featureRequesterMention`, `reproductionSteps`,
-`proposedAttachment`.
-
-### `reviewPreview` object
-
-| Field | Type | Description |
-|---|---|---|
-| `verdict` | `"unclear"` | The computed verdict |
-| `gaps` | list | Outstanding evidence gaps and verification errors |
-| `nextStep` | string | Analyst-supplied next step, or packet recommendation as fallback |
-| `fingerprint` | string | The genuine `commentPlan.reference` fingerprint |
-| `markdown` | string | Rendered review-only Markdown |
-| `adf` | object | ADF rendering of the same content |
-
-### Artifact files
-
-Review-only content is written to a separate directory:
-
-- `01-triage/review-only/KEY.md` — Markdown preview
-- `01-triage/review-only/KEY.adf.json` — ADF preview
-
-Stale deliverable comment files (`01-triage/comments/KEY.md` and
-`KEY.adf.json`) are removed so they cannot misrepresent the
-inconclusive finding.
-
-### Host handling
-
-The host reads `delivery` to decide whether to surface the preview
-or execute Jira operations. For `review_only`:
-
-- Do **not** post a comment, add labels, update fields, transition
-  status, or attach files.
-- Surface the `reviewPreview.markdown` or the
-  `01-triage/review-only/KEY.md` artifact for human review.
-- The `reviewPreview.fingerprint` identifies the finding version for
-  deduplication without implying a postable comment.
+1. Harvest metrics before the workspace closes. On Chai without compatible
+   session timing, run `triage.py metrics --run RUN --packets-only`.
+   Inspect `01-triage/audit/metrics/KEY-triage-metrics.json`. Its verdict
+   comes from this run's packet and unmeasured counters are null.
+2. Show the comment, receipt and intended footer to the reviewer. Ask for
+   approval for the specific issue and operations.
+3. After approval, use the host's attachment integration or
+   `triage.py metrics --run RUN --attach-only --key KEY` with Jira REST
+   credentials. Verify the attached content matches the approved file. For
+   host uploads, record the verified `key`, `file` and `verified: true` in
+   `01-triage/audit/delivery.json` under `attachments`.
+4. Rerun `finish` with the same results. Read the verified metrics filename
+   in the footer and post the ADF from `01-triage/comments/KEY.adf.json`.
+   Check the issue for the fingerprint before posting and on readback.
+   If verification fails, report the attachment failure and show the revised
+   comment for approval. Keep detailed metrics in the local audit.

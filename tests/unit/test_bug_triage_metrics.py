@@ -275,7 +275,7 @@ def test_harvest_end_to_end(tmp_path):
     )
     assert only_packets["recordSource"] == "packets-only"
     assert only_packets["verdict"] == "unclear"
-    assert only_packets["expectedButNotSeen"]
+    assert only_packets["timing"] is None
 
 
 def test_harvest_requires_existing_run_root(tmp_path):

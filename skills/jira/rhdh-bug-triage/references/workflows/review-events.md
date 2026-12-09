@@ -55,6 +55,12 @@ Supply an array with one object per selected issue. Each object contains `key`, 
 
 Use `patch` for a verified local proposal, including a partial remedy with its remaining blocker recorded in `next`. Use `existing_fix` for a verified shipped fix, `verified_resolution` for a verified duplicate or obsolete finding, `ready_to_close` for a policy-approved closure recommendation, or `blocked` with an additional `blocker` naming the missing input. Attempt every accessible check before marking a case blocked. For batches prepared by `next`, `finish` rebuilds the run-level `$RUN/START-HERE.md` from completed checkpoints. Open it for cumulative counts and outcomes, with the newest batch first. Repeating `finish` updates the existing entries. Delivery holds and closure holds still apply: a draft on hold is not posted, and closure stays with its owners.
 
+For an inconclusive case with `delivery: comment_only`, preview the standard
+unclear comment and sanitized receipt for approval. Keep labels, fields and
+status unchanged. On hosts without timing records, harvest from this run with
+`metrics --run RUN --packets-only`. Follow the attachment and comment sequence
+in the [handoff contract](../handoff-contract.md).
+
 At the delivery stage — the default final stage of a normal run, skipped in dry-run or read-only mode — apply the planned labels first and read the issue back. For a docs-team case carrying `proposedAttachment`, the same approval covers attaching the file to the ticket (`POST /rest/api/3/issue/KEY/attachments`); confirm the attachment landed with a fresh read and name the attached file in the finish draft — the attached file is the fix delivery, with no PR to link. In the finish row, list only labels this run added and verified in `appliedLabels`, then rerun `finish` before posting the ADF. If the comment was already posted, update that comment in place. The label handoff uses one paragraph for the applied labels, the verifier's check and when to remove `rhdh-bug-needs-cluster`. Omit `appliedLabels` for a preview or in dry-run mode.
 
 Each draft is paired with `comments/KEY.adf.json`, the same comment as Atlassian Document Format. Post the ADF body through the Jira REST API (`POST /rest/api/3/issue/KEY/comment` with `{"body": …}`) so the heading, links, inline code, bullet and numbered lists render as Jira formatting. Do not paste `KEY.md` into the editor: Markdown is not rendered there, so headings, links and bullets arrive as literal text.

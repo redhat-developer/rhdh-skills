@@ -266,6 +266,9 @@ time and calls went; it never measures correctness. Structure, top to bottom:
 
 - Identity: `issueKey`, `batchId`, `skillRevision`, `recordSource`
   (`ledger`, `heuristic-title-match` or `packets-only`), `sessions`.
+- With `recordSource: packets-only`, the Jira receipt carries the issue key,
+  verdict and verification from the packet. Its turns, tool calls, elapsed
+  time and tokens are null. The batch totals count measured sessions only.
 - `timing`: an exact decomposition with no double counting —
   `wallMs = idleMs + modelMs + toolMs + toolQueueMs`. Model time is turn
   time minus tool execution minus dispatch queue; queue sits inside turn

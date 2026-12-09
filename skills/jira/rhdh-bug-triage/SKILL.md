@@ -297,6 +297,12 @@ agreeing independent reviews or a human confirmation. The confidence score
 is citation strength, not a probability. Customer names never appear in
 drafts; delivery accuracy is bounded by what the run actually read.
 
+For an inconclusive case with `delivery: comment_only`, preview the standard
+unclear comment and sanitized receipt for approval. Keep labels, fields and
+status unchanged. On hosts without timing records, harvest from this run with
+`metrics --run RUN --packets-only`. Follow the attachment and comment sequence
+in the [handoff contract](references/handoff-contract.md).
+
 ## Completion
 
 **End-to-end (default)** completes when every selected bug has a

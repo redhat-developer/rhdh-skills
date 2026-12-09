@@ -1448,17 +1448,8 @@ def test_docs_team_bug_ships_suggested_fix_attachment_and_never_moves_status(inp
     assert "Proposed move to **Review**" not in index
 
 
-def test_unclear_blocked_finish_surfaces_review_only_preview_without_mutations(tmp_path):
-    """An inconclusive snapshot triage must surface a structured review-only
-    handoff carrying the verdict, outstanding evidence, analyst-supplied next
-    steps and genuine computed fingerprint — with zero proposed Jira mutations.
-
-    Uses documented CLI commands: ``fetch --snapshot``, ``select``,
-    ``run --require-investigation --require-fix-plan``, ``finish``.
-    The assessment supplies a legitimate blocked investigation with an
-    unknown requirement that satisfies both strict gates while leaving
-    the finding inconclusive (investigationOutcome = not_determined).
-    """
+def test_unclear_blocked_finish_prepares_only_comment_and_packets_receipt(tmp_path):
+    """Exercise an inconclusive handoff from snapshot through receipt verification."""
     from bugtriage.model import CANDIDATE_LABEL
 
     key = "RHDHBUGS-201"
@@ -1633,46 +1624,41 @@ def test_unclear_blocked_finish_surfaces_review_only_preview_without_mutations(t
     assert preview["nextStep"] == analyst_next
     assert analyst_next in preview["markdown"]
     assert row["blocker"] in preview["markdown"]
-    assert "review-only" in preview["markdown"].lower()
+    assert "Triage verdict: unclear" in preview["markdown"]
+    assert "### Next steps" in preview["markdown"]
     assert isinstance(preview["adf"], dict)
     assert preview["adf"]["type"] == "doc"
 
-    # --- zero proposed Jira mutations ---
-    assert "proposedComment" not in case
+    assert case["proposedComment"] == preview["markdown"]
+    assert "Triage metrics:" not in case["proposedComment"]
     assert "triagedLabelPlan" not in case
     assert case.get("proposedJiraFields", {}) == {}
     assert case.get("jiraFieldSummary", []) == []
-    assert case["delivery"] == "review_only"
+    assert case["delivery"] == "comment_only"
     assert case["jiraTransition"]["state"] == "no_action"
     assert case["jiraTransition"]["applied"] is False
     assert "jiraLabelPlan" not in case
     assert "reporterNextStep" not in case
     assert "proposedAttachment" not in case
 
-    # --- review-only artifact files exist and match ---
-    review_only_md = review / "01-triage/review-only" / f"{key}.md"
-    review_only_adf = review / "01-triage/review-only" / f"{key}.adf.json"
-    assert review_only_md.is_file()
-    assert review_only_adf.is_file()
-    assert preview["markdown"] in review_only_md.read_text()
-    assert json.loads(review_only_adf.read_text()) == preview["adf"]
-
-    # --- stale deliverable comment files cleaned ---
-    assert not (review / "01-triage/comments" / f"{key}.md").is_file()
-    assert not (review / "01-triage/comments" / f"{key}.adf.json").is_file()
-
-    # --- exact review index path ---
-    assert case["stage"] == "blocked"
-    assert case["blocker"] == row["blocker"]
-    assert (review / case["evidence"]).is_file()
-    index = (review / "START-HERE.md").read_text()
-    assert f"[Review-only preview](01-triage/review-only/{key}.md)" in index
-    assert "Proposed move to **Review**" not in index
-    assert f"01-triage/comments/{key}.md" not in index
-
-    # --- rerun produces identical output (no stale artifact leakage) ---
+    comments = review / "01-triage/comments"
+    assert (comments / f"{key}.md").read_text().strip() == case["proposedComment"]
+    assert json.loads((comments / f"{key}.adf.json").read_text()) == preview["adf"]
+    assert f"01-triage/comments/{key}.md" in (review / "START-HERE.md").read_text()
+    assert cli.main(["metrics", "--run", str(review), "--db", str(tmp_path / "missing.db")]) == 0
+    name = f"{key}-triage-metrics.json"
+    receipt = json.loads((review / "01-triage/audit/metrics" / name).read_text())
+    assert receipt["recordSource"] == "packets-only"
+    assert receipt["turns"] is None and receipt["verdict"] == "unclear"
+    (review / "01-triage/audit/delivery.json").write_text(
+        json.dumps({"attachments": [{"key": key, "file": name, "verified": True}]})
+    )
     assert cli.main(["finish", "--input", str(source), "--out", str(review)]) == 0
-    rerun = json.loads((review / "run.json").read_text())
-    assert rerun["cases"][key] == case
-    assert review_only_md.is_file()
-    assert not (review / "01-triage/comments" / f"{key}.md").is_file()
+    assert f"Triage metrics: `{name}`" in (comments / f"{key}.md").read_text()
+    audit["packets"][0]["commentPlan"]["status"] = "suppress"
+    packet_file.write_text(json.dumps(audit))
+    assert cli.main(["finish", "--input", str(source), "--out", str(review)]) == 0
+    suppressed = json.loads((review / "run.json").read_text())["cases"][key]
+    assert suppressed["delivery"] == "review_only"
+    assert "proposedComment" not in suppressed
+    assert not (comments / f"{key}.adf.json").exists()

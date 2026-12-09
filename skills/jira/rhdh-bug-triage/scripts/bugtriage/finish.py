@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import quote, urlsplit
 
-from .comments import comment_footer, render_adf
+from .comments import comment_footer, is_metrics_receipt_name, render_adf
 from .cycle import render_cycle_index
 from .events import required
 from .layout import refresh_review
@@ -38,46 +38,6 @@ def upstream_pull_request(url):
     """True for a pull request in a repository RHDH is built on top of."""
     path = urlsplit(url).path.split("/")
     return len(path) > 2 and is_upstream_repository("/".join(path[1:3]))
-
-
-def _render_review_preview(key, packet, case, next_step, gaps, fingerprint):
-    """Structured review-only Markdown for inconclusive findings.
-
-    Reuses the native ``_linked_text`` and ``ref_link`` rendering. The
-    content is explicitly not eligible for Jira posting — it surfaces the
-    verdict, outstanding evidence, next steps and genuine fingerprint for
-    human review only.
-    """
-    summary = packet.get("summary", "")
-    lines = [
-        f"## {ref_link(key)} — review-only preview",
-        "",
-        "**Verdict:** unclear",
-        "",
-        f"**Summary:** {_linked_text(summary)}",
-        "",
-    ]
-    if gaps:
-        lines.append("**Outstanding evidence:**")
-        lines.append("")
-        for gap in gaps:
-            lines.append(f"- {_linked_text(gap)}")
-        lines.append("")
-    if case.get("blocker"):
-        lines.append(f"**Blocker:** {_linked_text(case['blocker'])}")
-        lines.append("")
-    if next_step:
-        lines.append(f"**Next step:** {_linked_text(next_step)}")
-        lines.append("")
-    if case.get("finding"):
-        lines.append(f"**Finding:** {_linked_text(case['finding'])}")
-        lines.append("")
-    if fingerprint:
-        short = fingerprint.removeprefix("rhdh-bug-triage:")
-        lines.append(f"**Packet reference:** `{short}`")
-        lines.append("")
-    lines.append("*This is a review-only preview. No Jira mutations are proposed.*")
-    return "\n".join(lines)
 
 
 def release_summary(packet, stage, run):
@@ -395,6 +355,15 @@ def command_finish(args):
     run = Path(args.out)
     source = Path(args.input)
     packets = json.loads((run / "01-triage/audit/packets.json").read_bytes())["packets"]
+    delivery_path = run / "01-triage/audit/delivery.json"
+    delivery = json.loads(delivery_path.read_bytes()) if delivery_path.exists() else {}
+    verified_metrics = {
+        item["key"]: item["file"]
+        for item in delivery.get("attachments", [])
+        if item.get("verified") is True
+        and isinstance(item.get("key"), str)
+        and is_metrics_receipt_name(item["key"], item.get("file"))
+    }
     rows = json.loads(source.read_bytes())
     cases = {}
     proofs = {}
@@ -558,10 +527,10 @@ def command_finish(args):
         fields, messages = jira_field_plan(packet, stage, row, proposals, source.parent)
         messages.extend(priority_plan(packet))
         messages.extend(story_points_plan(packet))
-        for path, proposal in zip(proposal_paths, proposals):
+        for proposal_path, proposal in zip(proposal_paths, proposals):
             if not proposal.get("upstream"):
                 continue
-            patch = (path.parent / "change.patch").relative_to(run).as_posix()
+            patch = (proposal_path.parent / "change.patch").relative_to(run).as_posix()
             messages.append(
                 f"Upstream fix belongs in {proposal['repository']}: attach `{patch}` to {key} "
                 "and mention the upstream follow-up in the comment instead of opening a pull request."
@@ -815,8 +784,22 @@ def command_finish(args):
             # packet recommendation — same resolution in structured output
             # and rendered Markdown so the two never disagree.
             resolved_next = case.get("next", "") or packet.get("recommendedStep", "")
-            preview_md = _render_review_preview(
-                key, packet, case, resolved_next, all_gaps, fingerprint
+            plan = packet["commentPlan"]
+            preview_md = "\n\n".join(
+                (
+                    f"**Re: {ref_link(key)}**",
+                    "### TL;DR",
+                    "Triage verdict: unclear. " + _linked_text(case["finding"]),
+                    _linked_text(case["verification"]),
+                    "Still unverified: " + _linked_text(case["blocker"]),
+                    "Evidence: " + ref_link(ref if original else key),
+                    "### Next steps",
+                    "- " + _linked_text(resolved_next),
+                    comment_footer(
+                        fingerprint,
+                        verified_metrics.get(key, "") if plan.get("metricsFile") else "",
+                    ),
+                )
             )
             case["reviewPreview"] = {
                 "verdict": "unclear",
@@ -826,15 +809,19 @@ def command_finish(args):
                 "markdown": preview_md,
                 "adf": render_adf(preview_md),
             }
-            case["delivery"] = "review_only"
+            eligible = original and plan["status"] in {"propose", "review_required"}
+            case["delivery"] = "comment_only" if eligible else "review_only"
+            if eligible:
+                case["proposedComment"] = preview_md
+            else:
+                case.pop("proposedComment", None)
             case["jiraTransition"] = {
                 "observed": transition["observed"],
                 "state": "no_action",
                 "applied": False,
-                "reason": ("review-only: inconclusive triage, no mutations proposed"),
+                "reason": ("inconclusive triage leaves status unchanged"),
             }
             for field in (
-                "proposedComment",
                 "triagedLabelPlan",
                 "jiraLabelPlan",
                 "proposedJiraFields",
@@ -881,6 +868,8 @@ def command_finish(args):
                 if stale.is_file():
                     stale.unlink()
         elif case.get("proposedComment"):
+            for suffix in ("md", "adf.json"):
+                (run / "01-triage/review-only" / f"{key}.{suffix}").unlink(missing_ok=True)
             atomic_write(
                 run / "01-triage/comments" / f"{key}.md", (case["proposedComment"] + "\n").encode()
             )
