@@ -24,6 +24,7 @@ from bugtriage.jira import (  # noqa: E402
     view_acli,
 )
 from bugtriage.model import (  # noqa: E402
+    CANDIDATE_LABEL,
     as_text,
     extract_issues,
     load_export,
@@ -48,7 +49,7 @@ def issue(key="RHDHBUGS-1", **fields):
             "description": "A specific failure",
             "created": "2023-01-01T00:00:00Z",
             "status": {"name": "Backlog", "statusCategory": {"name": "To Do"}},
-            "labels": [],
+            "labels": ["rhdh-auto-triage-candidate"],
             "versions": [{"name": "1.5.0"}],
             "issuelinks": [],
             **fields,
@@ -88,7 +89,7 @@ def test_search_priority_ordered_bug_keys_partitions_and_fails_loudly(monkeypatc
             {
                 "key": "RHDHBUGS-5",
                 "fields": {
-                    "labels": ["RHDH-Customer"],
+                    "labels": ["RHDH-Customer", CANDIDATE_LABEL],
                     "priority": {"name": "Minor"},
                     "status": {"name": "Backlog", "statusCategory": {"name": "To Do"}},
                 },
@@ -98,7 +99,7 @@ def test_search_priority_ordered_bug_keys_partitions_and_fails_loudly(monkeypatc
             {
                 "key": "RHDHBUGS-8",
                 "fields": {
-                    "labels": [],
+                    "labels": [CANDIDATE_LABEL],
                     "priority": {"name": "Blocker"},
                     "status": {"name": "Backlog", "statusCategory": {"name": "To Do"}},
                 },
@@ -106,7 +107,7 @@ def test_search_priority_ordered_bug_keys_partitions_and_fails_loudly(monkeypatc
             {
                 "key": "RHDHBUGS-6",
                 "fields": {
-                    "labels": [],
+                    "labels": [CANDIDATE_LABEL],
                     "priority": {"name": "Major"},
                     "status": {"name": "Backlog", "statusCategory": {"name": "To Do"}},
                 },
@@ -116,7 +117,7 @@ def test_search_priority_ordered_bug_keys_partitions_and_fails_loudly(monkeypatc
             {
                 "key": "RHDHBUGS-2",
                 "fields": {
-                    "labels": [],
+                    "labels": [CANDIDATE_LABEL],
                     "priority": {"name": "Normal"},
                     "status": {"name": "Backlog", "statusCategory": {"name": "To Do"}},
                 },
@@ -143,7 +144,7 @@ def test_search_priority_ordered_bug_keys_partitions_and_fails_loudly(monkeypatc
                 {
                     "key": "RHDHBUGS-9",
                     "fields": {
-                        "labels": ["RHDH-Customer"],
+                        "labels": ["RHDH-Customer", CANDIDATE_LABEL],
                         "priority": {"name": "Blocker"},
                         "status": {"name": "Backlog", "statusCategory": {"name": "To Do"}},
                     },
@@ -153,6 +154,25 @@ def test_search_priority_ordered_bug_keys_partitions_and_fails_loudly(monkeypatc
 
     monkeypatch.setattr(jira, "search_acli", mismatch)
     with pytest.raises(jira.JiraAdapterError, match="mis-ordered"):
+        jira.search_priority_ordered_bug_keys()
+
+    def unlabelled(jql, **kwargs):
+        if jql == "tier0":
+            # Returned by an opt-in partition query but lacks the opt-in label.
+            return [
+                {
+                    "key": "RHDHBUGS-7",
+                    "fields": {
+                        "labels": [],
+                        "priority": {"name": "Minor"},
+                        "status": {"name": "Backlog", "statusCategory": {"name": "To Do"}},
+                    },
+                }
+            ]
+        return []
+
+    monkeypatch.setattr(jira, "search_acli", unlabelled)
+    with pytest.raises(jira.JiraAdapterError, match="opt-in"):
         jira.search_priority_ordered_bug_keys()
 
 
@@ -167,10 +187,17 @@ def test_customer_label_outranks_priority_and_high_priority_newest_first():
     recent = AS_OF.isoformat()
     rows = [
         issue("RHDHBUGS-8", created=recent, priority="Blocker"),
-        issue("RHDHBUGS-5", created=old, labels=["RHDH-Customer"], priority="Minor"),
+        issue(
+            "RHDHBUGS-5", created=old, labels=["RHDH-Customer", CANDIDATE_LABEL], priority="Minor"
+        ),
         issue("RHDHBUGS-6", created=recent, priority="Major"),
         issue("RHDHBUGS-7", created=old, priority="Major"),
-        issue("RHDHBUGS-9", created=recent, labels=["rhdh-customer"], priority="Minor"),
+        issue(
+            "RHDHBUGS-9",
+            created=recent,
+            labels=["rhdh-customer", CANDIDATE_LABEL],
+            priority="Minor",
+        ),
         issue("RHDHBUGS-2", created=old, priority="Normal"),
         issue("RHDHBUGS-3", created=old, priority="Undefined"),
     ]
@@ -192,8 +219,8 @@ def test_customer_label_outranks_priority_and_high_priority_newest_first():
 
 def test_unreadable_creation_date_sorts_last_within_its_tier():
     rows = [
-        issue("RHDHBUGS-1", created="unreadable", labels=["RHDH-Customer"]),
-        issue("RHDHBUGS-2", created=AS_OF.isoformat(), labels=["RHDH-Customer"]),
+        issue("RHDHBUGS-1", created="unreadable", labels=["RHDH-Customer", CANDIDATE_LABEL]),
+        issue("RHDHBUGS-2", created=AS_OF.isoformat(), labels=["RHDH-Customer", CANDIDATE_LABEL]),
         issue("RHDHBUGS-3", created="unreadable", priority="Critical"),
         issue("RHDHBUGS-4", created=AS_OF.isoformat(), priority="Critical"),
     ]
@@ -225,7 +252,7 @@ def test_all_open_bypasses_only_age_and_affects_filters():
     records = [
         issue("RHDHBUGS-1", versions=[], created=AS_OF.isoformat()),
         issue("RHDHBUGS-2", versions=[{"name": "future"}], created="unreadable"),
-        issue("RHDHBUGS-3", labels=["RHDH-Customer"]),
+        issue("RHDHBUGS-3", labels=["RHDH-Customer", CANDIDATE_LABEL]),
         issue("RHDHBUGS-4", status={"name": "Custom final", "statusCategory": {"name": "Done"}}),
         issue("OTHER-5"),
     ]
@@ -247,6 +274,49 @@ def test_exclusion_reason_accepts_main_orchestrator_arguments():
     ticket = normalize_issue(issue(versions=[]))
     assert not exclusion_reason(ticket)
     assert exclusion_reason(ticket, AS_OF, 90, "", "all-open") == ""
+
+
+def test_only_opted_in_bugs_are_eligible():
+    """The opt-in gate: a bug without the candidate label is never picked."""
+    rows = [
+        issue("RHDHBUGS-1", created="2023-01-01T00:00:00Z"),
+        issue("RHDHBUGS-2", created="2023-01-01T00:00:00Z", labels=[]),
+        issue("RHDHBUGS-3", created="2023-01-01T00:00:00Z", labels=["RHDH-Customer"]),
+    ]
+    selected, excluded, eligible = select(rows, size=5)
+    assert [item.ticket.key for item in selected] == ["RHDHBUGS-1"]
+    assert eligible == 1
+    reasons = {item["key"]: item["reason"] for item in excluded}
+    assert CANDIDATE_LABEL in reasons["RHDHBUGS-2"]
+    assert CANDIDATE_LABEL in reasons["RHDHBUGS-3"]
+
+
+def test_opted_out_customer_and_high_priority_bugs_are_still_excluded():
+    """No priority tier outranks the opt-in gate."""
+    rows = [
+        issue("RHDHBUGS-1", labels=["RHDH-Customer"]),
+        issue("RHDHBUGS-2", labels=[], priority="Blocker"),
+    ]
+    selected, excluded, eligible = select(rows)
+    assert selected == []
+    assert eligible == 0
+    assert all(CANDIDATE_LABEL in item["reason"] for item in excluded)
+
+
+def test_controls_bypass_the_opt_in_label():
+    rows = [issue("RHDHBUGS-1", labels=[])]
+    selected, excluded, eligible = select(rows, size=0, controls=[Control("RHDHBUGS-1")])
+    assert [item.ticket.key for item in selected] == ["RHDHBUGS-1"]
+    assert selected[0].kind == "control"
+    assert excluded == []
+    assert eligible == 0
+
+
+def test_priority_partitions_require_the_opt_in_label():
+    from bugtriage.selection import bug_priority_jqls
+
+    for jql, _ in bug_priority_jqls():
+        assert f'labels = "{CANDIDATE_LABEL}"' in jql
 
 
 def test_all_open_does_not_treat_an_unfetched_status_as_open():

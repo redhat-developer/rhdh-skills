@@ -92,7 +92,9 @@ class RunResult:
 def default_jql(aged_days=None, scope="all-open") -> str:
     return (
         "project = RHDHBUGS AND issuetype = Bug AND statusCategory != Done "
-        'AND (labels IS EMPTY OR labels NOT IN ("rhdh-bug-triaged")) ORDER BY created ASC, key ASC'
+        'AND labels = "rhdh-auto-triage-candidate" '
+        'AND labels NOT IN ("rhdh-bug-triaged") '
+        "ORDER BY created ASC, key ASC"
     )
 
 
@@ -264,12 +266,14 @@ def run(config: RunConfig) -> RunResult:
     sample["excluded"] = current_exclusions
 
     # A supplied manifest is not permission to bypass current eligibility.
+    # Named key routing bypasses only the candidate-label gate.
     from .selection import exclusion_reason
 
     selected_eligible = 0
     for key, entry in selection.items():
         ticket = tickets_by_key[key]
-        reason = exclusion_reason(ticket)
+        is_named = entry.get("kind") == "named"
+        reason = exclusion_reason(ticket, require_candidate_label=not is_named)
         if reason:
             raise RunError(f"sample issue {key} is no longer eligible: {reason}")
         selected_eligible += 1

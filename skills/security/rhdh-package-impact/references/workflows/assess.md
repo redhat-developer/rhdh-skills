@@ -5,7 +5,7 @@ Read-only. No mutation gate.
 ## Steps
 
 1. Resolve `--repo-root` (or `RHDH_PLUGINS_ROOT`) and the workspace name. See
-   [repo-layouts.md](../references/repo-layouts.md).
+   [repo-layouts.md](../repo-layouts.md).
 2. Ensure `GH_TOKEN` or `GITHUB_TOKEN` is set for Dependabot REST.
 3. Discover packages (unless the caller already supplied a list):
 
@@ -29,8 +29,8 @@ node "$SKILL_DIR/scripts/classify-cve-source.js" --repo-root "$REPO" \
 ```
 
 6. Report a markdown table to humans (script default) or the `--json` payload to
-   agents. Read [classifications.md](../references/classifications.md) when a
+   agents. Read [classifications.md](../classifications.md) when a
    verdict is unfamiliar.
 
-7. Recommend next step: bump (`workflows/bump-workspace.md`) or dismiss
-   (`workflows/dismiss-alerts.md`) — do not execute writes here.
+7. Recommend next step: bump (`bump-workspace.md`) or dismiss
+   (`dismiss-alerts.md`) — do not execute writes here.

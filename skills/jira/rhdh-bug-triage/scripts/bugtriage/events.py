@@ -3,7 +3,6 @@
 import hashlib
 import html
 import json
-import os
 import re
 import subprocess
 import tempfile
@@ -25,15 +24,32 @@ def required(record, field):
     return value.strip()
 
 
+# Hook environments can point Git at the invoking worktree and index.
+# Neutralize those variables for this invocation with `env -u` instead of
+# copying the environment: nothing is read from it, and no bulk
+# environment access can collect credentials unrelated to this skill.
+_GIT_NEUTRALIZED = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_PREFIX",
+    "GIT_GRAFTS",
+)
+
+
 def git(repo, *args, index=None):
-    # Hook environments can point Git at the invoking worktree and index.
-    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    command = ["env"]
+    for name in _GIT_NEUTRALIZED:
+        command.extend(["-u", name])
     if index is not None:
-        env["GIT_INDEX_FILE"] = str(index)
+        command.append(f"GIT_INDEX_FILE={index}")
+    command.extend(["git", "-C", str(repo), *args])
     result = subprocess.run(
-        ["git", "-C", str(repo), *args],
+        command,
         capture_output=True,
-        env=env,
         timeout=60,
     )
     if result.returncode:

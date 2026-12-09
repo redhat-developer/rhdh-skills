@@ -894,7 +894,7 @@ update_nvm_releases_readme() {
         -e "s|^NODE_HEADERS_VERSION=v[0-9].*|NODE_HEADERS_VERSION=${node_version}|" \
         "${readme}"
     # Example `node --version` output in the first code block.
-    sed -i -E "s/^v[0-9]+\\.[0-9]+\\.[0-9]+$/$(printf '%s' "${node_version}")/" "${readme}"
+    sed -i -E "s/^v[0-9]+\\.[0-9]+\\.[0-9]+$/${node_version}/" "${readme}"
     # Example podman run image tags follow the pinned builder FROM tag
     # (digest stripped) so the README matches builder.Containerfile.
     if [[ -n "${image}" ]]; then
@@ -1254,7 +1254,9 @@ update_plugin_catalog_node() {
     fi
 
     if [[ -n "${rhdh_src}" && -n "${rhdh_plain}" ]]; then
-        if [[ "$(printf '%s\n%s\n' "${node_plain}" "${rhdh_plain}" | sort -V | tail -n1)" == "${rhdh_plain}" ]]; then
+        local newest_plain
+        newest_plain=$(printf '%s\n%s\n' "${node_plain}" "${rhdh_plain}" | sort -V | tail -n1)
+        if [[ "${newest_plain}" == "${rhdh_plain}" ]]; then
             copy_nvm_tree "${rhdh_src}" "${repo_dir}"
             node_plain="${rhdh_plain}"
         else
@@ -1426,9 +1428,10 @@ go_mod_language_version() {
 # Return 0 if version $1 is greater than or equal to version $2.
 # Accepts optional "go" prefix. Empty operands are not greater-or-equal.
 go_version_gte() {
-    local left="${1#go}" right="${2#go}"
+    local left="${1#go}" right="${2#go}" newest
     [[ -n "${left}" && -n "${right}" ]] || return 1
-    [[ "$(printf '%s\n%s\n' "${left}" "${right}" | sort -V | tail -n1)" == "${left}" ]]
+    newest=$(printf '%s\n%s\n' "${left}" "${right}" | sort -V | tail -n1)
+    [[ "${newest}" == "${left}" ]]
 }
 
 # Normalize a Go version or pin ("1.26.4", "go1.26", "1.26") to "X.Y".
@@ -1440,24 +1443,6 @@ go_version_minor_line() {
     [[ -n "${major}" && -n "${minor}" ]] || return 0
     echo "${major}.${minor}"
 }
-
-# Return 0 when both versions share a major.minor line (go1.26.11, 1.26.0).
-# Accepts optional "go" prefix and Renovate pins ("1.26"). Empty operands
-# never share a line.
-go_version_same_minor() {
-    local left right
-    left=$(go_version_minor_line "${1}")
-    right=$(go_version_minor_line "${2}")
-    [[ -n "${left}" && -n "${right}" && "${left}" == "${right}" ]]
-}
-
-# True when $1 sits on a Go minor ABOVE line $2 (for example 1.27.4 over 1.26).
-go_version_above_line() {
-    local v="${1#go}" pin="${2#go}"
-    [[ -n "${v}" && -n "${pin}" ]] || return 1
-    go_version_gte "${v}" "${pin}.0" && ! go_version_same_minor "${v}" "${pin}"
-}
-
 
 # The repo's declared Go line from Renovate constraints.go ("1.26"), or empty
 # when .github/renovate.json has no pin. Run inside the repo directory.
@@ -1593,147 +1578,43 @@ update_operator_go_mod() {
     current_go=$(grep -E '^go ' go.mod 2>/dev/null | awk '{print $2}' || true)
     current_plain="${current_toolchain#go}"
 
-    # Never lower go.mod to match an older toolset image. A newer toolchain
-    # (for example from Renovate) is valid in Konflux local-toolchain mode.
-    # The go directive moves on main only; on a release branch the gap to the
-    # image is expected and only the toolchain directive follows the image.
-
-    # The Go line rules follow rhdh-operator docs/go-version-policy.md (see
-    # its TL;DR). On main the go directive tracks the go-toolset image and the
-    # Renovate pin (.github/renovate.json constraints.go, for example "1.26")
-    # must match it — a minor bump on main updates both in the same commit.
-    # On a release-* branch the go directive is frozen and the toolchain never
-    # crosses the Go line: the cap is the newer of the Renovate pin and the
-    # current go directive (RHIDP-18915). Hermeto resolves gomod dependencies
-    # against the branch's go line and rejects a newer-minor toolchain
-    # ("Required/recommended Go toolchain version 'x' is not supported yet"),
-    # and Renovate itself pins golang-version to patch updates within
-    # constraints.go. The cap also implements the exception path: when a
-    # security fix raises a release branch's go line (and the pin with it),
-    # later runs keep aligning the toolchain to patch releases of that new,
-    # larger line — otherwise the .y value never moves on a release branch.
-    local cap_line renovate_line
-    cap_line=$(go_version_minor_line "${current_go}")
-    renovate_line=$(go_version_minor_line "$(go_mod_renovate_go_line)")
-    if [[ -n "${renovate_line}" ]] && { [[ -z "${cap_line}" ]] || \
-        [[ "$(printf '%s\n%s\n' "${cap_line}" "${renovate_line}" | sort -V | tail -n1)" == "${renovate_line}" ]]; }; then
-        cap_line="${renovate_line}"
-    fi
-
-    # Repair drift above the Go line (RHIDP-18915): the Renovate pin is the
-    # source of truth for the go 1.y version on every branch, main included,
-    # so a go/toolchain/godebug sitting above it comes back down to the pin.
-    # (must-gather #674 and operator #4292 raised the pin to match drifted
-    # go.mod lines instead — the opposite of the policy.) Lowering to the pin
-    # is repair; lowering to match an older image stays forbidden.
-    if [[ -n "${renovate_line}" ]] \
-        && { go_version_above_line "${current_go}" "${renovate_line}" \
-             || go_version_above_line "${current_plain}" "${renovate_line}" \
-             || go_version_above_line "$(go_mod_godebug_pin)" "${renovate_line}"; }; then
-        local repair_go=0 repair_toolchain=0 repair_godebug=0 target_go="${current_go}" target_tc="${current_plain}"
-        if go_version_above_line "${current_go}" "${renovate_line}"; then
-            repair_go=1
-            target_go="${renovate_line}.0"
-        fi
-        if go_version_above_line "${current_plain}" "${renovate_line}"; then
-            repair_toolchain=1
-            # The toolchain lands on the image's Go when the image carries the
-            # pin's line, else on the pin's .0; Renovate raises the patch from
-            # there within the line.
-            if go_version_same_minor "${go_full}" "${renovate_line}"; then
-                target_tc="${go_full}"
-            else
-                target_tc="${renovate_line}.0"
-            fi
-        fi
-        if go_version_above_line "$(go_mod_godebug_pin)" "${renovate_line}" \
-            || { [[ ${repair_go} -eq 1 ]] && [[ -z "$(go_mod_godebug_pin)" ]]; }; then
-            repair_godebug=1
-        fi
-        log "Go toolchain: repairing go.mod back to the Go line ${renovate_line} on ${branch} (go ${current_go} / ${current_toolchain:-none} / godebug $(go_mod_godebug_pin || echo none) sit above the pin; RHIDP-18915)"
-        write_go_mod_versions "${target_go}" "${target_tc}" "${repair_go}" "${repair_toolchain}" "${repair_godebug}"
-        if ! go_mod_tidy "${image}" "${repo_dir}"; then
-            log "Go toolchain: go mod tidy failed; restoring go.mod / go.sum"
-            git checkout -- go.mod go.sum .github/renovate.json 2>/dev/null || true
-            status_fail "${kind}" "${branch}" go "Go toolchain: go mod tidy failed after repairing go.mod"
-            popd >/dev/null
-            return 0
-        fi
-        local post_repair_go
-        post_repair_go=$(grep -E '^go ' go.mod 2>/dev/null | awk '{print $2}' || true)
-        if [[ -n "${target_go}" && "${post_repair_go}" != "${target_go}" ]]; then
-            log "Go toolchain: go mod tidy moved the go directive to ${post_repair_go}; restoring go.mod / go.sum"
-            git checkout -- go.mod go.sum .github/renovate.json 2>/dev/null || true
-            status_fail "${kind}" "${branch}" go "Go toolchain: go mod tidy changed the go directive from ${target_go} to ${post_repair_go} during repair"
-            popd >/dev/null
-            return 0
-        fi
-        commit_push_paths "${branch}" "chore: repair go.mod to the Renovate go line ${renovate_line} [skip-build]" go.mod go.sum
-        popd >/dev/null
-        return 0
-    fi
-
+    # Two rules (rhdh-operator docs/go-version-policy.md):
+    # 1. main — the go-toolset image is the source of truth: go, toolchain,
+    #    godebug and the renovate pin are all derived from it, in one commit.
+    # 2. release-* — only the toolchain directive is updated, aligned with the
+    #    go version that ships with the go-toolset image; go, godebug and the
+    #    pin are never touched.
+    # Never lower go.mod to match an older image.
+    local expected_go="${current_go}"
     if go_directive_bump_allowed "${branch}"; then
         if [[ -z "${current_go}" ]] || ! go_version_gte "${current_go}" "${go_lang}"; then
             bump_go=1
-        fi
-        # The pin is the ceiling on main too: an image whose Go crosses the
-        # pin's line does not move the directive. Raise constraints.go
-        # deliberately to take a new minor.
-        if [[ ${bump_go} -eq 1 && -n "${renovate_line}" ]] \
-            && go_version_above_line "${go_lang}" "${renovate_line}"; then
-            bump_go=0
-            log "Go toolchain: not raising go to ${go_lang} on ${branch} (image crosses the Renovate pin ${renovate_line})"
+            expected_go="${go_lang}"
         fi
     elif [[ -n "${current_go}" ]] && ! go_version_gte "${current_go}" "${go_lang}"; then
-        log "Go toolchain: keeping go ${current_go} on ${branch} (go directive is main-only; toolchain only)"
+        log "Go toolchain: keeping go ${current_go} on ${branch}"
     fi
 
-    local expected_go="${current_go}"
-    if [[ ${bump_go} -eq 1 ]]; then
-        expected_go="${go_lang}"
-    fi
-
-    # On main the toolchain follows the (possibly just-bumped) go directive;
-    # on a release branch it stays within the cap — the newer of the Renovate
-    # pin and the frozen go directive. Patch releases within the line are how
-    # the branch keeps standard-library security fixes; when the image's Go
-    # is a newer minor than the allowed line, keep the toolchain pin and let
-    # the Dockerfile FROM bump ship alone.
-    local toolchain_line="${expected_go}"
-    if ! go_directive_bump_allowed "${branch}"; then
-        toolchain_line="${cap_line}"
-    fi
+    # The toolchain directive must align with the version of Go that ships
+    # with the go-toolset image; on both main and release-* branches, it
+    # aligns to the go-toolset image.
     if [[ -z "${current_plain}" ]] || ! go_version_gte "${current_plain}" "${go_full}"; then
-        if go_version_same_minor "${toolchain_line}" "${go_full}"; then
-            bump_toolchain=1
-        else
-            log "Go toolchain: not bumping toolchain on ${branch} (image go${go_full} crosses the Go line ${toolchain_line}; the .y value never moves on a release branch; RHIDP-18915)"
-        fi
+        bump_toolchain=1
     fi
 
-    # On main the Renovate pin must equal the go directive's minor, so a minor
-    # bump includes .github/renovate.json constraints.go in the same commit.
-    # This also repairs a pin left behind by an earlier bump (go 1.27.0 + pin
-    # "1.26"). Release branches never edit the pin: Renovate reads it from
-    # the default branch only (go-version-policy.md TL;DR).
+    # main only: the renovate pin and godebug follow the go directive.
     local bump_pin=0
     if go_directive_bump_allowed "${branch}" && [[ -f .github/renovate.json ]]; then
         local wanted_line
         wanted_line=$(go_version_minor_line "${expected_go}")
-        if [[ -n "${wanted_line}" && "${renovate_line}" != "${wanted_line}" ]]; then
+        if [[ -n "${wanted_line}" ]] \
+            && "${wanted_line}" != "$(go_version_minor_line "$(go_mod_renovate_go_line)")"; then
             bump_pin=1
         fi
     fi
-
-    # On main the pin must equal the go directive, so it moves with it. This also
-    # repairs a pin left behind by an earlier bump (go 1.27.0 + go1.26 pin).
     if go_directive_bump_allowed "${branch}"; then
-        local resulting_go="${current_go}" wanted_pin
-        if [[ ${bump_go} -eq 1 ]]; then
-            resulting_go="${go_lang}"
-        fi
-        wanted_pin=$(go_mod_godebug_default "${resulting_go}")
+        local wanted_pin
+        wanted_pin=$(go_mod_godebug_default "${expected_go}")
         if [[ -n "${wanted_pin}" && "$(go_mod_godebug_pin)" != "${wanted_pin}" ]]; then
             bump_godebug=1
         fi

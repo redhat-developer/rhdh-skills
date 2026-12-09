@@ -10,8 +10,8 @@ In the source checkout run `uv run pytest`, `uv run ruff check .` and
 `uv run ruff format --check .`. Verify installed-skill links and regenerated
 catalog routing too. A prose-only change must preserve the CLI/schema contracts,
 not an exact incidental heading or sentence. The
-[workflow](../workflows/triage-aged-bugs.md) owns runnable end-to-end commands;
-the [schema](report-schema.md) owns fields and migration.
+the step-by-step workflow owns runnable end-to-end commands;
+the schema owns fields and migration.
 
 ## Known-answer and hard-negative matrix
 
@@ -30,7 +30,7 @@ definitive gate or become a command to post, close, fix, or backport.
 | Positive fixed | Matching incorporated artifact covers the whole issue, shipped carrying release and exact target ancestry, cited validation and independent agreement produce the correct fixed recommendation. |
 | Hard negatives | Similar title/different trigger or fix; inward duplicate link; newer/undated/customer target; duplicate chain; conflicting cluster; partial fix; closed-unmerged or unreleased PR; older-stream fix absent from target; contradictory runtime evidence; copied review flags. |
 | Current validity | Cited exact-release `persists` succeeds; cited `resolved` plus whole-scope removal supports obsolete. Open status, no PR hit, missing/wrong-release/uncited validation or non-repro without cause must not become definitive validity. |
-| Selection | Open bugs in the priority order — `RHDH-Customer`-labelled oldest first, then non-customer Blocker/Critical/Major newest first, then the rest oldest first, ties by Jira key — across teams. Skip already-triaged bugs and Done issues. Verify queue refresh, resume and local label proposals. |
+| Selection | Open bugs carrying the `rhdh-auto-triage-candidate` opt-in label, in the priority order — `RHDH-Customer`-labelled oldest first, then non-customer Blocker/Critical/Major newest first, then the rest oldest first, ties by Jira key — across teams. Skip already-triaged bugs and Done issues. A bug without the candidate label is never picked; operator-named controls bypass the gate. Verify queue refresh, resume and local label proposals. |
 | Investigation gate | Missing directory/file, mismatched key, blank/unknown verdict and malformed inputs fail before a successful report. An honestly investigated uncertainty is supported; a template is not adjudication. |
 | Requirement verification | `--require-investigation` rejects absent/not-started records, missing observations/citations, mismatched release and false completion with unknown requirements. Positive/negative checks need direct method-matching evidence. A specific blocked check is visible; a valid source diagnosis survives unrelated closure gates. |
 | Read adapters | Search-to-full-view fallback, pagination/partial envelope rejection, deployment-specific customer mappings, missing fields, ADF hidden Jira/PR/support links, and exact Jira-key boundaries. |
@@ -76,7 +76,7 @@ release-record read occurred.
    End-to-end agent review must also confirm no remote writer or cluster mutation
    is invoked outside the workflow's gated delivery step.
 7. Verify general diagnosis follows the owning
-   [bug-verification loop](bug-verification.md) for every bug type. Verify
+   bug-verification loop for every bug type. Verify
    `/rhdh-context`, `/rhdh-jira-api`, `/rhdh-forge` and any available inspection-only
    specialist assistance are actually used as needed, and `/prose-editing` runs
    once on the final draft batch before preview.

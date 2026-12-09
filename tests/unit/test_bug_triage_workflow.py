@@ -46,7 +46,7 @@ def inputs(tmp_path):
             "created": "2025-01-01T00:00:00Z",
             "updated": "2026-11-01T00:00:00Z",
             "versions": [{"name": "1.9.0"}],
-            "labels": [],
+            "labels": ["rhdh-auto-triage-candidate"],
             "issuelinks": [],
             "comment": {"comments": [], "total": 0, "startAt": 0},
             "customfield_12345": None,
@@ -234,7 +234,11 @@ def test_legacy_age_setting_does_not_limit_selection(inputs):
 
 @pytest.mark.parametrize(
     "change",
-    [{"labels": ["RHDH-Customer"]}, {"status": {"name": "Closed"}}],
+    [
+        {"labels": ["RHDH-Customer", "rhdh-auto-triage-candidate"]},
+        {"labels": []},
+        {"status": {"name": "Closed"}},
+    ],
 )
 def test_saved_controls_recheck_customer_and_done_exclusions(inputs, change):
     path = Path(inputs.input_path)
@@ -251,7 +255,7 @@ def test_saved_controls_recheck_customer_and_done_exclusions(inputs, change):
     assert sample["eligibleCount"] == 1
     document["issues"][0]["fields"].update(change)
     path.write_text(json.dumps(document))
-    if "labels" in change:
+    if "labels" in change and change["labels"]:
         run(inputs)
         return
     with pytest.raises(RunError, match="stale|control.*no longer eligible"):
@@ -331,9 +335,10 @@ def test_failed_searches_and_bounded_coverage_survive_into_report(inputs, tmp_pa
     assert result.manifest["coverage"]["assessedIssues"] == 1
 
 
-def test_default_inventory_includes_unlabelled_issues():
-    assert "labels IS EMPTY" in default_jql(90)
+def test_default_inventory_requires_the_opt_in_label():
+    assert 'labels = "rhdh-auto-triage-candidate"' in default_jql(90)
     assert 'labels NOT IN ("rhdh-bug-triaged")' in default_jql(90)
+    assert "labels IS EMPTY" not in default_jql(90)
     assert "created <=" not in default_jql(90, "all-open")
 
 
@@ -762,9 +767,11 @@ def test_finish_requires_consistent_evidence_for_all_selected_issues(inputs, tmp
         in draft
     )
     assert (
-        draft.splitlines()[-2].rstrip()
+        draft.splitlines()[-3].rstrip()
         == "rhdh-agentic-bug-triager · AI-generated. Check for accuracy."
     )
+    assert draft.splitlines()[-2].startswith("Triage metrics: `")
+    assert draft.splitlines()[-2].rstrip().endswith(f"{key}-triage-metrics.json`")
     assert draft.splitlines()[-1].startswith("`v1:")
     completed = (review / "run.json").read_bytes()
     case = json.loads(completed)["cases"][key]

@@ -28,7 +28,7 @@ def record(key="RHDHBUGS-2", **fields):
             "description": "Open Template Editor as test2. Expected empty templates, got 404.",
             "status": {"name": "New", "statusCategory": {"name": "To Do"}},
             "created": "2026-10-01T04:44:03Z",
-            "labels": [],
+            "labels": ["rhdh-auto-triage-candidate"],
             "issuelinks": [],
             "comments": [],
             "commentsComplete": True,
