@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from .comments import is_metrics_receipt_name
 from .report import now_iso, write_json
 
 METRICS_SCHEMA_VERSION = 5
@@ -372,21 +373,11 @@ def skill_revision() -> Optional[str]:
 def _attachment_name(key: str, packet: Optional[Dict[str, Any]]) -> str:
     plan = (packet or {}).get("commentPlan") or {}
     named = plan.get("metricsFile")
-    if isinstance(named, str) and named:
+    if named and not is_metrics_receipt_name(key, named):
+        raise MetricsError(f"invalid receipt filename for {key}")
+    if named:
         return named
     return f"{key}-triage-metrics.json"
-
-
-def _is_metrics_receipt_name(key: str, filename: Any) -> bool:
-    """True for any metrics receipt filename minted for this bug.
-
-    Matches the stable ``<KEY>-triage-metrics.json`` and the dated
-    ``<KEY>-triage-metrics-<date>.json`` an earlier delivery may have
-    attached, so a bug that already carries a receipt never gets a
-    second one under either scheme.
-    """
-    name = str(filename or "")
-    return name.startswith(f"{key}-triage-metrics") and name.endswith(".json")
 
 
 def _empty_bucket() -> Dict[str, Any]:
@@ -400,23 +391,25 @@ def _empty_bucket() -> Dict[str, Any]:
 
 def build_receipt(
     key: str,
-    store: OpenCodeStore,
+    store: Optional[OpenCodeStore],
     ledger: Dict[str, Any],
     packet: Optional[Dict[str, Any]],
     run_root: Path,
 ) -> Dict[str, Any]:
     ledger_sessions = list(ledger["bug_sessions"].get(key, []))
-    sessions = list(dict.fromkeys(ledger_sessions)) or store.session_ids_for_key(key)
+    sessions = (
+        (list(dict.fromkeys(ledger_sessions)) or store.session_ids_for_key(key)) if store else []
+    )
     record_source = "ledger" if ledger_sessions else "heuristic-title-match"
-    if not sessions:
-        record_source = "packets-only"
 
     loaded: List[SessionMetrics] = []
     for session_id in sessions:
-        try:
-            loaded.append(store.load(session_id))
-        except sqlite3.Error as error:
-            raise MetricsError(f"cannot read session {session_id}: {error}") from error
+        loaded.append(store.load(session_id))
+
+    if not any(item.turns or item.calls for item in loaded):
+        if not packet:
+            raise MetricsError(f"no timing records or triage packet for {key}")
+        record_source = "packets-only"
 
     calls: List[CallRecord] = []
     for session_metrics in loaded:
@@ -560,6 +553,11 @@ def build_receipt(
         },
         "attachmentName": _attachment_name(key, packet),
     }
+    if record_source == "packets-only":
+        receipt.update(
+            timing=None, turns={"count": None}, tokens=None, skills={}, expectedButNotSeen={}
+        )
+        return receipt
     check_invariants(receipt, calls)
     return receipt
 
@@ -611,6 +609,18 @@ def sanitize_receipt(receipt: Dict[str, Any]) -> Dict[str, Any]:
     Local paths, session IDs, raw command text and private targets are
     removed; aggregates, public repository names and the scoring block stay.
     """
+    if receipt["recordSource"] == "packets-only":
+        return {
+            "schemaVersion": receipt["schemaVersion"],
+            "issueKey": receipt["issueKey"],
+            "verdict": receipt["verdict"],
+            "verification": dict(receipt["verification"]),
+            "recordSource": "packets-only",
+            "turns": None,
+            "toolCalls": None,
+            "investigationMs": None,
+            "tokens": None,
+        }
     sanitized = {
         "schemaVersion": receipt["schemaVersion"],
         "issueKey": receipt["issueKey"],
@@ -670,6 +680,13 @@ def build_rollup(
     runtime_required = 0
     runtime_reached = 0
     for receipt in receipts:
+        verification = receipt["verification"]
+        if verification.get("runtimeRequired") is True:
+            runtime_required += 1
+            if verification.get("affectedPathReached") is True:
+                runtime_reached += 1
+        if receipt["recordSource"] == "packets-only":
+            continue
         for name, skill in receipt["skills"].items():
             skills[name]["turns"] += skill["turns"]
             skills[name]["calls"] += skill["calls"]
@@ -701,11 +718,6 @@ def build_rollup(
         totals["turns"] += receipt["turns"]["count"]
         for name, value in receipt["tokens"].items():
             totals[f"tokens{name.capitalize()}"] += value
-        verification = receipt["verification"]
-        if verification.get("runtimeRequired") is True:
-            runtime_required += 1
-            if verification.get("affectedPathReached") is True:
-                runtime_reached += 1
     slow_calls.sort(key=lambda call: -call["ms"])
     return {
         "schemaVersion": ROLLUP_SCHEMA_VERSION,
@@ -845,6 +857,9 @@ def attach_receipts(
             continue
         if keys and key not in keys:
             continue
+        if key != receipt_path.stem or not is_metrics_receipt_name(key, attachment_name):
+            results.append({"key": key, "error": "invalid receipt key or attachment filename"})
+            continue
         attachment = metrics_dir / attachment_name
         if not attachment.is_file():
             results.append({"key": key, "error": f"sanitized receipt missing: {attachment_name}"})
@@ -869,7 +884,7 @@ def attach_receipts(
                 (
                     name
                     for name in existing
-                    if name == attachment_name or _is_metrics_receipt_name(key, name)
+                    if name == attachment_name or is_metrics_receipt_name(key, name)
                 ),
                 None,
             )
@@ -877,6 +892,7 @@ def attach_receipts(
                 skip = {"key": key, "file": prior, "verified": True, "alreadyAttached": True}
                 if prior != attachment_name:
                     skip["requestedName"] = attachment_name
+                _record_delivery(root, skip)
                 results.append(skip)
                 continue
             status, body = request(
@@ -921,12 +937,13 @@ def attach_receipts(
     return results
 
 
-def harvest_run(run_root: str, db_path: str = "") -> Dict[str, Any]:
+def harvest_run(run_root: str, db_path: str = "", *, packets_only: bool = False) -> Dict[str, Any]:
     """Harvest every bug in a run; a per-bug failure never stops the batch."""
     root = Path(run_root)
     if not root.is_dir():
         raise MetricsError(f"run root not found: {root}")
-    store = OpenCodeStore(db_path or default_store_path())
+    path = db_path or default_store_path()
+    store = OpenCodeStore(path) if not packets_only and Path(path).is_file() else None
     ledger = read_ledger(root)
     packets_doc = read_packets(root)
     packets = packets_doc.get("_packets", {})
@@ -943,7 +960,13 @@ def harvest_run(run_root: str, db_path: str = "") -> Dict[str, Any]:
     receipts: List[Dict[str, Any]] = []
     for key in keys:
         try:
-            receipt = build_receipt(key, store, ledger, packets.get(key), root)
+            try:
+                receipt = build_receipt(key, store, ledger, packets.get(key), root)
+            except sqlite3.DatabaseError as error:
+                if not packets.get(key):
+                    raise
+                receipt = build_receipt(key, None, ledger, packets[key], root)
+                receipt["timingUnavailableReason"] = str(error)
             write_json(metrics_dir / f"{key}.json", receipt)
             write_json(metrics_dir / receipt["attachmentName"], sanitize_receipt(receipt))
             results.append(
