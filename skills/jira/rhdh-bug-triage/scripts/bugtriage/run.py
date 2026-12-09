@@ -266,12 +266,14 @@ def run(config: RunConfig) -> RunResult:
     sample["excluded"] = current_exclusions
 
     # A supplied manifest is not permission to bypass current eligibility.
+    # Named key routing bypasses only the candidate-label gate.
     from .selection import exclusion_reason
 
     selected_eligible = 0
     for key, entry in selection.items():
         ticket = tickets_by_key[key]
-        reason = exclusion_reason(ticket)
+        is_named = entry.get("kind") == "named"
+        reason = exclusion_reason(ticket, require_candidate_label=not is_named)
         if reason:
             raise RunError(f"sample issue {key} is no longer eligible: {reason}")
         selected_eligible += 1

@@ -46,6 +46,7 @@ class SelectionConfig:
     current_release: str = ""
     scope: str = "all-open"
     all_tickets: bool = False
+    target_key: str = ""
 
 
 @dataclass
@@ -150,6 +151,40 @@ def exclusion_reason(
     return ""
 
 
+def _select_target_key(
+    by_key: Dict[str, Ticket],
+    config: SelectionConfig,
+    as_of: datetime,
+) -> tuple[List[Selection], List[Dict[str, str]], int]:
+    """Select a single named issue, bypassing only the candidate-label gate.
+
+    All other eligibility checks (project scope, issue type, Done status,
+    already-triaged label, readable status) still apply. The comparison
+    backlog can contain other issues but the selection never expands beyond
+    the named key. Missing, invalid, or ineligible keys stop with a specific
+    reason — no batch fallback.
+    """
+    key = config.target_key
+    validate_issue_key(key)
+
+    if key not in by_key:
+        raise ValueError(f"named key {key} is not present in the input")
+
+    ticket = by_key[key]
+    # Bypass only the candidate-label gate; all other eligibility checks apply.
+    reason = exclusion_reason(ticket, require_candidate_label=False)
+    if reason:
+        raise ValueError(f"named key {key} is not eligible: {reason}")
+
+    selected = [Selection(ticket, "named", stratum_of(ticket), age_days(ticket.created, as_of))]
+
+    # Eligible count still reflects the full population's batch eligibility
+    # so downstream stale checks remain consistent.
+    eligible_count = sum(1 for t in by_key.values() if not exclusion_reason(t))
+
+    return selected, [], eligible_count
+
+
 def select_sample(
     tickets: Iterable[Ticket],
     config: SelectionConfig,
@@ -164,6 +199,10 @@ def select_sample(
         if ticket.key in by_key:
             raise ValueError(f"duplicate issue key in selection: {ticket.key}")
         by_key[ticket.key] = ticket
+
+    # Named key routing: bypass the candidate-label gate for exactly one key.
+    if config.target_key:
+        return _select_target_key(by_key, config, as_of)
 
     control_keys = {control.key for control in config.controls}
     if len(control_keys) != len(config.controls):

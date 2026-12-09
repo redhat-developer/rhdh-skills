@@ -52,6 +52,7 @@ from .run import (
     run,
 )
 from .selection import Control, SelectionConfig, bug_priority_jqls
+from .snapshot import SnapshotError, load_snapshot_backlog, load_snapshot_export
 from .verification import collect_verification
 
 
@@ -198,6 +199,17 @@ def command_fetch(args: argparse.Namespace) -> int:
     path = Path(args.out)
     if path.exists():
         raise RunError(f"refusing to overwrite export: {path}")
+
+    # Snapshot path: load from a host-prepared file, never call acli.
+    if getattr(args, "snapshot", None):
+        document = load_snapshot_export(args.snapshot, _field_names(args.field_names))
+        write_json(path, document)
+        print(
+            f"Loaded {len(document['issues'])} issue(s) from snapshot into {path} "
+            f"(source: {document['provenance'].get('snapshotSource', 'unknown')})"
+        )
+        return 0
+
     jql = args.jql
     expected = None
     if args.inventory:
@@ -228,6 +240,9 @@ def command_fetch(args: argparse.Namespace) -> int:
 
 
 def command_select(args: argparse.Namespace) -> int:
+    target_key = getattr(args, "key", None) or ""
+    if target_key and (args.control or args.all or args.batch > 1):
+        raise RunError("--key cannot be combined with --control, --all, or batch > 1")
     as_of = parse_as_of(args.as_of)
     tickets = _load_tickets(args)
     jql = args.jql or default_jql()
@@ -239,6 +254,7 @@ def command_select(args: argparse.Namespace) -> int:
         current_release=args.current_release,
         scope=args.scope,
         all_tickets=args.all,
+        target_key=target_key,
     )
     if (
         args.batch < 1
@@ -400,11 +416,23 @@ def command_brief(args: argparse.Namespace) -> int:
 
 
 def command_backlog(args: argparse.Namespace) -> int:
-    if not args.search_jql and not args.full_jql:
-        raise RunError("backlog needs at least one --search-jql or --full-jql part")
     path = Path(args.out)
     if path.exists():
         raise RunError(f"refusing to overwrite backlog: {path}")
+
+    # Snapshot path: load from a host-prepared file, never call acli.
+    if getattr(args, "snapshot", None):
+        document = load_snapshot_backlog(args.snapshot, _field_names(args.field_names))
+        write_json(path, document)
+        parts = document["provenance"]["parts"]
+        print(
+            f"Loaded a {len(document['issues'])}-record backlog from snapshot "
+            f"into {path} ({len(parts)} part(s))"
+        )
+        return 0
+
+    if not args.search_jql and not args.full_jql:
+        raise RunError("backlog needs at least one --search-jql or --full-jql part")
     document = build_backlog(
         search_jqls=list(args.search_jql or []),
         full_jqls=list(args.full_jql or []),
@@ -619,6 +647,28 @@ def command_check(args: argparse.Namespace) -> int:
     return 0 if probe.get("readable") or args.allow_missing else 1
 
 
+def command_query(args: argparse.Namespace) -> int:
+    from .snapshot import snapshot_query_spec
+
+    key = getattr(args, "key", None) or ""
+    spec = snapshot_query_spec(key=key)
+    if args.json:
+        print(json.dumps(spec, indent=2))
+    else:
+        if key:
+            print(f"Single-issue query for {key}:")
+        else:
+            print("Default candidate query (JQL):")
+        print(f"  {spec['jql']}")
+        print(f"\nRequired fields: {', '.join(spec['requiredFields'])}")
+        print(f"Backlog query (open): {spec['backlogOpenJql']}")
+        print(f"Backlog query (closed): {spec['backlogClosedJql']}")
+        print("\nThe host runs these queries through its authorized read-only Jira")
+        print("integration and writes the results as a snapshot JSON file.")
+        print("See references/snapshot-preparation.md for the full workflow.")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="triage",
@@ -675,6 +725,10 @@ def build_parser() -> argparse.ArgumentParser:
     source = fetch_parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--jql")
     source.add_argument("--inventory", help="frozen all-open bug inventory")
+    source.add_argument(
+        "--snapshot",
+        help="host-prepared JSON snapshot file (read-only, no live Jira)",
+    )
     fetch_parser.add_argument("--batch", type=int, default=1)
     fetch_parser.add_argument("--size", type=int, default=DEFAULT_SAMPLE_SIZE)
     fetch_parser.add_argument("--out", required=True)
@@ -710,6 +764,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--control",
         action="append",
         help="a bug with a known answer, to check us; KEY=label (repeatable)",
+    )
+    select_parser.add_argument(
+        "--key",
+        help="select only this named key, bypassing the candidate-label gate",
     )
     select_parser.add_argument("--as-of", default="", help="YYYY-MM-DD; defaults to today")
     select_parser.add_argument("--out", help="write the manifest here")
@@ -872,6 +930,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="build the list of bugs to search for duplicates and fixes, in one step",
     )
     backlog_parser.add_argument(
+        "--snapshot",
+        help="host-prepared JSON backlog snapshot file (read-only, no live Jira)",
+    )
+    backlog_parser.add_argument(
         "--search-jql",
         action="append",
         default=[],
@@ -927,6 +989,17 @@ def build_parser() -> argparse.ArgumentParser:
     check_parser.add_argument("--allow-missing", action="store_true")
     check_parser.set_defaults(func=command_check)
 
+    query_parser = subparsers.add_parser(
+        "query",
+        help="print the default candidate query and required fields for snapshot preparation",
+    )
+    query_parser.add_argument(
+        "--key",
+        help="return a single-issue fetch spec instead of the batch candidate query",
+    )
+    query_parser.add_argument("--json", action="store_true")
+    query_parser.set_defaults(func=command_query)
+
     return parser
 
 
@@ -935,6 +1008,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
     try:
         return args.func(args)
-    except (RunError, JiraAdapterError, ForgeAdapterError, ValueError, OSError) as error:
+    except (
+        RunError,
+        JiraAdapterError,
+        ForgeAdapterError,
+        SnapshotError,
+        ValueError,
+        OSError,
+    ) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
