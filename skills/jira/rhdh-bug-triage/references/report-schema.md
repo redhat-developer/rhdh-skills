@@ -267,8 +267,13 @@ time and calls went; it never measures correctness. Structure, top to bottom:
 - Identity: `issueKey`, `batchId`, `skillRevision`, `recordSource`
   (`ledger`, `heuristic-title-match` or `packets-only`), `sessions`.
 - With `recordSource: packets-only`, the Jira receipt carries the issue key,
-  verdict and verification from the packet. Its turns, tool calls, elapsed
-  time and tokens are null. The batch totals count measured sessions only.
+  verdict, verification and estimate from the packet. Its per-call breakdown
+  is null when unmeasured, but any harness-measured fields are preserved:
+  `timing.investigationMs` / `timing.wallMs` (Chai `investigationElapsedSeconds`
+  or `wallMs`), `turns.count`, `toolCalls`, `tokens`, `skills`,
+  `expectedButNotSeen`, `coverage` and `model` when a `*.chai.json` sidecar is
+  present (`01-triage/audit/metrics/<KEY>.chai.json` or `chai.json`). The batch
+  totals count measured sessions only.
 - `timing`: an exact decomposition with no double counting —
   `wallMs = idleMs + modelMs + toolMs + toolQueueMs`. Model time is turn
   time minus tool execution minus dispatch queue; queue sits inside turn

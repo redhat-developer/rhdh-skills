@@ -370,6 +370,44 @@ def skill_revision() -> Optional[str]:
     return head if re.fullmatch(r"[0-9a-f]{40}", head) else None
 
 
+def _read_chai_metrics(run_root: Path, key: str) -> Optional[Dict[str, Any]]:
+    """Read Chai sidecar metrics if present.
+
+    Chai (or any non-OpenCode harness) may write a per-bug sidecar with
+    timing/token/skill measurements it can capture. Supported locations
+    (first found wins):
+
+    - ``01-triage/audit/metrics/<KEY>.chai.json``
+    - ``01-triage/audit/metrics/chai.json`` (single-bug runs)
+    - ``01-triage/audit/chai.json``
+
+    Expected shape is a flat JSON with any of:
+    ``wallMs``, ``investigationMs``, ``investigationElapsedSeconds``,
+    ``turns``, ``tokens`` (``{input, output, cacheRead, cacheWrite}``),
+    ``toolCalls`` (``{count, failed}``), ``skills`` (sanitized skills map),
+    or ``timing`` (``{wallMs, idleMs, modelMs, toolMs, toolQueueMs}``).
+    Missing fields are ignored. Invalid JSON is ignored.
+    """
+    candidates = [
+        run_root.joinpath(*AUDIT_DIR, METRICS_DIRNAME, f"{key}.chai.json"),
+        run_root.joinpath(*AUDIT_DIR, METRICS_DIRNAME, "chai.json"),
+        run_root.joinpath(*AUDIT_DIR, "chai.json"),
+    ]
+    for path in candidates:
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text())
+        except (json.JSONDecodeError, OSError):
+            continue
+        if isinstance(data, dict):
+            # Single-bug file may be a dict keyed by issue or a direct metrics blob
+            if key in data and isinstance(data[key], dict):
+                return data[key]
+            return data
+    return None
+
+
 def _attachment_name(key: str, packet: Optional[Dict[str, Any]]) -> str:
     plan = (packet or {}).get("commentPlan") or {}
     named = plan.get("metricsFile")
@@ -554,9 +592,81 @@ def build_receipt(
         "attachmentName": _attachment_name(key, packet),
     }
     if record_source == "packets-only":
+        # Enrich packets-only receipts with whatever Chai (or any harness) can
+        # measure, without inventing values. Supported sidecar: see
+        # _read_chai_metrics(). Falls back to None when unmeasured.
+        chai = _read_chai_metrics(run_root, key)
+        investigation_ms = None
+        if chai:
+            # Chai may report elapsed seconds or ms under various keys
+            for candidate in (
+                "investigationMs",
+                "wallMs",
+                "investigationElapsedMs",
+            ):
+                if isinstance(chai.get(candidate), (int, float)):
+                    investigation_ms = int(chai[candidate])
+                    break
+            if investigation_ms is None and isinstance(
+                chai.get("investigationElapsedSeconds"), (int, float)
+            ):
+                investigation_ms = int(chai["investigationElapsedSeconds"] * 1000)
+            if investigation_ms is None and isinstance(chai.get("timing"), dict):
+                timing_blob = chai["timing"]
+                for candidate in ("wallMs", "investigationMs"):
+                    if isinstance(timing_blob.get(candidate), (int, float)):
+                        investigation_ms = int(timing_blob[candidate])
+                        break
+                if investigation_ms is None and isinstance(
+                    timing_blob.get("investigationElapsedSeconds"), (int, float)
+                ):
+                    investigation_ms = int(timing_blob["investigationElapsedSeconds"] * 1000)
+        # Tokens / turns / toolCalls from chai sidecar when available
+        chai_tokens = None
+        if chai and isinstance(chai.get("tokens"), dict):
+            chai_tokens = {
+                k: v for k, v in chai["tokens"].items() if isinstance(v, int) and v is not None
+            } or None
+        chai_turns = None
+        if (
+            chai
+            and isinstance(chai.get("turns"), dict)
+            and isinstance(chai["turns"].get("count"), int)
+        ):
+            chai_turns = {"count": chai["turns"]["count"]}
+        elif chai and isinstance(chai.get("turns"), int):
+            chai_turns = {"count": chai["turns"]}
+        chai_tool_calls = None
+        if chai and isinstance(chai.get("toolCalls"), dict):
+            chai_tool_calls = {
+                k: v
+                for k, v in chai["toolCalls"].items()
+                if k in ("count", "failed") and isinstance(v, int)
+            } or None
+        # Preserve packet-derived estimate/verification even in packets-only
         receipt.update(
-            timing=None, turns={"count": None}, tokens=None, skills={}, expectedButNotSeen={}
+            timing={
+                "wallMs": investigation_ms,
+                "idleMs": None,
+                "modelMs": None,
+                "toolMs": None,
+                "toolQueueMs": None,
+                "investigationMs": investigation_ms,
+            }
+            if investigation_ms is not None
+            else None,
+            turns=chai_turns,
+            tokens=chai_tokens,
+            toolCalls=chai_tool_calls,
+            skills=chai.get("skills", {}) if chai and isinstance(chai.get("skills"), dict) else {},
+            expectedButNotSeen=chai.get("expectedButNotSeen", {})
+            if chai and isinstance(chai.get("expectedButNotSeen"), dict)
+            else {},
+            coverage=chai.get("coverage") if chai and chai.get("coverage") else None,
+            model=chai.get("model") if chai and chai.get("model") else None,
+            chaiMetrics=chai if chai else None,
         )
+        # Don't enforce timing invariants on partial harness data
         return receipt
     check_invariants(receipt, calls)
     return receipt
@@ -610,17 +720,41 @@ def sanitize_receipt(receipt: Dict[str, Any]) -> Dict[str, Any]:
     removed; aggregates, public repository names and the scoring block stay.
     """
     if receipt["recordSource"] == "packets-only":
-        return {
+        # Preserve everything the packet proves plus whatever Chai measured.
+        # Unmeasured per-call breakdown stays null — that's honest.
+        base: Dict[str, Any] = {
             "schemaVersion": receipt["schemaVersion"],
             "issueKey": receipt["issueKey"],
+            "batchId": receipt["batchId"],
+            "skillRevision": receipt["skillRevision"],
+            "generatedAt": receipt["generatedAt"],
             "verdict": receipt["verdict"],
             "verification": dict(receipt["verification"]),
+            "estimate": dict(receipt["estimate"]),
             "recordSource": "packets-only",
-            "turns": None,
-            "toolCalls": None,
-            "investigationMs": None,
-            "tokens": None,
+            "attachmentName": receipt.get("attachmentName"),
         }
+        # Timing: wall/investigation elapsed when Chai provides it, else null
+        timing = receipt.get("timing")
+        if isinstance(timing, dict) and timing.get("wallMs") is not None:
+            base["timing"] = dict(timing)
+            base["investigationMs"] = timing.get("investigationMs") or timing.get("wallMs")
+        else:
+            base["timing"] = timing
+            base["investigationMs"] = (
+                (timing or {}).get("investigationMs") if isinstance(timing, dict) else None
+            )
+        base["turns"] = receipt.get("turns")
+        base["toolCalls"] = receipt.get("toolCalls")
+        base["tokens"] = receipt.get("tokens")
+        # Enriched Chai fields when present — all public, safe for Jira
+        for key in ("skills", "expectedButNotSeen", "coverage", "model", "chaiMetrics"):
+            if receipt.get(key) not in (None, {}, []):
+                base[key] = receipt[key]
+        # Fallback for callers expecting the old top-level investigationMs
+        if base.get("investigationMs") is None and isinstance(base.get("timing"), dict):
+            base["investigationMs"] = base["timing"].get("investigationMs")
+        return base
     sanitized = {
         "schemaVersion": receipt["schemaVersion"],
         "issueKey": receipt["issueKey"],
@@ -969,11 +1103,12 @@ def harvest_run(run_root: str, db_path: str = "", *, packets_only: bool = False)
                 receipt["timingUnavailableReason"] = str(error)
             write_json(metrics_dir / f"{key}.json", receipt)
             write_json(metrics_dir / receipt["attachmentName"], sanitize_receipt(receipt))
+            turns = receipt.get("turns")
             results.append(
                 {
                     "key": key,
                     "recordSource": receipt["recordSource"],
-                    "turns": receipt["turns"]["count"],
+                    "turns": turns.get("count") if isinstance(turns, dict) else None,
                     "verdict": receipt["verdict"],
                     "attachment": receipt["attachmentName"],
                 }
