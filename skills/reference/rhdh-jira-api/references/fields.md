@@ -13,8 +13,8 @@
 | Epic Link | `customfield_10014` | issue key | Legacy field — prefer `parent` for new hierarchy. |
 | Parent Link | `customfield_10018` | issue key | Links Epic → Feature cross-project. |
 | Sprint(s) | `customfield_10020` | array | Array of sprint objects with `name`, `state`, `startDate`, `endDate`. Not available via `--fields` — use `--json`. |
-| Release Note Type | `customfield_10785` | dropdown | Values: Feature, Enhancement, Developer Preview, Deprecated Functionality, Removed Functionality, Release Note Not Required. |
-| Release Note Text | `customfield_10783` | textarea (ADF) | Actual release note content. Should be populated when RN Type is customer-facing. |
+| Release Note Type | `customfield_10785` | dropdown | Full option set, read from RHDHBUGS create-meta 2026-12-09: Bug Fix, CVE - Common Vulnerabilities and Exposures, Deprecated Functionality, Developer Preview, Enhancement, Feature, Known Issue, Rebase, Removed Functionality, Technology Preview, Unspecified Release Note Type - Unknown, Release Note Not Required. Match values exactly — `CVE` and `Tech Preview` are rejected; the real names are the long forms. |
+| Release Note Text | `customfield_10783` | textarea (ADF) | Actual release note content. Should be populated when RN Type is customer-facing. Documented in the release-note path of `/rhdh-feature-docs`; `/rhdh-jira-update` performs the write. |
 | Acceptance Criteria | `customfield_10718` | textarea | **Almost always null.** Check description and comments instead for "Requirements", "Acceptance Criteria", or bullet-style criteria. |
 | Feature Status | `customfield_10807` | dropdown | Found on RHDHPLAN Features. Values include `Proposed`. |
 | Rank | `customfield_10019` | string | Lexorank ordering. Generally not needed for agent operations. |

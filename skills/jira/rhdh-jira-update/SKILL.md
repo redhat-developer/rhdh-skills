@@ -26,9 +26,11 @@ because they are the same job: a field mutation on a known key.
 | Log progress, transition status, link a PR, close something out | `workflows/update-issue.md` |
 | Decide who should take the work, then assign it | `workflows/assign-work.md` |
 | Set the missing Team or Components on an issue | `workflows/route-work.md` |
+| Set release-note fields from a drafted note | `workflows/update-issue.md` — "Setting field values" |
+| Draft release-note text for an issue | `/rhdh-feature-docs` (release-note mode) — the *setting* of the drafted fields on the issue stays here |
 
-All three may run in one session — an update that ends "and hand this to
-someone" is the second workflow, not a new conversation.
+The first three may run in one session — an update that ends "and hand this
+to someone" is the second workflow, not a new conversation.
 
 ## Every change is an external write
 
@@ -58,6 +60,9 @@ one stated set so one approval covers them, rather than asking three times.
   criteria are `/rhdh-jira-api`.
 - Creating a PR and attaching the Jira web link in one step is
   `/rhdh-jira-link`.
+- Drafting release-note text (type classification, house format, the ADF shape
+  for `customfield_10783`) is `/rhdh-feature-docs`. This skill only sets the
+  drafted fields on the issue.
 
 ## Completion
 

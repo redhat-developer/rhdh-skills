@@ -40,7 +40,7 @@ New → Planning → To Do → In Progress → Dev Complete → Release Pending 
 | To Do | All expected Stories/Tasks defined within the Epic. |
 | In Progress | Stories are in progress. Fix Version updated. |
 | Dev Complete | All linked stories, spikes, and tasks in Closed. Automation (E2E) may still be in progress. |
-| Release Pending | Release Notes fields updated (Release Notes Text + Release Notes Type). All work (stories, spikes, automation) done. |
+| Release Pending | Demo links recorded. All work (stories, spikes, automation) done. Release-note fields are not set on Epics — they belong on the Feature and on Bugs. |
 | Closed | Release (GA) has happened. |
 
 ---

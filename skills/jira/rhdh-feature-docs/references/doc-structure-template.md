@@ -189,7 +189,7 @@ List any breaking changes and how to handle them.
 ```markdown
 ## Release Notes
 
-**Type:** [Feature/Enhancement/Bug Fix/Deprecated functionality/Removed functionality/Known Issue/CVE/Developer Preview/Tech Preview/Release notes not required]
+**Type:** [Feature/Enhancement/Bug Fix/Deprecated Functionality/Removed Functionality/Known Issue/CVE - Common Vulnerabilities and Exposures/Developer Preview/Technology Preview/Release Note Not Required]
 
 **Suggested Release Note:**
 
