@@ -19,7 +19,7 @@ if str(_scripts_dir) not in sys.path:
 from _stream_versions import expand_stream_name, release_feature_summary  # noqa: E402
 from adf_milestones import extract_milestone_dates  # noqa: E402
 
-JIRA_BROWSE_BASE = "https://issues.redhat.com/browse"
+JIRA_BROWSE_BASE = "https://redhat.atlassian.net/browse"
 
 
 def release_feature_jql(version: str) -> str:
