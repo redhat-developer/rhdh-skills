@@ -136,8 +136,11 @@ Dry runs end at the preview.
 
 1. Harvest metrics before the workspace closes. On Chai without compatible
    session timing, run `triage.py metrics --run RUN --packets-only`.
-   Inspect `01-triage/audit/metrics/KEY-triage-metrics.json`. Its verdict
-   comes from this run's packet and unmeasured counters are null.
+   Inspect `01-triage/audit/metrics/KEY-triage-metrics.json`. Its verdict,
+   estimate and verification come from this run's packet; any elapsed time,
+   tokens, turns, tool calls, skills, coverage or model the harness measured
+   (via an optional `01-triage/audit/metrics/<KEY>.chai.json` sidecar) are
+   preserved, with unmeasured per-call breakdown otherwise null.
 2. Show the comment, receipt and intended footer to the reviewer. Ask for
    approval for the specific issue and operations.
 3. After approval, use the host's attachment integration or
