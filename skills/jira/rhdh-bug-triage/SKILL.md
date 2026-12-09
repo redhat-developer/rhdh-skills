@@ -53,6 +53,15 @@ investigators; the delivery writes are gated like any other external write.
 - **Dry-run / read-only (on request).** The same investigation and local
   work, stopping before every external write: drafts, previews and
   proposals only.
+- **Snapshot / file-backed (with `--snapshot`).** Pass a host-prepared
+  JSON snapshot to `fetch --snapshot` or `backlog --snapshot` instead of
+  connecting to live Jira. The snapshot path routes before any live Jira
+  preflight: no `acli` call, search, write, or Jira-supplied payload
+  execution ever happens. Missing or malformed files fail clearly without
+  falling back to live Jira. The existing opt-in label gate, ranking rules,
+  and selection logic apply identically to snapshot data. See
+  [snapshot contract](references/snapshot-contract.md) for the JSON schema
+  and freshness/coverage documentation the host must supply.
 
 ## Route
 

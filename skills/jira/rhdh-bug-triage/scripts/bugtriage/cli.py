@@ -52,6 +52,7 @@ from .run import (
     run,
 )
 from .selection import Control, SelectionConfig, bug_priority_jqls
+from .snapshot import SnapshotError, load_snapshot_backlog, load_snapshot_export
 from .verification import collect_verification
 
 
@@ -198,6 +199,17 @@ def command_fetch(args: argparse.Namespace) -> int:
     path = Path(args.out)
     if path.exists():
         raise RunError(f"refusing to overwrite export: {path}")
+
+    # Snapshot path: load from a host-prepared file, never call acli.
+    if getattr(args, "snapshot", None):
+        document = load_snapshot_export(args.snapshot, _field_names(args.field_names))
+        write_json(path, document)
+        print(
+            f"Loaded {len(document['issues'])} issue(s) from snapshot into {path} "
+            f"(source: {document['provenance'].get('snapshotSource', 'unknown')})"
+        )
+        return 0
+
     jql = args.jql
     expected = None
     if args.inventory:
@@ -400,11 +412,23 @@ def command_brief(args: argparse.Namespace) -> int:
 
 
 def command_backlog(args: argparse.Namespace) -> int:
-    if not args.search_jql and not args.full_jql:
-        raise RunError("backlog needs at least one --search-jql or --full-jql part")
     path = Path(args.out)
     if path.exists():
         raise RunError(f"refusing to overwrite backlog: {path}")
+
+    # Snapshot path: load from a host-prepared file, never call acli.
+    if getattr(args, "snapshot", None):
+        document = load_snapshot_backlog(args.snapshot, _field_names(args.field_names))
+        write_json(path, document)
+        parts = document["provenance"]["parts"]
+        print(
+            f"Loaded a {len(document['issues'])}-record backlog from snapshot "
+            f"into {path} ({len(parts)} part(s))"
+        )
+        return 0
+
+    if not args.search_jql and not args.full_jql:
+        raise RunError("backlog needs at least one --search-jql or --full-jql part")
     document = build_backlog(
         search_jqls=list(args.search_jql or []),
         full_jqls=list(args.full_jql or []),
@@ -675,6 +699,10 @@ def build_parser() -> argparse.ArgumentParser:
     source = fetch_parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--jql")
     source.add_argument("--inventory", help="frozen all-open bug inventory")
+    source.add_argument(
+        "--snapshot",
+        help="host-prepared JSON snapshot file (read-only, no live Jira)",
+    )
     fetch_parser.add_argument("--batch", type=int, default=1)
     fetch_parser.add_argument("--size", type=int, default=DEFAULT_SAMPLE_SIZE)
     fetch_parser.add_argument("--out", required=True)
@@ -872,6 +900,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="build the list of bugs to search for duplicates and fixes, in one step",
     )
     backlog_parser.add_argument(
+        "--snapshot",
+        help="host-prepared JSON backlog snapshot file (read-only, no live Jira)",
+    )
+    backlog_parser.add_argument(
         "--search-jql",
         action="append",
         default=[],
@@ -935,6 +967,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
     try:
         return args.func(args)
-    except (RunError, JiraAdapterError, ForgeAdapterError, ValueError, OSError) as error:
+    except (
+        RunError,
+        JiraAdapterError,
+        ForgeAdapterError,
+        SnapshotError,
+        ValueError,
+        OSError,
+    ) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
