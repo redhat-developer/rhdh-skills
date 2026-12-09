@@ -14,17 +14,17 @@ uv run scripts/setup.py --json
 Use its boolean capability fields. `token_file_found` and `token_file_status`
 say whether Greenhopper REST can run. The JSON never includes file contents.
 
-**The smoke check outranks `acli auth status`.** With API-token authentication
-`acli auth status` reports unauthorized while the session works perfectly well.
-Confirm with a real call before believing it:
+**Bare `acli auth status` reads the wrong scope.** It reports only the OAuth
+login, which an `api_token` session never uses, so it says unauthorized while
+the session works perfectly well. Check the scope that matches the credential:
 
 ```bash
-acli jira project list --recent 1
+acli jira auth status
 ```
 
-If that succeeds, the session is good and the `auth status` line is a false
-negative — ignore it. Do not send the user to setup on the strength of
-`auth status` alone.
+`✓ Authenticated (api_token)` settles it; a real call (`acli jira project
+list --recent 1`) settles any remaining doubt. Do not send the user to setup
+on the strength of bare `auth status` alone.
 
 ## Adapter decision table
 
@@ -103,7 +103,7 @@ Greenhopper only; `acli` and host adapter branches still run. After setup comple
 
 | Symptom | Interpretation |
 |---|---|
-| `acli auth status` says unauthorized but the smoke check succeeds | False negative — ignore it |
+| `acli auth status` says unauthorized but `acli jira auth status` or the smoke check succeeds | Bare `auth status` reads OAuth state only — false negative for `api_token` sessions; ignore it |
 | Host REST/GraphQL/MCP adapter unavailable | Name `/setup-rhdh-skills atlassian-mcp`; `acli` branches still work |
 | Token file missing or unreadable | Skip Greenhopper; reconstruct. Do not chmod the file world-readable |
 | 429 response | Wait briefly and retry once; this is not a setup failure |
