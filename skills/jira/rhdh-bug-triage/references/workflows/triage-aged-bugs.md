@@ -235,7 +235,12 @@ Then run the delivery stage — the default final stage of a normal run, skipped
 ## Propose missing Team and Components
 
 The `fetch` export already carries the full field set. For each selected
-bug, check Team (`customfield_10001`) and Components. When either is unset,
+bug, check Team and Components. Read the parsed `team` value the export,
+manifest and brief already carry — never hand-parse the raw field, whose
+shape varies by field type: on this tenant `customfield_10001` is the
+Atlassian Teams field, an object like `{id, name, title, avatarUrl, …}` with
+no `value` key, so a select-style read reports a set Team as unset. When
+either parsed value is empty,
 build the routing proposal with `/rhdh-jira-update`'s routing workflow — its
 read steps only: fetch the live RHDH teams and the project's component list
 from Jira, and match the owning team against the team ownership reference.
