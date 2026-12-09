@@ -59,6 +59,7 @@
       "source": "./",
       "description": "Release skills from the RHDH pack",
       "skills": [
+        "./skills/release/rhdh-docs-plan-alignment",
         "./skills/release/rhdh-overlay-cve-export",
         "./skills/release/rhdh-platform-lifecycle",
         "./skills/release/rhdh-release-announce",

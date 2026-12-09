@@ -52,6 +52,7 @@ ANY_FIELD_ID = re.compile(r'"(customfield_\d+)"')
 # warning comment each of those files carries.
 COPY_PATHS = (
     "skills/reference/rhdh-jira-api/scripts/parse_issues.py",
+    "skills/release/rhdh-docs-plan-alignment/scripts/alignment.py",
     "skills/release/rhdh-release-announce/scripts/_jira.py",
     "skills/release/rhdh-release-schedule/scripts/_jira.py",
     "skills/release/rhdh-release-status/scripts/_jira.py",
