@@ -281,6 +281,8 @@ time and calls went; it never measures correctness. Structure, top to bottom:
   by adapter or work signature when no formal skill invocation happened.
 - `expectedButNotSeen`: the prescribed composition with no attributed work.
   Prescribed-but-unused is a signal about the composition, not an absence.
+  Local diagnostic only: the sanitized copy attached to Jira omits it,
+  because some of these skills apply only in particular circumstances.
 - `verification` (`runtimeRequired`, `affectedPathReached`, `stopCode`),
   `verdict`, and `estimate` (`storyPoints`, `storyPointsSuggestion`,
   `confidence`, `confidenceBasis`) copied from `packets.json`. Confidence

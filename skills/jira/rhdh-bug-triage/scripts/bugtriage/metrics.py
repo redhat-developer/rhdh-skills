@@ -624,7 +624,6 @@ def sanitize_receipt(receipt: Dict[str, Any]) -> Dict[str, Any]:
         "verdict": receipt["verdict"],
         "estimate": dict(receipt["estimate"]),
         "skills": {},
-        "expectedButNotSeen": dict(receipt["expectedButNotSeen"]),
     }
     for name, skill in receipt["skills"].items():
         entry = {
