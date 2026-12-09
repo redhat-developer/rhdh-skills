@@ -3,15 +3,16 @@ name: rhdh-bug-triage
 description: >-
   Investigates picked RHDHBUGS bugs and delivers the verdict, cited evidence,
   current-release validation or honest uncertainty, a fix plan, and the Jira
-  outcome for each bug. Use for "triage aged bugs". Reviews open RHDHBUGS bugs
-  opted in with the `rhdh-auto-triage-candidate` label, five per batch:
-  RHDH-Customer-labelled bugs oldest first, then non-customer
+  outcome for each bug — preparing a locally tested patch and PR proposal
+  when the evidence warrants one. Use for "triage aged bugs". Reviews open
+  RHDHBUGS bugs opted in with the `rhdh-auto-triage-candidate` label, five
+  per batch: RHDH-Customer-labelled bugs oldest first, then non-customer
   Blocker/Critical/Major bugs newest first, then the rest oldest first.
   Naming a single key (e.g. RHDHBUGS-1234) bypasses the label gate and
-  restricts selection to that issue. Plain triage stops at verdict and fix
-  plan; an explicit fix request prepares a locally tested patch and PR
-  proposal when justified. Each external write goes through the approval
-  gate. Ask for dry-run or read-only mode to stop at local previews instead.
+  restricts selection to that issue. Ask for triage-only to stop at verdict,
+  fix plan, and Jira proposals without a local patch. Each external write
+  goes through the approval gate. Ask for dry-run or read-only mode to stop
+  at local previews instead.
 metadata:
   author: RHDH Agent Skills Team
   tags: [jira, triage, rhdhbugs, delivery]
@@ -46,18 +47,18 @@ investigators; the delivery writes are gated like any other external write.
 
 ## Usage
 
-- **Plain triage (the default).** Investigation, local verification,
-  verdict with cited evidence, and a fix plan for each bug. The outcome
-  is a reviewable handoff — Jira comment drafts, proposed labels, and
-  field updates — that the host delivers through its authorized
-  integration after explicit approval. A Jira-only outcome (verdict,
-  label, comment) is valid without a pull request.
-- **Fix request (explicit).** When an explicit end-to-end fix request
-  is made and the investigation justifies a patch, the workflow prepares
-  a locally tested fix in a disposable checkout, plus PR and backport
-  proposals. A PR proposal requires relevant validation (tests, build,
-  release-branch compatibility). No second fix request is needed when
-  the original request was explicit.
+- **End-to-end (the default).** Investigation, local verification,
+  verdict with cited evidence, a fix plan, and — when the evidence
+  warrants it — a locally tested patch and PR proposal in a disposable
+  checkout, plus backport proposals for fix-versioned bugs. A PR
+  proposal requires relevant validation (tests, build, release-branch
+  compatibility). A Jira-only outcome (verdict, label, comment) is
+  valid when no fix is justified.
+- **Triage-only (explicit).** When asked for triage-only, the workflow
+  stops at the evidence-backed verdict, fix plan, and reviewable Jira
+  proposals. No local fix patch or PR proposal is prepared. The handoff
+  contains Jira comment drafts, proposed labels, and field updates for
+  the host to deliver after explicit approval.
 - **Dry-run / read-only (on request).** The same investigation and local
   work, stopping before every external write: drafts, previews and
   proposals only.
@@ -129,7 +130,8 @@ every command, in order.
   open ticket or "we found no fix" never proves the bug still exists.
 - **Diagnose it like the person who will fix it.** Rebuild the failure,
   trace the path, look at candidate fixes and their tests. Finish triage
-  with a plan; generate a local patch only when processing a fix request.
+  with a plan, and in end-to-end mode generate a local patch when the
+  evidence supports one.
   Follow [bug verification](references/bug-verification.md).
 - **Write a fix plan for every bug.** What a fix would change, where it
   would land, how big it is. Resolution-only verdicts describe the
@@ -297,16 +299,19 @@ drafts; delivery accuracy is bounded by what the run actually read.
 
 ## Completion
 
-**Plain triage** completes when every selected bug has a verdict, cited
+**End-to-end (default)** completes when every selected bug has a
+verdict, cited evidence, current-release validation or honest
+uncertainty, and a fix plan — and, where the evidence warrants a fix,
+the locally tested patch, PR proposal, and backport proposals are in
+`02-fixes/`. A PR proposal requires relevant validation — the tests
+that cover the changed paths must pass against the fix. A Jira-only
+outcome is complete without a pull request when no fix is justified.
+
+**Triage-only** completes when every selected bug has a verdict, cited
 evidence, current-release validation or honest uncertainty, and a fix
 plan. The handoff contains the Jira comment draft (Markdown and ADF),
-proposed labels, proposed field updates, and the transition plan. A
-Jira-only outcome is complete without a pull request.
-
-**Fix request** completes when plain triage is done and the locally
-tested patch, PR proposal, and backport proposals (where warranted)
-are in `02-fixes/`. A PR proposal requires relevant validation — the
-tests that cover the changed paths must pass against the fix.
+proposed labels, proposed field updates, and the transition plan. No
+local fix patch or PR proposal is prepared.
 
 For each bug, follow the strongest remaining lead: for unclear findings,
 check identity, historical fixes and release inclusion; for missing

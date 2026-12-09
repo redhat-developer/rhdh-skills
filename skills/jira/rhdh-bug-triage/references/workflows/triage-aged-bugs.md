@@ -154,7 +154,9 @@ justify "still valid".
 A specialist like `/rhdh-plugin-bug-fix` may help if used
 **inspection-only** during investigation. Never provision a cluster. Use release source,
 regression tests and existing evidence to establish the cause. Follow the local
-fix-request workflow for a supported patch and link its proposal in the draft.
+fix preparation workflow for a supported patch — subject to relevant
+validation — and link its proposal in the draft; in triage-only mode,
+stop at the fix plan without preparing a patch or PR proposal.
 When only existing-cluster observations can settle the issue, use the blocked
 `clusterVerification` handoff described in SKILL.md.
 
