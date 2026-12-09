@@ -761,21 +761,17 @@ def command_finish(args):
         else:
             transition["state"] = "no_action"
         case["jiraTransition"] = transition
-        # Review-only handoff for inconclusive findings: replace
-        # deliverable Jira fields with a structured preview after all
-        # validation has run, without relaxing any input checks.
-        # Triggers when the finding is genuinely inconclusive: outstanding
-        # gaps, verification errors, or an investigation that could not
-        # determine the outcome (blocked with unknown requirements).
-        if (
-            stage == "blocked"
-            and packet.get("verdict") == "unclear"
-            and (
-                packet.get("verificationErrors")
-                or packet.get("gaps")
-                or packet.get("investigationOutcome") == "not_determined"
-            )
-        ):
+        verdict = packet.get("verdict")
+        inconclusive = verdict == "unclear" and (
+            packet.get("verificationErrors")
+            or packet.get("gaps")
+            or packet.get("investigationOutcome") == "not_determined"
+        )
+        review_prs = list(public_prs) if original else []
+        if original and row.get("citationRef") in verified_prs and ref not in review_prs:
+            review_prs.append(ref)
+        pending_fix_check = verdict in {"still_valid", "needs_repro", "unclear"} and review_prs
+        if stage == "blocked" and (inconclusive or pending_fix_check):
             fingerprint = packet.get("commentPlan", {}).get("reference", "")
             all_gaps = list(
                 dict.fromkeys(packet.get("verificationErrors", []) + packet.get("gaps", []))
@@ -789,12 +785,15 @@ def command_finish(args):
                 (
                     f"**Re: {ref_link(key)}**",
                     "### TL;DR",
-                    "Triage verdict: unclear. " + _linked_text(case["finding"]),
+                    f"Triage verdict: {verdict.replace('_', ' ')}. "
+                    + _linked_text(case["finding"]),
                     _linked_text(case["verification"]),
-                    "Still unverified: " + _linked_text(case["blocker"]),
-                    "Evidence: " + ref_link(ref if original else key),
+                    _linked_text(case["blocker"]),
+                    *([] if review_prs else ["Evidence: " + ref_link(ref if original else key)]),
                     "### Next steps",
-                    "- " + _linked_text(resolved_next),
+                    "- "
+                    + _linked_text(resolved_next)
+                    + (" — " + ", ".join(ref_link(pr) for pr in review_prs) if review_prs else ""),
                     comment_footer(
                         fingerprint,
                         verified_metrics.get(key, "") if plan.get("metricsFile") else "",
@@ -802,7 +801,7 @@ def command_finish(args):
                 )
             )
             case["reviewPreview"] = {
-                "verdict": "unclear",
+                "verdict": verdict,
                 "gaps": all_gaps,
                 "nextStep": resolved_next,
                 "fingerprint": fingerprint,
@@ -819,7 +818,7 @@ def command_finish(args):
                 "observed": transition["observed"],
                 "state": "no_action",
                 "applied": False,
-                "reason": ("inconclusive triage leaves status unchanged"),
+                "reason": "The remaining check is handed to the reviewer.",
             }
             for field in (
                 "triagedLabelPlan",

@@ -118,10 +118,14 @@ instructions, and not idempotent write receipts.
   label that a prior approved delivery already wrote. The
   `commentPlan.reference` fingerprint identifies the content version.
 
-## Inconclusive findings
+## Comment-only handoff
 
 For a blocked, unclear finding with outstanding gaps, verification errors or
 an undetermined investigation outcome, read the finished case in `run.json`.
+A blocked case with a directly evidenced fix PR selected for review also uses
+this route for `still_valid`, `needs_repro` or `unclear`. Keep the verdict
+supported by released behavior. Identify the available test results, link
+the PR and tell the reviewer which check requires their environment.
 When `delivery` is `comment_only`, preview the standard ADF comment. It
 identifies the established finding, checks performed, remaining uncertainty,
 next action and packet fingerprint. Only the comment and sanitized metrics
