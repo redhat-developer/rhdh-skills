@@ -62,14 +62,24 @@ investigators; the delivery writes are gated like any other external write.
 - **Dry-run / read-only (on request).** The same investigation and local
   work, stopping before every external write: drafts, previews and
   proposals only.
-- **Named key (with `--key`).** Pass a single issue key to `query` or
-  `select` to route triage to that specific issue. The candidate-label
-  gate is bypassed — naming a key is itself an explicit opt-in. All
-  other eligibility checks still apply (project scope, issue type, Done
-  status, already-triaged label, readable status). The comparison backlog
-  can contain other issues but selection never expands beyond the named
-  key. Missing, invalid, or ineligible keys stop with a specific reason;
-  there is no batch or live Jira fallback.
+- **Named key (with `--key`).** Route triage to a single named issue.
+  The named intent must flow through both the source lookup and the
+  downstream selection:
+    - **Live path.** Fetch with a JQL that includes the key, then pass
+      `--key KEY` to `select` to restrict the selection.
+    - **Snapshot path.** Run `query --key KEY --json` to get the
+      single-issue fetch spec, hand the spec to the host's authorized
+      integration, write the result as a snapshot, load it with
+      `fetch --snapshot`, and pass `--key KEY` to `select`.
+
+  The candidate-label gate is bypassed — naming a key is itself an
+  explicit opt-in. All other eligibility checks still apply (project
+  scope, issue type, Done status, already-triaged label, readable
+  status). The comparison backlog can contain other issues but selection
+  never expands beyond the named key. Missing, invalid, or ineligible
+  keys stop with a specific reason; there is no batch fallback and no
+  inference of named intent from a one-record batch or the comparison
+  corpus.
 - **Snapshot / file-backed (with `--snapshot`).** Pass a host-prepared
   JSON snapshot to `fetch --snapshot` or `backlog --snapshot` instead of
   connecting to live Jira. The snapshot path routes before any live Jira
@@ -94,14 +104,133 @@ investigators; the delivery writes are gated like any other external write.
 
 ## Route
 
-When asked to run again or continue an existing all-open run, invoke `next`
-in the same run root and carry its returned batch through follow-through.
-Reuse earlier batches only for an explicit replay. For an all-open
-inventory, support intake, issue update, or PR/backport delivery, use
-[incremental review](references/workflows/review-events.md). For the
-investigation stage follow
+### Live workflow
+
+When running against live Jira, follow
 [the step-by-step workflow](references/workflows/triage-aged-bugs.md) —
-every command, in order.
+every command, in order. When asked to run again or continue an existing
+all-open run, invoke `next` in the same run root and carry its returned
+batch through follow-through. Reuse earlier batches only for an explicit
+replay. For an all-open inventory, support intake, issue update, or
+PR/backport delivery, use
+[incremental review](references/workflows/review-events.md).
+
+### Snapshot workflow
+
+When working from a host-prepared snapshot, use the snapshot-specific
+route. This route never runs `check`, live `fetch`, live `backlog`,
+`next`, `metrics --attach`, or `apply`. It requires no `acli`
+credentials, no live Jira connection, and no forge write access.
+Stop for human review of security-sensitive reports before automated
+investigation or patching. Only the shared local investigation
+guidance applies; never reuse live delivery steps.
+
+Choose exactly one of the two paths below — batch or named. They must
+not both execute against the same output directory. When the caller
+already supplies a snapshot file, skip the query and host fetch steps
+(steps 1–2) and start at step 3.
+
+#### Batch path
+
+```bash
+# 1. Host retrieves the batch query spec
+python3 scripts/triage.py query --json
+# 2. Host runs the JQL and writes the snapshot
+#    (see snapshot-preparation.md and snapshot-contract.md)
+
+# 3. Load the snapshot — no live Jira
+python3 scripts/triage.py fetch --snapshot snapshot.json --out export.json
+
+# 4. Select — batch
+python3 scripts/triage.py select --input export.json \
+  --current-release "$CURRENT_RELEASE" --out sample.json
+```
+
+#### Named key path
+
+```bash
+# 1. Host retrieves the single-key query spec
+python3 scripts/triage.py query --key RHDHBUGS-1234 --json
+# 2. Host runs the JQL and writes the snapshot
+
+# 3. Load the snapshot — no live Jira
+python3 scripts/triage.py fetch --snapshot snapshot.json --out export.json
+
+# 4. Select — named key (restricts selection to this key only)
+python3 scripts/triage.py select --input export.json \
+  --current-release "$CURRENT_RELEASE" --key RHDHBUGS-1234 \
+  --out sample.json
+```
+
+#### Shared investigation stages (after either path)
+
+Verify the current product release independently before continuing.
+`$CURRENT_RELEASE` is the version you verified, `$RELEASE_EVIDENCE_URL`
+the web link that proves it shipped.
+
+```bash
+# 5. Backlog (optional — when the host prepared one)
+python3 scripts/triage.py backlog --snapshot backlog-snapshot.json \
+  --out backlog.json
+# When no backlog is available, omit --backlog from collect and run;
+# the export itself serves as the comparison corpus and the gap
+# appears in the audit. Do not fall back to live Jira.
+
+# 6. Collect evidence (optional — offline cache only, no --gh)
+python3 scripts/triage.py collect --input export.json --sample sample.json \
+  --backlog backlog.json --out evidence
+# Omit --backlog when step 5 was skipped.
+# Pass --forge-cache cache.json only when the host supplied one.
+# Without --gh and without --forge-cache, collection records missing
+# evidence as gaps. Never run Jira searches from the snapshot path.
+
+# 7. Brief and template
+python3 scripts/triage.py brief --input export.json --sample sample.json \
+  --evidence evidence --out briefs
+# Omit --evidence when collect (step 6) was skipped.
+python3 scripts/triage.py template --sample sample.json --out assessments
+
+# 8. Investigators fill assessments (same as the live workflow)
+
+# 9. Run — thread backlog and evidence when available
+python3 scripts/triage.py run --input export.json --sample sample.json \
+  --assessments assessments --backlog backlog.json --evidence evidence \
+  --out review --current-release "$CURRENT_RELEASE" \
+  --release-evidence "$RELEASE_EVIDENCE_URL"
+# Omit --backlog when no backlog was prepared; omit --evidence when
+# collect was skipped. Add --require-investigation and
+# --require-fix-plan for a strict run (these flags are not shown
+# here because they require fully populated assessments).
+
+# 10. Finish (optional follow-through)
+#     Requires a JSON array of follow-through results (one per bug)
+#     with key, stage, finding, verification, and next — plus the
+#     review directory where 01-triage/audit/packets.json already
+#     exists. See references/workflows/review-events.md.
+python3 scripts/triage.py finish --input results.json --out review
+```
+
+Omitted stages and their disposition:
+
+| Omitted | Reason |
+|---|---|
+| `check` | No live Jira adapter needed |
+| `fetch --jql` | Replaced by `fetch --snapshot` |
+| `backlog --search-jql/--full-jql` | Replaced by optional `backlog --snapshot` |
+| `collect --gh --jira-search` | No live GitHub or Jira search; offline cache only |
+| `next` | Snapshot runs are single-pass, not incremental |
+| `metrics --attach` | No Jira write credentials assumed |
+| `apply` | Delivery is a separate preapproved host step |
+
+When a backlog or forge evidence is unavailable, record the gap in the
+run's audit trail. The investigation proceeds and the gap appears in the
+per-bug proof. The default mode is end-to-end (verdict, fix plan, local
+patch where warranted); ask for triage-only to stop at the verdict and
+fix plan. Delivery is always a separate preapproved host step in
+snapshot mode — the handoff contains the exact Jira comment draft,
+proposed labels, and field updates for the host to deliver after
+explicit approval. Security-sensitive reports route to authorized human
+review before any action.
 
 - [references/verdicts.md](references/verdicts.md) — the six verdicts, what
   each one requires, and the shape of the comment.

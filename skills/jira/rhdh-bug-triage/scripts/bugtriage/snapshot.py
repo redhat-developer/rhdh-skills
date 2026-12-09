@@ -79,6 +79,13 @@ SNAPSHOT_REQUIRED_FIELDS = (
     "reporter",
     "comment",
     "issuelinks",
+    # Team field — customfield_10001 on the RHDH Jira tenant.  model.py's
+    # normalize_issue reads this to populate ticket.team, which drives
+    # stratum_of() grouping and the docs-team routing rule.  When the host
+    # omits it the ticket appears unowned, so the field is required rather
+    # than discovered at runtime.  The title-only Atlassian Teams directory
+    # shape is handled by as_name() (#265).
+    "customfield_10001",
 )
 
 # Backlog queries: a lightweight open partition for ranking and a closed
@@ -226,6 +233,41 @@ def load_snapshot_export(
     except ValueError as error:
         raise SnapshotError(f"snapshot issue normalization failed: {error}") from error
 
+    # Track team field coverage so downstream routing proposals can
+    # distinguish "team not fetched" from "team genuinely unset".  When
+    # the snapshot omits customfield_10001 for a ticket, that ticket's
+    # team reads as "" — the same value as an explicitly unassigned bug —
+    # and an unchecked routing proposal would incorrectly suggest a team.
+    #
+    # Per-ticket status (on ticket.read_gaps, scoped to snapshot only):
+    #   - key present with a usable value  → team assigned, no gap
+    #   - key present with null/empty      → team unassigned, no gap
+    #   - key absent from payload          → team unknown, gap recorded
+    _team_keys = ("customfield_10001", "team")
+
+    def _issue_payload(issue: Dict[str, Any]) -> Dict[str, Any]:
+        fields = issue.get("fields")
+        return fields if isinstance(fields, dict) else issue
+
+    team_fetched_count = 0
+    for issue in issues:
+        payload = _issue_payload(issue)
+        present = any(k in payload for k in _team_keys)
+        if present:
+            team_fetched_count += 1
+        # Mark every issue so normalize_issue knows it is on the
+        # snapshot path and can recompute the team state from the
+        # actual payload.  True = absent, False = present.
+        issue["_snapshotTeamAbsent"] = not present
+
+    team_coverage = (
+        "complete"
+        if team_fetched_count == len(issues)
+        else "absent"
+        if team_fetched_count == 0
+        else "partial"
+    )
+
     return {
         "issues": issues,
         "fieldNames": merged_names,
@@ -248,6 +290,7 @@ def load_snapshot_export(
                 if tickets and all(t.customer_fields_complete for t in tickets)
                 else "unknown"
             ),
+            "teamFieldCoverage": team_coverage,
         },
     }
 
@@ -313,6 +356,11 @@ def load_snapshot_tickets(
     path: str,
     field_names: Optional[Dict[str, str]] = None,
 ) -> List[Ticket]:
-    """Load a snapshot export and return normalized ``Ticket`` objects."""
+    """Load a snapshot export and return normalized ``Ticket`` objects.
+
+    The ``_snapshotTeamAbsent`` annotation set by ``load_snapshot_export``
+    survives serialization and is picked up by ``normalize_issue``, so
+    per-ticket team gaps appear on the returned Ticket objects.
+    """
     document = load_snapshot_export(path, field_names)
     return normalize_export({"issues": document["issues"], "fieldNames": document["fieldNames"]})

@@ -609,6 +609,28 @@ def normalize_issue(issue: Dict[str, Any], field_names: Optional[Dict[str, str]]
         ticket.read_gaps.append("comment history was not fetched")
     elif not comments_complete:
         ticket.read_gaps.append("comment history was fetched but completeness is unverified")
+    # Snapshot-only team gap: recompute from the actual payload rather
+    # than trusting the input marker.  The annotation tells us we are on
+    # the snapshot path; the gap is set when the team field is absent or
+    # present but unreadable (non-null value that as_name cannot parse
+    # into a usable string, or a stringified bool/number).  Explicit
+    # null means genuinely unassigned — no gap.
+    if issue.get("_snapshotTeamAbsent") is not None:
+        _team_raw = _first(payload, "customfield_10001", "team")
+        _team_absent = not any(k in payload for k in ("customfield_10001", "team"))
+        _team_unreadable = (
+            not _team_absent
+            and _team_raw is not None
+            and (not ticket.team.strip() or isinstance(_team_raw, (bool, int, float)))
+        )
+        if _team_absent or _team_unreadable:
+            ticket.read_gaps.append(
+                "team field (customfield_10001) not fetched; "
+                "team ownership is unknown, not confirmed unassigned"
+                if _team_absent
+                else "team field (customfield_10001) present but unreadable; "
+                "team ownership is unknown, not confirmed unassigned"
+            )
     return ticket
 
 
