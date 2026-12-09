@@ -456,3 +456,256 @@ class TestCLIQueryCommand:
         args = parser.parse_args(["query", "--json"])
         args.func(args)
         mock_acli.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Key routing: query --key
+# ---------------------------------------------------------------------------
+
+
+class TestQueryKeyRouting:
+    def test_query_key_returns_single_key_mode(self, capsys):
+        parser = build_parser()
+        args = parser.parse_args(["query", "--key", "RHDHBUGS-9001", "--json"])
+        rc = args.func(args)
+        assert rc == 0
+        output = json.loads(capsys.readouterr().out)
+        assert output["mode"] == "single_key"
+        assert output["key"] == "RHDHBUGS-9001"
+        assert "RHDHBUGS-9001" in output["jql"]
+
+    def test_query_no_key_returns_batch_mode(self, capsys):
+        parser = build_parser()
+        args = parser.parse_args(["query", "--json"])
+        rc = args.func(args)
+        assert rc == 0
+        output = json.loads(capsys.readouterr().out)
+        assert output["mode"] == "batch"
+        assert "key" not in output
+
+    def test_query_key_has_required_fields(self, capsys):
+        parser = build_parser()
+        args = parser.parse_args(["query", "--key", "RHDHBUGS-9002", "--json"])
+        args.func(args)
+        output = json.loads(capsys.readouterr().out)
+        assert "requiredFields" in output
+        assert "summary" in output["requiredFields"]
+
+    def test_query_key_text_output(self, capsys):
+        parser = build_parser()
+        args = parser.parse_args(["query", "--key", "RHDHBUGS-9003"])
+        rc = args.func(args)
+        assert rc == 0
+        text = capsys.readouterr().out
+        assert "Single-issue query" in text
+        assert "RHDHBUGS-9003" in text
+
+    def test_query_key_invalid_key_fails(self):
+        from bugtriage.snapshot import snapshot_query_spec
+
+        with pytest.raises(ValueError, match="invalid issue key"):
+            snapshot_query_spec(key="bad-key")
+
+
+# ---------------------------------------------------------------------------
+# Key routing: select --key
+# ---------------------------------------------------------------------------
+
+
+class TestSelectKeyRouting:
+    def test_select_named_key_picks_only_that_key(self, tmp_path):
+        """Named key selects only the target, even with other eligible issues."""
+        from datetime import datetime, timezone
+
+        from bugtriage.run import build_sample_manifest
+        from bugtriage.selection import SelectionConfig
+
+        issues = [
+            _synthetic_issue(
+                "RHDHBUGS-9010",
+                "Target issue without candidate label",
+                labels=[],
+                priority={"name": "Major"},
+            ),
+            _synthetic_issue(
+                "RHDHBUGS-9011",
+                "Distractor with candidate label",
+                labels=[CANDIDATE_LABEL],
+                priority={"name": "Normal"},
+            ),
+        ]
+        path = _write_snapshot(tmp_path, _snapshot_document(*issues))
+        tickets = load_snapshot_tickets(path)
+
+        config = SelectionConfig(
+            size=5,
+            current_release="2.1.0",
+            target_key="RHDHBUGS-9010",
+        )
+        as_of = datetime(2026, 12, 9, tzinfo=timezone.utc)
+        manifest = build_sample_manifest(tickets, config, as_of, "snapshot")
+        assert len(manifest["tickets"]) == 1
+        assert manifest["tickets"][0]["key"] == "RHDHBUGS-9010"
+        assert manifest["tickets"][0]["kind"] == "named"
+
+    def test_select_named_key_bypasses_label_gate(self, tmp_path):
+        """A named key without the candidate label is still selected."""
+        from datetime import datetime, timezone
+
+        from bugtriage.run import build_sample_manifest
+        from bugtriage.selection import SelectionConfig
+
+        issue = _synthetic_issue("RHDHBUGS-9020", "Unlabelled target", labels=[])
+        path = _write_snapshot(tmp_path, _snapshot_document(issue))
+        tickets = load_snapshot_tickets(path)
+
+        config = SelectionConfig(
+            size=5,
+            current_release="2.1.0",
+            target_key="RHDHBUGS-9020",
+        )
+        as_of = datetime(2026, 12, 9, tzinfo=timezone.utc)
+        manifest = build_sample_manifest(tickets, config, as_of, "snapshot")
+        assert len(manifest["tickets"]) == 1
+        assert manifest["tickets"][0]["key"] == "RHDHBUGS-9020"
+
+    def test_select_named_key_rejects_done_issue(self, tmp_path):
+        """A Done issue is ineligible even when named."""
+        from datetime import datetime, timezone
+
+        from bugtriage.selection import SelectionConfig, select_sample
+
+        issue = _synthetic_issue(
+            "RHDHBUGS-9030",
+            "Done issue",
+            status={"name": "Closed", "category": {"name": "Done"}},
+            resolution={"name": "Done"},
+        )
+        path = _write_snapshot(tmp_path, _snapshot_document(issue))
+        tickets = load_snapshot_tickets(path)
+
+        config = SelectionConfig(
+            size=5,
+            current_release="2.1.0",
+            target_key="RHDHBUGS-9030",
+        )
+        as_of = datetime(2026, 12, 9, tzinfo=timezone.utc)
+        with pytest.raises(ValueError, match="not eligible.*done"):
+            select_sample(tickets, config, as_of)
+
+    def test_select_named_key_rejects_triaged_issue(self, tmp_path):
+        """An already-triaged issue is ineligible even when named."""
+        from datetime import datetime, timezone
+
+        from bugtriage.model import TRIAGED_LABEL
+        from bugtriage.selection import SelectionConfig, select_sample
+
+        issue = _synthetic_issue(
+            "RHDHBUGS-9031",
+            "Already triaged",
+            labels=[TRIAGED_LABEL],
+        )
+        path = _write_snapshot(tmp_path, _snapshot_document(issue))
+        tickets = load_snapshot_tickets(path)
+
+        config = SelectionConfig(
+            size=5,
+            current_release="2.1.0",
+            target_key="RHDHBUGS-9031",
+        )
+        as_of = datetime(2026, 12, 9, tzinfo=timezone.utc)
+        with pytest.raises(ValueError, match="not eligible.*triaged"):
+            select_sample(tickets, config, as_of)
+
+    def test_select_named_key_missing_from_input(self, tmp_path):
+        """A key not in the input fails with a specific error."""
+        from datetime import datetime, timezone
+
+        from bugtriage.selection import SelectionConfig, select_sample
+
+        issue = _synthetic_issue("RHDHBUGS-9040", "Present issue")
+        path = _write_snapshot(tmp_path, _snapshot_document(issue))
+        tickets = load_snapshot_tickets(path)
+
+        config = SelectionConfig(
+            size=5,
+            current_release="2.1.0",
+            target_key="RHDHBUGS-9999",
+        )
+        as_of = datetime(2026, 12, 9, tzinfo=timezone.utc)
+        with pytest.raises(ValueError, match="not present in the input"):
+            select_sample(tickets, config, as_of)
+
+    def test_select_named_key_no_batch_fallback(self, tmp_path):
+        """Named key routing never falls back to batch selection."""
+        from datetime import datetime, timezone
+
+        from bugtriage.run import build_sample_manifest
+        from bugtriage.selection import SelectionConfig
+
+        issues = [
+            _synthetic_issue("RHDHBUGS-9050", "Target", labels=[]),
+            _synthetic_issue(
+                "RHDHBUGS-9051",
+                "Batch candidate",
+                labels=[CANDIDATE_LABEL],
+            ),
+        ]
+        path = _write_snapshot(tmp_path, _snapshot_document(*issues))
+        tickets = load_snapshot_tickets(path)
+
+        config = SelectionConfig(
+            size=5,
+            current_release="2.1.0",
+            target_key="RHDHBUGS-9050",
+        )
+        as_of = datetime(2026, 12, 9, tzinfo=timezone.utc)
+        manifest = build_sample_manifest(tickets, config, as_of, "snapshot")
+        # Only the named key, never the batch candidate
+        keys = [t["key"] for t in manifest["tickets"]]
+        assert keys == ["RHDHBUGS-9050"]
+
+    def test_select_cli_key_conflicts_with_control(self):
+        """--key cannot be combined with --control."""
+        from bugtriage.run import RunError
+
+        parser = build_parser()
+        args = parser.parse_args(
+            [
+                "select",
+                "--source",
+                "export",
+                "--input",
+                "/dev/null",
+                "--current-release",
+                "2.1.0",
+                "--key",
+                "RHDHBUGS-9060",
+                "--control",
+                "RHDHBUGS-9061=test",
+            ]
+        )
+        with pytest.raises(RunError, match="cannot be combined"):
+            args.func(args)
+
+    def test_select_cli_key_conflicts_with_all(self):
+        """--key cannot be combined with --all."""
+        from bugtriage.run import RunError
+
+        parser = build_parser()
+        args = parser.parse_args(
+            [
+                "select",
+                "--source",
+                "export",
+                "--input",
+                "/dev/null",
+                "--current-release",
+                "2.1.0",
+                "--key",
+                "RHDHBUGS-9070",
+                "--all",
+            ]
+        )
+        with pytest.raises(RunError, match="cannot be combined"):
+            args.func(args)

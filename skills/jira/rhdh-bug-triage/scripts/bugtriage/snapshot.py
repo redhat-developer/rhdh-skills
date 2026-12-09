@@ -55,6 +55,7 @@ from .model import (
     merge_field_names,
     normalize_export,
     parse_datetime,
+    validate_issue_key,
 )
 from .run import default_jql
 
@@ -95,14 +96,40 @@ _BACKLOG_CLOSED_JQL = (
 )
 
 
-def snapshot_query_spec() -> Dict[str, Any]:
+def snapshot_query_spec(*, key: str = "") -> Dict[str, Any]:
     """Return the queries and field list for host-driven snapshot preparation.
 
     The host retrieves this spec programmatically (``triage.py query --json``)
     so it never hardcodes the candidate query. The queries are single-sourced
     from ``run.default_jql`` and the backlog constants above.
+
+    When *key* is provided, the spec describes a single-issue fetch instead
+    of the batch candidate query. The host uses the key-specific JQL through
+    its authorized integration and writes the result as a snapshot. The
+    offline consumer restricts triage selection to only that key.
     """
+    if key:
+        validate_issue_key(key)
+        return {
+            "mode": "single_key",
+            "key": key,
+            "jql": f"key = {key}",
+            "requiredFields": list(SNAPSHOT_REQUIRED_FIELDS),
+            "backlogOpenJql": _BACKLOG_OPEN_JQL,
+            "backlogClosedJql": _BACKLOG_CLOSED_JQL,
+            "backlogSearchFields": (
+                "key,summary,description,status,labels,issuetype,assignee,priority,reporter"
+            ),
+            "note": (
+                f"Fetch only {key} through the host's authorized read-only "
+                "Jira integration. The offline consumer restricts selection "
+                "to this key; the backlog queries supply comparison data only. "
+                "Write results as snapshot JSON per the contract in "
+                "references/snapshot-contract.md."
+            ),
+        }
     return {
+        "mode": "batch",
         "jql": default_jql(),
         "requiredFields": list(SNAPSHOT_REQUIRED_FIELDS),
         "backlogOpenJql": _BACKLOG_OPEN_JQL,

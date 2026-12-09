@@ -240,6 +240,9 @@ def command_fetch(args: argparse.Namespace) -> int:
 
 
 def command_select(args: argparse.Namespace) -> int:
+    target_key = getattr(args, "key", None) or ""
+    if target_key and (args.control or args.all or args.batch > 1):
+        raise RunError("--key cannot be combined with --control, --all, or batch > 1")
     as_of = parse_as_of(args.as_of)
     tickets = _load_tickets(args)
     jql = args.jql or default_jql()
@@ -251,6 +254,7 @@ def command_select(args: argparse.Namespace) -> int:
         current_release=args.current_release,
         scope=args.scope,
         all_tickets=args.all,
+        target_key=target_key,
     )
     if (
         args.batch < 1
@@ -646,11 +650,15 @@ def command_check(args: argparse.Namespace) -> int:
 def command_query(args: argparse.Namespace) -> int:
     from .snapshot import snapshot_query_spec
 
-    spec = snapshot_query_spec()
+    key = getattr(args, "key", None) or ""
+    spec = snapshot_query_spec(key=key)
     if args.json:
         print(json.dumps(spec, indent=2))
     else:
-        print("Default candidate query (JQL):")
+        if key:
+            print(f"Single-issue query for {key}:")
+        else:
+            print("Default candidate query (JQL):")
         print(f"  {spec['jql']}")
         print(f"\nRequired fields: {', '.join(spec['requiredFields'])}")
         print(f"Backlog query (open): {spec['backlogOpenJql']}")
@@ -756,6 +764,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--control",
         action="append",
         help="a bug with a known answer, to check us; KEY=label (repeatable)",
+    )
+    select_parser.add_argument(
+        "--key",
+        help="select only this named key, bypassing the candidate-label gate",
     )
     select_parser.add_argument("--as-of", default="", help="YYYY-MM-DD; defaults to today")
     select_parser.add_argument("--out", help="write the manifest here")
@@ -980,6 +992,10 @@ def build_parser() -> argparse.ArgumentParser:
     query_parser = subparsers.add_parser(
         "query",
         help="print the default candidate query and required fields for snapshot preparation",
+    )
+    query_parser.add_argument(
+        "--key",
+        help="return a single-issue fetch spec instead of the batch candidate query",
     )
     query_parser.add_argument("--json", action="store_true")
     query_parser.set_defaults(func=command_query)
