@@ -179,6 +179,41 @@ class TestNormalization:
         assert ticket.links[0].key == "RHDHBUGS-9000"
         assert ticket.links[0].type == "Duplicate"
 
+    def test_atlassian_teams_field_shape_parses_as_set(self):
+        ticket = normalize_issue(
+            {
+                "key": "RHDHBUGS-9002",
+                "summary": "Directory team field",
+                "fields": {
+                    "summary": "Directory team field",
+                    "status": {"name": "New"},
+                    "issuetype": {"name": "Bug"},
+                    "customfield_10001": {
+                        "avatarUrl": "https://example.invalid/avatar.svg",
+                        "id": "ec74d716-af36-4b3c-950f-f79213d08f71-4087",
+                        "isShared": True,
+                        "isVerified": False,
+                        "isVisible": True,
+                        "name": "RHDH Install",
+                        "title": "RHDH Install",
+                    },
+                },
+            }
+        )
+        assert ticket.team == "RHDH Install"
+
+    def test_team_field_with_only_title_still_parses(self):
+        ticket = normalize_issue(
+            {
+                "key": "RHDHBUGS-9003",
+                "summary": "Title-only team field",
+                "status": {"name": "New"},
+                "issue_type": {"name": "Bug"},
+                "customfield_10001": {"id": "team-id", "title": "RHDH Install"},
+            }
+        )
+        assert ticket.team == "RHDH Install"
+
     def test_jira_plus_offset_parses(self):
         parsed = parse_datetime("2023-12-01T10:00:00.000+0000")
         assert parsed is not None

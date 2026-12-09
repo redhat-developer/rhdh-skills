@@ -113,7 +113,7 @@ def as_name(value: Any) -> str:
     if isinstance(value, str):
         return value
     if isinstance(value, dict):
-        for key in ("name", "value", "displayName", "display_name", "key"):
+        for key in ("name", "value", "displayName", "display_name", "key", "title"):
             candidate = value.get(key)
             if isinstance(candidate, str) and candidate:
                 return candidate
