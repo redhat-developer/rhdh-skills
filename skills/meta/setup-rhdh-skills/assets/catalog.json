@@ -321,6 +321,12 @@
       ]
     },
     {
+      "name": "rhdh-docs-plan-alignment",
+      "category": "release",
+      "invocation": "model",
+      "requiresSkills": []
+    },
+    {
       "name": "rhdh-overlay-cve-export",
       "category": "release",
       "invocation": "model",

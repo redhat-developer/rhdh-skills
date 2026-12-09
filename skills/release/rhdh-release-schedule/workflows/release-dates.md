@@ -49,7 +49,7 @@ One row per release, every milestone the source carries, and the source link:
 | Release | Feature Freeze | Code Freeze | Docs Freeze | Go/No Go | GA | Source |
 |---|---|---|---|---|---|---|
 
-Use `https://issues.redhat.com/browse/{{ISSUE_KEY}}` for a Jira-sourced row and
+Use `https://redhat.atlassian.net/browse/{{ISSUE_KEY}}` for a Jira-sourced row and
 the [RHDH release schedule](https://docs.google.com/spreadsheets/d/1knVzlMW0l0X4c7gkoiuaGql1zuFgEGwHHBsj-ygUTnc/edit)
 for a sheet-sourced one. When both sources cover the same version and disagree,
 show both rows and flag the conflict; do not pick a winner.

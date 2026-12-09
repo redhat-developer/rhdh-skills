@@ -642,6 +642,47 @@ def test_fetch_hydrates_every_search_hit_and_exports_full_read_provenance(monkey
     assert all("field:Customers" in ticket.customer_signals for ticket in tickets)
 
 
+def test_full_read_prunes_custom_fields_outside_the_supplied_catalogue(monkeypatch):
+    def fake_run(args, **kwargs):
+        if args[3] == "search":
+            return result(args, [{"key": "RHDHBUGS-1"}])
+        assert args[3] == "view"
+        return result(
+            args,
+            issue(
+                comment={"comments": [], "total": 0},
+                customfield_42={"id": "21", "name": "Customer"},
+                customfield_99="outside the catalogue",
+            ),
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    document = export_from_acli("project = RHDHBUGS", field_names={"customfield_42": "Customers"})
+    payload = document["issues"][0]["fields"]
+    assert "customfield_42" in payload
+    assert "customfield_99" not in payload
+    ticket = normalize_export(document)[0]
+    assert ticket.unmapped_custom_fields == []
+    assert ticket.customer_fields_complete is True
+    assert ticket.customer_fields_read == ["Customers"]
+    assert document["provenance"]["customerFieldCoverage"] == "mapped-fields-complete"
+
+
+def test_full_read_without_a_catalogue_keeps_unnamed_custom_fields(monkeypatch):
+    def fake_run(args, **kwargs):
+        if args[3] == "search":
+            return result(args, [{"key": "RHDHBUGS-1"}])
+        assert args[3] == "view"
+        return result(args, issue(comment={"comments": [], "total": 0}, customfield_99="unnamed"))
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    document = export_from_acli("project = RHDHBUGS")
+    assert "customfield_99" in document["issues"][0]["fields"]
+    ticket = normalize_export(document)[0]
+    assert ticket.unmapped_custom_fields == ["customfield_99"]
+    assert ticket.customer_fields_complete is False
+
+
 def test_load_tickets_uses_full_view_not_search_projection(monkeypatch):
     calls = []
 

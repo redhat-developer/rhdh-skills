@@ -116,7 +116,11 @@ project = RHDHPAI
 
 ## Team Filtering
 
-The Team field (`customfield_10001`) cannot be used in JQL. Use `scripts/parse_issues.py`:
+The Team field filters in JQL as `Team[Team] = "<cloud id>"` — the team's
+directory id, not its name (a name match silently returns 0). Read a team's
+id from any member issue's view (`customfield_10001.id`); `Team[Team] is
+EMPTY` and `is not EMPTY` also work. See `references/fields.md`. Without the
+id, post-filter instead with `scripts/parse_issues.py`:
 
 ```bash
 acli jira workitem search --jql "project = RHIDP AND sprint in openSprints()" --limit 500 --json \

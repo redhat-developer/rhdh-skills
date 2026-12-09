@@ -226,6 +226,21 @@ def _full_read(
         issue.get("fieldNames"),
     )
     if mapped:
+        payload = issue.get("fields")
+        if isinstance(payload, dict):
+            # A native full read returns every custom field the deployment
+            # defines, while the supplied catalogue names only its own.
+            # Coverage is relative to that catalogue, so drop the custom
+            # fields it does not name: the export then claims exactly what
+            # the catalogue describes — the same contract a curated adapter
+            # record carries — instead of failing on unnamed fields that
+            # were read but cannot be resolved.
+            unnamed = [
+                name for name in payload if name.startswith("customfield_") and name not in mapped
+            ]
+            if unnamed:
+                kept = {name: value for name, value in payload.items() if name not in unnamed}
+                issue = {**issue, "fields": kept}
         issue = {**issue, "fieldNames": mapped}
     ticket = normalize_issue(issue)
     if not ticket.comments_complete:

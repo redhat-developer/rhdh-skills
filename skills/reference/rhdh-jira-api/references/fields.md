@@ -4,7 +4,7 @@
 
 | Field | ID | Type | Notes |
 |-------|-----|------|-------|
-| Team | `customfield_10001` | `atlassian-team` | **NOT JQL-filterable.** Fetch all, filter by `.name` in post-processing. Returns complex object in JSON: `{id, name, title, avatarUrl, isShared, ...}` |
+| Team | `customfield_10001` | `atlassian-team` | JQL-filterable as `Team[Team] = "<cloud id>"` — the team's directory **id**, not its name (a name match silently returns 0). Emptiness: `Team[Team] is EMPTY` / `is not EMPTY`. Read a team's id from any member issue's view (`customfield_10001.id`). Without the id, fetch all and filter by `.name` in post-processing. Returns complex object in JSON: `{id, name, title, avatarUrl, isShared, ...}` |
 | Size | `customfield_10795` | dropdown | T-shirt sizing: XS, S, M, L, XL. Returns `{value: "M"}` in JSON. |
 | Story Points | `customfield_10028` | number | Primary estimation field. |
 | DEV Story Points | `customfield_10506` | number | Inconsistently populated. |

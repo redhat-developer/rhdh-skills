@@ -100,7 +100,18 @@ required.
 ### `fieldNames` (optional)
 
 A `{customfield_id: "Human Name"}` mapping. When present, it feeds the
-same normalization as `--field-names` on the live path.
+same normalization as `--field-names` on the live path and is required
+for customer-field completeness checking (the customer fields use
+tenant-specific IDs that the normalizer resolves by name). The Team
+field (`customfield_10001`) is read by its baked-in key and does not
+require a `fieldNames` entry to resolve. The `teamFieldCoverage`
+provenance field (`complete`, `partial`, or `absent`) tracks whether
+the Team field key was present in each issue's payload. Present with a
+usable value means the team is assigned; present with explicit null
+means the team is confirmed unassigned; absent or present with an
+unreadable value means team ownership is unknown. Do not propose a
+Team update or take routing steps for issues whose team is unknown;
+source known ownership evidence and treat missing evidence as a gap.
 
 ## Error behavior
 
