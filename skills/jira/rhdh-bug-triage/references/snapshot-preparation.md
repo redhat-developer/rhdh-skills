@@ -20,15 +20,27 @@ stops with a clear report.
 
 ## Step 1: Retrieve the query spec
 
-```bash
-# Batch (default): all eligible candidates
-python3 scripts/triage.py query --json
+The two modes have separate copyable paths. Use exactly one.
 
-# Single key: one named issue
+### Batch path (default)
+
+```bash
+python3 scripts/triage.py query --json
+```
+
+### Named key path
+
+```bash
 python3 scripts/triage.py query --key RHDHBUGS-1234 --json
 ```
 
-Returns a JSON object with:
+The named key path produces a `single_key` spec whose JQL fetches only
+the named issue. After step 3, pass `--key RHDHBUGS-1234` to `select` as
+well — the select command restricts the selection to the named key. Do
+not infer named intent from a one-record batch result or from the
+comparison corpus.
+
+Both paths return a JSON object with:
 
 | Field | Description |
 |---|---|
@@ -40,9 +52,11 @@ Returns a JSON object with:
 | `backlogClosedJql` | Closed-bug backlog partition for fix-first route |
 | `backlogSearchFields` | Lightweight field list for backlog partitions |
 
-The caller never hardcodes these queries. The CLI produces them from the
-same source the live path uses. In single-key mode, the JQL fetches only
-the named issue; the backlog queries still supply comparison data.
+The `requiredFields` list is explicit and minimal — it names every field
+`model.normalize_issue` reads, including `customfield_10001` (the RHDH
+Team field). Request these fields for every issue. The caller never
+hardcodes these queries. The CLI produces them from the same source the
+live path uses.
 
 ## Step 2: Run the query
 
