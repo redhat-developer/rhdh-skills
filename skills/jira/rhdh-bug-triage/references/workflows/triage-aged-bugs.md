@@ -212,9 +212,14 @@ verification`, read what came back, and add `--verification verification` to
 proves nothing about correctness — a human still reads the sources.
 
 As the final composer, run `/prose-editing` **exactly once over the whole
-batch of drafts** before the reviewer sees them. If it finds a defect, fix
-the assessment and rerun into a new directory; never hand-edit a draft into
-something the checks did not verify. An unavailable `/prose-editing` is
+batch of drafts, in the form they will be published**. A run that stops at
+previews passes the drafts `run` wrote. A run that continues through
+`finish` passes the re-rendered drafts, because `finish` folds the
+follow-through results — `finding`, `verification`, `next`, `resolution` —
+into the posted text: run the pass after the last `finish` rerun and before
+delivery posts anything. If it finds a defect, fix the assessment or the
+results row and rerun; never hand-edit a draft into something the checks
+did not verify. An unavailable `/prose-editing` is
 recorded as a gap, not silently skipped.
 
 Read `START-HERE.md` for the current queue, then
