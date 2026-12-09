@@ -40,6 +40,46 @@ def upstream_pull_request(url):
     return len(path) > 2 and is_upstream_repository("/".join(path[1:3]))
 
 
+def _render_review_preview(key, packet, case, next_step, gaps, fingerprint):
+    """Structured review-only Markdown for inconclusive findings.
+
+    Reuses the native ``_linked_text`` and ``ref_link`` rendering. The
+    content is explicitly not eligible for Jira posting — it surfaces the
+    verdict, outstanding evidence, next steps and genuine fingerprint for
+    human review only.
+    """
+    summary = packet.get("summary", "")
+    lines = [
+        f"## {ref_link(key)} — review-only preview",
+        "",
+        "**Verdict:** unclear",
+        "",
+        f"**Summary:** {_linked_text(summary)}",
+        "",
+    ]
+    if gaps:
+        lines.append("**Outstanding evidence:**")
+        lines.append("")
+        for gap in gaps:
+            lines.append(f"- {_linked_text(gap)}")
+        lines.append("")
+    if case.get("blocker"):
+        lines.append(f"**Blocker:** {_linked_text(case['blocker'])}")
+        lines.append("")
+    if next_step:
+        lines.append(f"**Next step:** {_linked_text(next_step)}")
+        lines.append("")
+    if case.get("finding"):
+        lines.append(f"**Finding:** {_linked_text(case['finding'])}")
+        lines.append("")
+    if fingerprint:
+        short = fingerprint.removeprefix("rhdh-bug-triage:")
+        lines.append(f"**Packet reference:** `{short}`")
+        lines.append("")
+    lines.append("*This is a review-only preview. No Jira mutations are proposed.*")
+    return "\n".join(lines)
+
+
 def release_summary(packet, stage, run):
     if stage == "existing_fix":
         return f"Verified in RHDH {packet['currentRelease']}."
@@ -752,6 +792,60 @@ def command_finish(args):
         else:
             transition["state"] = "no_action"
         case["jiraTransition"] = transition
+        # Review-only handoff for inconclusive findings: replace
+        # deliverable Jira fields with a structured preview after all
+        # validation has run, without relaxing any input checks.
+        # Triggers when the finding is genuinely inconclusive: outstanding
+        # gaps, verification errors, or an investigation that could not
+        # determine the outcome (blocked with unknown requirements).
+        if (
+            stage == "blocked"
+            and packet.get("verdict") == "unclear"
+            and (
+                packet.get("verificationErrors")
+                or packet.get("gaps")
+                or packet.get("investigationOutcome") == "not_determined"
+            )
+        ):
+            fingerprint = packet.get("commentPlan", {}).get("reference", "")
+            all_gaps = list(
+                dict.fromkeys(packet.get("verificationErrors", []) + packet.get("gaps", []))
+            )
+            # Analyst-supplied next step takes precedence over the generic
+            # packet recommendation — same resolution in structured output
+            # and rendered Markdown so the two never disagree.
+            resolved_next = case.get("next", "") or packet.get("recommendedStep", "")
+            preview_md = _render_review_preview(
+                key, packet, case, resolved_next, all_gaps, fingerprint
+            )
+            case["reviewPreview"] = {
+                "verdict": "unclear",
+                "gaps": all_gaps,
+                "nextStep": resolved_next,
+                "fingerprint": fingerprint,
+                "markdown": preview_md,
+                "adf": render_adf(preview_md),
+            }
+            case["delivery"] = "review_only"
+            case["jiraTransition"] = {
+                "observed": transition["observed"],
+                "state": "no_action",
+                "applied": False,
+                "reason": ("review-only: inconclusive triage, no mutations proposed"),
+            }
+            for field in (
+                "proposedComment",
+                "triagedLabelPlan",
+                "jiraLabelPlan",
+                "proposedJiraFields",
+                "jiraFieldSummary",
+                "reporterNextStep",
+                "reporterMention",
+                "featureRequesterMention",
+                "reproductionSteps",
+                "proposedAttachment",
+            ):
+                case.pop(field, None)
         proofs[path] = data
         cases[key] = case
     if cases.keys() != findings.keys():
@@ -764,8 +858,29 @@ def command_finish(args):
         target.parent.mkdir(parents=True, exist_ok=True)
         atomic_write(target, data)
     atomic_write(summary_path, (json.dumps(summary, indent=2) + "\n").encode())
+    # --- after-validation write boundary ---
+    # Deliverable comment files and review-only artifacts are written here
+    # so that a validation failure in a later case never partially mutates
+    # the output of a successfully validated earlier case.
     for key, case in cases.items():
-        if case.get("proposedComment"):
+        if case.get("delivery") == "review_only" and "reviewPreview" in case:
+            preview = case["reviewPreview"]
+            review_only_dir = run / "01-triage/review-only"
+            review_only_dir.mkdir(parents=True, exist_ok=True)
+            atomic_write(
+                review_only_dir / f"{key}.md",
+                (preview["markdown"] + "\n").encode(),
+            )
+            atomic_write(
+                review_only_dir / f"{key}.adf.json",
+                (json.dumps(preview["adf"], indent=2, ensure_ascii=False) + "\n").encode(),
+            )
+            # Clean stale deliverable comment files from the run phase
+            for suffix in (f"{key}.md", f"{key}.adf.json"):
+                stale = run / "01-triage/comments" / suffix
+                if stale.is_file():
+                    stale.unlink()
+        elif case.get("proposedComment"):
             atomic_write(
                 run / "01-triage/comments" / f"{key}.md", (case["proposedComment"] + "\n").encode()
             )
