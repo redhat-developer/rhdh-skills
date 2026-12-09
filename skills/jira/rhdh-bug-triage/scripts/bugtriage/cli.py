@@ -643,6 +643,24 @@ def command_check(args: argparse.Namespace) -> int:
     return 0 if probe.get("readable") or args.allow_missing else 1
 
 
+def command_query(args: argparse.Namespace) -> int:
+    from .snapshot import snapshot_query_spec
+
+    spec = snapshot_query_spec()
+    if args.json:
+        print(json.dumps(spec, indent=2))
+    else:
+        print("Default candidate query (JQL):")
+        print(f"  {spec['jql']}")
+        print(f"\nRequired fields: {', '.join(spec['requiredFields'])}")
+        print(f"Backlog query (open): {spec['backlogOpenJql']}")
+        print(f"Backlog query (closed): {spec['backlogClosedJql']}")
+        print("\nThe host runs these queries through its authorized read-only Jira")
+        print("integration and writes the results as a snapshot JSON file.")
+        print("See references/snapshot-preparation.md for the full workflow.")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="triage",
@@ -958,6 +976,13 @@ def build_parser() -> argparse.ArgumentParser:
     check_parser.add_argument("--json", action="store_true")
     check_parser.add_argument("--allow-missing", action="store_true")
     check_parser.set_defaults(func=command_check)
+
+    query_parser = subparsers.add_parser(
+        "query",
+        help="print the default candidate query and required fields for snapshot preparation",
+    )
+    query_parser.add_argument("--json", action="store_true")
+    query_parser.set_defaults(func=command_query)
 
     return parser
 

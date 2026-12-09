@@ -56,6 +56,68 @@ from .model import (
     normalize_export,
     parse_datetime,
 )
+from .run import default_jql
+
+# Fields the host's authorized Jira integration must fetch for the export
+# snapshot. These are the fields ``model.normalize_issue`` reads; the
+# host's integration should request them (or ``*all``) for every issue.
+SNAPSHOT_REQUIRED_FIELDS = (
+    "summary",
+    "description",
+    "status",
+    "resolution",
+    "created",
+    "updated",
+    "priority",
+    "issuetype",
+    "components",
+    "labels",
+    "fixVersions",
+    "versions",
+    "assignee",
+    "reporter",
+    "comment",
+    "issuelinks",
+)
+
+# Backlog queries: a lightweight open partition for ranking and a closed
+# partition for fix-first route. The host uses these through its authorized
+# integration; they never run from the workspace.
+_BACKLOG_OPEN_JQL = (
+    "project IN (RHDHBUGS, RHIDP) AND issuetype = Bug "
+    "AND statusCategory != Done "
+    "ORDER BY created ASC, key ASC"
+)
+_BACKLOG_CLOSED_JQL = (
+    "project IN (RHDHBUGS, RHIDP) AND issuetype = Bug "
+    "AND statusCategory = Done AND fixVersion IS NOT EMPTY "
+    "ORDER BY updated DESC, key DESC"
+)
+
+
+def snapshot_query_spec() -> Dict[str, Any]:
+    """Return the queries and field list for host-driven snapshot preparation.
+
+    The host retrieves this spec programmatically (``triage.py query --json``)
+    so it never hardcodes the candidate query. The queries are single-sourced
+    from ``run.default_jql`` and the backlog constants above.
+    """
+    return {
+        "jql": default_jql(),
+        "requiredFields": list(SNAPSHOT_REQUIRED_FIELDS),
+        "backlogOpenJql": _BACKLOG_OPEN_JQL,
+        "backlogClosedJql": _BACKLOG_CLOSED_JQL,
+        "backlogSearchFields": (
+            "key,summary,description,status,labels,issuetype,assignee,priority,reporter"
+        ),
+        "note": (
+            "Run these queries through the host's authorized read-only "
+            "Jira integration. Write results as snapshot JSON per the "
+            "contract in references/snapshot-contract.md. A bounded "
+            "search must record its limit in the snapshot coverage "
+            "field; do not silently treat bounded results as exhaustive."
+        ),
+    }
 
 
 class SnapshotError(RuntimeError):

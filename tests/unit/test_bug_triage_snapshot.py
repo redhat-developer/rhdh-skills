@@ -22,10 +22,12 @@ if str(SCRIPTS) not in sys.path:
 from bugtriage.cli import build_parser  # noqa: E402
 from bugtriage.model import CANDIDATE_LABEL  # noqa: E402
 from bugtriage.snapshot import (  # noqa: E402
+    SNAPSHOT_REQUIRED_FIELDS,
     SnapshotError,
     load_snapshot_backlog,
     load_snapshot_export,
     load_snapshot_tickets,
+    snapshot_query_spec,
 )
 
 
@@ -377,3 +379,80 @@ class TestSnapshotSelectionIntegration:
         selected_keys = [t["key"] for t in manifest["tickets"]]
         assert "RHDHBUGS-5072" in selected_keys
         assert "RHDHBUGS-5073" not in selected_keys
+
+
+# ---------------------------------------------------------------------------
+# snapshot_query_spec: single-sourced query retrieval
+# ---------------------------------------------------------------------------
+
+
+class TestSnapshotQuerySpec:
+    def test_returns_default_jql(self):
+        from bugtriage.run import default_jql
+
+        spec = snapshot_query_spec()
+        assert spec["jql"] == default_jql()
+
+    def test_contains_required_fields(self):
+        spec = snapshot_query_spec()
+        assert "requiredFields" in spec
+        assert "summary" in spec["requiredFields"]
+        assert "status" in spec["requiredFields"]
+        assert "labels" in spec["requiredFields"]
+        assert "comment" in spec["requiredFields"]
+        assert "issuelinks" in spec["requiredFields"]
+
+    def test_contains_backlog_queries(self):
+        spec = snapshot_query_spec()
+        assert "backlogOpenJql" in spec
+        assert "backlogClosedJql" in spec
+        assert "RHDHBUGS" in spec["backlogOpenJql"]
+        assert "fixVersion" in spec["backlogClosedJql"]
+
+    def test_contains_backlog_search_fields(self):
+        spec = snapshot_query_spec()
+        assert "backlogSearchFields" in spec
+        assert "key" in spec["backlogSearchFields"]
+        assert "summary" in spec["backlogSearchFields"]
+
+    def test_contains_guidance_note(self):
+        spec = snapshot_query_spec()
+        assert "note" in spec
+        assert "bounded" in spec["note"].lower()
+
+    def test_required_fields_match_constant(self):
+        spec = snapshot_query_spec()
+        assert spec["requiredFields"] == list(SNAPSHOT_REQUIRED_FIELDS)
+
+
+# ---------------------------------------------------------------------------
+# CLI query command
+# ---------------------------------------------------------------------------
+
+
+class TestCLIQueryCommand:
+    def test_query_json_output(self, capsys):
+        parser = build_parser()
+        args = parser.parse_args(["query", "--json"])
+        rc = args.func(args)
+        assert rc == 0
+        output = json.loads(capsys.readouterr().out)
+        assert "jql" in output
+        assert "requiredFields" in output
+        assert "backlogOpenJql" in output
+
+    def test_query_text_output(self, capsys):
+        parser = build_parser()
+        args = parser.parse_args(["query"])
+        rc = args.func(args)
+        assert rc == 0
+        text = capsys.readouterr().out
+        assert "Default candidate query" in text
+        assert "Required fields" in text
+
+    @mock.patch("bugtriage.jira._run_acli")
+    def test_query_never_calls_acli(self, mock_acli):
+        parser = build_parser()
+        args = parser.parse_args(["query", "--json"])
+        args.func(args)
+        mock_acli.assert_not_called()

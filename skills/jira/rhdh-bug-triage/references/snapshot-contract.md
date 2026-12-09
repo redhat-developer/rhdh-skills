@@ -117,6 +117,37 @@ same normalization as `--field-names` on the live path.
 The loader never falls back to live Jira. A snapshot error stops the
 command.
 
+## Exhaustiveness
+
+A bounded search that did not paginate to completion must declare its
+limit in the `coverage` field. The loader does not distinguish exhaustive
+from bounded results; the host is responsible for documenting coverage
+honestly. A `coverage` value like `"search limited to 500 results"` lets
+downstream investigators know the candidate population may be incomplete.
+
+## Default query retrieval
+
+The host retrieves the default candidate query programmatically:
+
+```bash
+python3 scripts/triage.py query --json
+```
+
+This returns the JQL, required fields, and backlog queries single-sourced
+from the skill. The host never hardcodes these queries. See
+[snapshot preparation](snapshot-preparation.md) for the full workflow.
+
+## Optional GitHub evidence
+
+Read-only GitHub evidence (PR metadata for URLs mentioned in issues) can
+be provided as a forge cache file. This is optional — the investigation
+proceeds without it and records missing evidence as gaps, not negative
+findings.
+
+- No `gh` CLI requirement. The host uses its own integration or skips.
+- No forge writes, no PR creation, no publishing helpers.
+- Do not send private Jira issue content to public GitHub search APIs.
+
 ## Scope and limitations
 
 - **Read-only.** The snapshot path never performs live refresh, search,
@@ -131,3 +162,7 @@ command.
   feeds into `select`, `collect`, `run`, and all other commands unchanged.
   The existing opt-in label gate, ranking rules, and selection logic apply
   identically.
+- **Security scoping.** The snapshot path is scoped to ordinary
+  non-security issue triage. Security-sensitive issues route to authorized
+  human review; the loader never reproduces vulnerabilities or runs
+  offensive workflows.

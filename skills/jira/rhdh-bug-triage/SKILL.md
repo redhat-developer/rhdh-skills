@@ -63,6 +63,18 @@ investigators; the delivery writes are gated like any other external write.
   [snapshot contract](references/snapshot-contract.md) for the JSON schema
   and freshness/coverage documentation the host must supply.
 
+  The caller does not need to repeat the candidate query or prepare the
+  file manually. Run `triage.py query --json` to retrieve the default
+  candidate JQL and required fields, then delegate to the host's
+  authorized read-only Jira integration (such as `/rhdh-jira-api`) to
+  run the query and write the result as a snapshot. Optional read-only
+  GitHub evidence enriches the investigation without requiring `gh` or
+  any forge writes. See
+  [snapshot preparation](references/snapshot-preparation.md) for the
+  full step-by-step workflow. Security-sensitive issues are routed to
+  authorized human review; the snapshot path never reproduces
+  vulnerabilities or runs offensive workflows.
+
 ## Route
 
 When asked to run again or continue an existing all-open run, invoke `next`
@@ -179,6 +191,7 @@ in order. No command does the thinking for you.
 | `template` | Assessment templates for the investigators |
 | `run` | Validate assessments; write `01-triage/` and `02-fixes/` |
 | `evaluate` | Score against independently established answers |
+| `query` | Print the default candidate query and fields for snapshot prep |
 | `metrics` | Harvest per-bug metrics receipts; `--attach` uploads them |
 | `finish` | Verify and summarize every selected local outcome |
 | `event` | Consume one locally prepared, revisioned fix event |
