@@ -17,7 +17,6 @@
 
 import { execFile as execFileCb } from 'child_process';
 import { createRequire } from 'module';
-import { existsSync } from 'fs';
 import { readFile } from 'fs/promises';
 import { dirname, resolve as resolvePath } from 'path';
 import { fileURLToPath } from 'url';
@@ -40,6 +39,7 @@ import {
   reactRouterDomAlignTargets,
 } from './react-router-pair.js';
 import { isNoMajorBumpPackage, pinMajorJumps } from './same-major-yarn-up.js';
+import { runYarn, yarnFailureMessage } from './yarn-invoke.js';
 import {
   LAYOUT_RHDH_CORE,
   resolveDedupe,
@@ -180,38 +180,6 @@ function summarizeAlert(alert) {
     ghsa: alert.security_advisory?.ghsa_id ?? null,
     cve: alert.security_advisory?.cve_id ?? null,
   };
-}
-
-async function resolveYarnInvocation(repoRoot) {
-  const yarnrcPath = resolvePath(repoRoot, '.yarnrc.yml');
-  if (!existsSync(yarnrcPath)) {
-    return { command: 'yarn', argsPrefix: [] };
-  }
-  const yarnrc = await readFile(yarnrcPath, 'utf8');
-  const match = yarnrc.match(/^yarnPath:\s*(.+)$/m);
-  if (!match) {
-    return { command: 'yarn', argsPrefix: [] };
-  }
-  const yarnPath = match[1].trim().replace(/^["']|["']$/g, '');
-  const yarnScript = resolvePath(repoRoot, yarnPath);
-  if (!existsSync(yarnScript)) {
-    return { command: 'yarn', argsPrefix: [] };
-  }
-  return { command: process.execPath, argsPrefix: [yarnScript] };
-}
-
-async function runYarn(repoRoot, cwd, args) {
-  const { command, argsPrefix } = await resolveYarnInvocation(repoRoot);
-  const { stdout, stderr } = await execFile(
-    command,
-    [...argsPrefix, '--cwd', cwd, ...args],
-    { cwd: repoRoot, maxBuffer: 20 * 1024 * 1024 },
-  );
-  return { stdout, stderr };
-}
-
-function yarnFailureMessage(error) {
-  return error.stderr?.toString().trim() || error.message;
 }
 
 /** Run yarn install in the workspace; retry once on failure. */
