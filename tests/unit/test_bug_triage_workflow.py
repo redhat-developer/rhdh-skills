@@ -1446,3 +1446,233 @@ def test_docs_team_bug_ships_suggested_fix_attachment_and_never_moves_status(inp
     assert "**Attachment.**" in index
     assert "SUGGESTED-FIX.md" in index
     assert "Proposed move to **Review**" not in index
+
+
+def test_unclear_blocked_finish_surfaces_review_only_preview_without_mutations(tmp_path):
+    """An inconclusive snapshot triage must surface a structured review-only
+    handoff carrying the verdict, outstanding evidence, analyst-supplied next
+    steps and genuine computed fingerprint — with zero proposed Jira mutations.
+
+    Uses documented CLI commands: ``fetch --snapshot``, ``select``,
+    ``run --require-investigation --require-fix-plan``, ``finish``.
+    The assessment supplies a legitimate blocked investigation with an
+    unknown requirement that satisfies both strict gates while leaving
+    the finding inconclusive (investigationOutcome = not_determined).
+    """
+    from bugtriage.model import CANDIDATE_LABEL
+
+    key = "RHDHBUGS-201"
+
+    # --- host-prepared snapshot (the documented entry point) ---
+    snapshot_doc = {
+        "snapshot": {
+            "source": "synthetic test export",
+            "exportedAt": "2026-12-01T00:00:00Z",
+            "scope": "unit test fixture",
+            "freshness": "static fixture",
+            "coverage": "complete for test purposes",
+        },
+        "fieldNames": {"customfield_12345": "Customer Name"},
+        "issues": [
+            {
+                "key": key,
+                "fields": {
+                    "summary": "Catalog refresh loses the active filter",
+                    "description": "Selecting a filter then refreshing loses it.",
+                    "status": {"name": "New", "statusCategory": {"name": "To Do"}},
+                    "issuetype": {"name": "Bug"},
+                    "created": "2025-01-01T00:00:00Z",
+                    "updated": "2026-11-01T00:00:00Z",
+                    "versions": [{"name": "1.9.0"}],
+                    "labels": [CANDIDATE_LABEL],
+                    "issuelinks": [],
+                    "comment": {"comments": [], "total": 0, "startAt": 0},
+                    "customfield_12345": None,
+                },
+            }
+        ],
+    }
+    snapshot_path = tmp_path / "snapshot.json"
+    snapshot_path.write_text(json.dumps(snapshot_doc))
+
+    # 1. fetch --snapshot
+    export_path = tmp_path / "export.json"
+    assert cli.main(["fetch", "--snapshot", str(snapshot_path), "--out", str(export_path)]) == 0
+    assert export_path.is_file()
+
+    # 2. select --all
+    sample_path = tmp_path / "sample.json"
+    assert (
+        cli.main(
+            [
+                "select",
+                "--input",
+                str(export_path),
+                "--current-release",
+                RELEASE,
+                "--all",
+                "--as-of",
+                "2026-11-17",
+                "--out",
+                str(sample_path),
+            ]
+        )
+        == 0
+    )
+
+    # Legitimate blocked investigation with an unknown requirement —
+    # satisfies --require-investigation and --require-fix-plan while
+    # leaving the finding inconclusive (investigationOutcome = not_determined).
+    assessments = tmp_path / "assessments"
+    assessments.mkdir()
+    (assessments / f"{key}.json").write_text(
+        json.dumps(
+            {
+                "key": key,
+                "verdict": "unclear",
+                "evidence": [
+                    {
+                        "type": "jira",
+                        "ref": key,
+                        "strength": "direct",
+                        "why": "The original report describes filter loss on refresh.",
+                    }
+                ],
+                "investigation": {
+                    "status": "blocked",
+                    "release": RELEASE,
+                    "scope": "The reported catalog filter refresh scenario.",
+                    "mechanism": "The report omits which filter type and catalog request lose state.",
+                    "requirements": [
+                        {
+                            "statement": "The selected filter survives refresh.",
+                            "result": "unknown",
+                            "observed": "No reproduction environment available.",
+                            "method": "report",
+                            "refs": [key],
+                        }
+                    ],
+                    "blocker": "No reproduction cluster was available to verify filter persistence.",
+                },
+                "fixPlan": {
+                    "approach": "Investigate and fix filter state persistence in the catalog refresh handler.",
+                    "complexity": "small",
+                    "refs": [key],
+                },
+            }
+        )
+    )
+
+    # 3. run --require-investigation --require-fix-plan
+    review = tmp_path / "review"
+    assert (
+        cli.main(
+            [
+                "run",
+                "--input",
+                str(export_path),
+                "--sample",
+                str(sample_path),
+                "--assessments",
+                str(assessments),
+                "--out",
+                str(review),
+                "--current-release",
+                RELEASE,
+                "--release-evidence",
+                RELEASE_RECORD,
+                "--as-of",
+                "2026-11-17",
+                "--require-investigation",
+                "--require-fix-plan",
+            ]
+        )
+        == 0
+    )
+
+    # Verify the pipeline produced the expected unclear packet
+    packet_file = review / "01-triage/audit/packets.json"
+    audit = json.loads(packet_file.read_text())
+    assert audit["packets"][0]["key"] == key
+    assert audit["packets"][0]["verdict"] == "unclear"
+    assert audit["packets"][0]["investigationOutcome"] == "not_determined"
+    computed_reference = audit["packets"][0]["commentPlan"]["reference"]
+    assert computed_reference.startswith("rhdh-bug-triage:v1:")
+
+    # Stale deliverable comment files exist before cleanup
+    assert (review / "01-triage/comments" / f"{key}.md").is_file()
+    assert (review / "01-triage/comments" / f"{key}.adf.json").is_file()
+
+    # 4. finish with documented analyst blocked disposition
+    log = tmp_path / "evidence.log"
+    log.write_text("Investigation blocked: insufficient evidence for filter reset.\n")
+    analyst_next = "Need runtime reproduction to settle the finding."
+    row = {
+        "key": key,
+        "stage": "blocked",
+        "finding": "Filter behavior is under investigation.",
+        "verification": "Could not verify filter persistence.",
+        "next": analyst_next,
+        "evidence": log.name,
+        "blocker": "Missing runtime access for reproduction.",
+    }
+    source = tmp_path / "results.json"
+    source.write_text(json.dumps([row]))
+    assert cli.main(["finish", "--input", str(source), "--out", str(review)]) == 0
+
+    completed = json.loads((review / "run.json").read_text())
+    case = completed["cases"][key]
+
+    # --- review-only preview exists with required fields ---
+    assert "reviewPreview" in case
+    preview = case["reviewPreview"]
+    assert preview["verdict"] == "unclear"
+    # Exact packet reference equality: computed by the pipeline, not hardcoded
+    assert preview["fingerprint"] == computed_reference
+    # Structured nextStep equals analyst value and matches what the Markdown renders
+    assert preview["nextStep"] == analyst_next
+    assert analyst_next in preview["markdown"]
+    assert row["blocker"] in preview["markdown"]
+    assert "review-only" in preview["markdown"].lower()
+    assert isinstance(preview["adf"], dict)
+    assert preview["adf"]["type"] == "doc"
+
+    # --- zero proposed Jira mutations ---
+    assert "proposedComment" not in case
+    assert "triagedLabelPlan" not in case
+    assert case.get("proposedJiraFields", {}) == {}
+    assert case.get("jiraFieldSummary", []) == []
+    assert case["delivery"] == "review_only"
+    assert case["jiraTransition"]["state"] == "no_action"
+    assert case["jiraTransition"]["applied"] is False
+    assert "jiraLabelPlan" not in case
+    assert "reporterNextStep" not in case
+    assert "proposedAttachment" not in case
+
+    # --- review-only artifact files exist and match ---
+    review_only_md = review / "01-triage/review-only" / f"{key}.md"
+    review_only_adf = review / "01-triage/review-only" / f"{key}.adf.json"
+    assert review_only_md.is_file()
+    assert review_only_adf.is_file()
+    assert preview["markdown"] in review_only_md.read_text()
+    assert json.loads(review_only_adf.read_text()) == preview["adf"]
+
+    # --- stale deliverable comment files cleaned ---
+    assert not (review / "01-triage/comments" / f"{key}.md").is_file()
+    assert not (review / "01-triage/comments" / f"{key}.adf.json").is_file()
+
+    # --- exact review index path ---
+    assert case["stage"] == "blocked"
+    assert case["blocker"] == row["blocker"]
+    assert (review / case["evidence"]).is_file()
+    index = (review / "START-HERE.md").read_text()
+    assert f"[Review-only preview](01-triage/review-only/{key}.md)" in index
+    assert "Proposed move to **Review**" not in index
+    assert f"01-triage/comments/{key}.md" not in index
+
+    # --- rerun produces identical output (no stale artifact leakage) ---
+    assert cli.main(["finish", "--input", str(source), "--out", str(review)]) == 0
+    rerun = json.loads((review / "run.json").read_text())
+    assert rerun["cases"][key] == case
+    assert review_only_md.is_file()
+    assert not (review / "01-triage/comments" / f"{key}.md").is_file()
