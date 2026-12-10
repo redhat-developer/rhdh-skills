@@ -340,19 +340,6 @@ def fetch_catalog(
     }
 
 
-def build_gates(config: dict[str, Any]) -> list[dict[str, Any]]:
-    gates = config.get("human_gates", {})
-    required = gates.get("requires_human_approval_for", [])
-
-    return [
-        {
-            "name": action,
-            "status": "human_approval_required",
-        }
-        for action in required
-    ]
-
-
 def build_summary(args: argparse.Namespace) -> dict[str, Any]:
     config = load_config(Path(args.config))
 
@@ -404,7 +391,6 @@ def build_summary(args: argparse.Namespace) -> dict[str, Any]:
         "jira": jira_results,
         "github": github_result,
         "catalog": catalog_result,
-        "human_gates": build_gates(config),
         "policy": {"jira_is_not_catalog_truth": catalog_config["jira_is_not_catalog_truth"]},
     }
 
