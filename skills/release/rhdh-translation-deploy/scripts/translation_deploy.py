@@ -35,6 +35,7 @@ if str(_scripts_dir) not in sys.path:
     sys.path.insert(0, str(_scripts_dir))
 
 from _support import (  # noqa: E402
+    TRANSLATIONS_CLI_BUILD_HINT,
     OutputFormatter,
     check_tms_credentials,
     find_all_repos,
@@ -493,7 +494,10 @@ def cmd_download(args: argparse.Namespace, fmt: OutputFormatter) -> None:
 
     cli_path = find_translations_cli(rhdh_plugins)
     if cli_path is None:
-        fmt.error("translations-cli not found")
+        fmt.error(
+            "translations-cli not found",
+            next_steps=[f"Build translations-cli: {TRANSLATIONS_CLI_BUILD_HINT}"],
+        )
         sys.exit(1)
 
     output_dir = Path(args.output_dir)

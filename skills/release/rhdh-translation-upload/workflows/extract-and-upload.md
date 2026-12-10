@@ -8,8 +8,15 @@ the EN baseline for the next release.
 
 All four repos (rhdh-plugins, rhdh, community-plugins, backstage) must be
 cloned as siblings. The translations-cli must be built in
-rhdh-plugins/workspaces/translations. For upload, `source ~/.memsourcerc`
-must have been run to set `MEMSOURCE_TOKEN`.
+rhdh-plugins/workspaces/cli-modules:
+
+```bash
+cd rhdh-plugins/workspaces/cli-modules && yarn install && \
+  yarn workspace @red-hat-developer-hub/translations-cli build
+```
+
+For upload, `source ~/.memsourcerc` must have been run to set
+`MEMSOURCE_TOKEN`.
 
 Run the preflight check first:
 
@@ -52,8 +59,7 @@ uv run scripts/translation_upload.py --search-root {{SEARCH_ROOT}} delta --sprin
 
 This compares the extracted keys against the translated SOT in
 `rhdh/translations/` and the English SOT in
-`rhdh-plugins/workspaces/translations/sot/`, and writes files into each
-repo's `i18n/` directory:
+`rhdh-plugins/workspaces/cli-modules/packages/translations-cli/sot/`, and writes files into each repo's `i18n/` directory:
 
 - `{repo}-s{sprint}-delta.json` — new + changed keys, for TMS upload
 - `{repo}-s{sprint}-full.json` — all keys, for archival and EN SOT update
@@ -62,7 +68,8 @@ repo's `i18n/` directory:
 The delta includes:
 - **New keys** — did not exist in the previous release
 - **Changed English values** — key exists but English text changed (compared
-  against `{repo}-en.json` in `rhdh-plugins/workspaces/translations/sot/`)
+  against `{repo}-en.json` in
+  `rhdh-plugins/workspaces/cli-modules/packages/translations-cli/sot/`)
 - RHDH-priority overrides for backstage (e.g. "Create" → "Self-service")
 - Filtering: `rhdh` keeps only its own plugin; `community-plugins` keeps
   only Red Hat-owned plugins
@@ -111,8 +118,7 @@ uv run scripts/translation_upload.py --search-root {{SEARCH_ROOT}} update-sot --
 ```
 
 This copies each `{repo}-s{sprint}-full.json` to
-`rhdh-plugins/workspaces/translations/sot/{repo}-en.json`, creates a branch,
-commits with sign-off, and opens a PR to the `rhdh-plugins` repo.
+`rhdh-plugins/workspaces/cli-modules/packages/translations-cli/sot/{repo}-en.json`, creates a branch, commits with sign-off, and opens a PR to the `rhdh-plugins` repo.
 
 </process>
 

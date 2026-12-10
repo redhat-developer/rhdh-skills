@@ -188,19 +188,20 @@ def find_node_tool(name: str) -> Optional[str]:
     return shutil.which(name)
 
 
+# After rhdh-plugins#5815 the CLI and EN SOT live under cli-modules.
+TRANSLATIONS_CLI_REL = Path("workspaces/cli-modules/packages/translations-cli/bin/translations-cli")
+EN_SOT_REL = Path("workspaces/cli-modules/packages/translations-cli/sot")
+TRANSLATIONS_CLI_BUILD_HINT = (
+    "cd rhdh-plugins/workspaces/cli-modules && yarn install && "
+    "yarn workspace @red-hat-developer-hub/translations-cli build"
+)
+
+
 def find_translations_cli(
     rhdh_plugins_path: Path,
 ) -> Optional[Path]:
-    """Find translations-cli binary inside the rhdh-plugins translations workspace."""
-    cli_bin = (
-        rhdh_plugins_path
-        / "workspaces"
-        / "translations"
-        / "packages"
-        / "cli"
-        / "bin"
-        / "translations-cli"
-    )
+    """Find translations-cli under workspaces/cli-modules (no legacy fallback)."""
+    cli_bin = rhdh_plugins_path / TRANSLATIONS_CLI_REL
     if cli_bin.exists():
         return cli_bin
     return None
@@ -289,22 +290,20 @@ def load_sot_keys(rhdh_repo: Path, repo_name: str) -> dict[str, set[str]]:
     return result
 
 
-def find_en_sot_dir(
-    *, rhdh_plugins_repo: Path | None = None, rhdh_repo: Path | None = None
-) -> Path | None:
-    """Locate the EN SOT directory.
+def find_en_sot_dir(*, rhdh_plugins_repo: Path | None = None) -> Path | None:
+    """Locate the EN SOT under workspaces/cli-modules (no legacy fallback).
 
-    Primary location: rhdh-plugins/workspaces/translations/sot/
-    Fallback: rhdh/translations/ (legacy, for backward compatibility)
+    Path: rhdh-plugins/workspaces/cli-modules/packages/translations-cli/sot/
+
+    Does not fall back to rhdh/translations/ — that tree holds translated
+    locales, not ``*-en.json`` baselines, and would silently disable
+    changed-English detection.
     """
-    if rhdh_plugins_repo:
-        sot_dir = rhdh_plugins_repo / "workspaces" / "translations" / "sot"
-        if sot_dir.is_dir():
-            return sot_dir
-    if rhdh_repo:
-        legacy = rhdh_repo / "translations"
-        if legacy.is_dir():
-            return legacy
+    if not rhdh_plugins_repo:
+        return None
+    sot_dir = rhdh_plugins_repo / EN_SOT_REL
+    if sot_dir.is_dir():
+        return sot_dir
     return None
 
 
@@ -312,8 +311,8 @@ def load_sot_english_values(en_sot_dir: Path, repo_name: str) -> dict[str, dict[
     """Load previous-release English values from the EN SOT.
 
     Looks for {prefix}-en.json in the EN SOT directory
-    (rhdh-plugins/workspaces/translations/sot/). This file stores the
-    English reference from the previous release:
+    (rhdh-plugins/workspaces/cli-modules/packages/translations-cli/sot/).
+    This file stores the English reference from the previous release:
         { pluginName: { en: { key: english_value } } }
 
     Returns {plugin_name: {key: english_value}}.
