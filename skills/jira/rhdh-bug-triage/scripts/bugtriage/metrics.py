@@ -39,6 +39,11 @@ ROLLUP_SCHEMA_VERSION = 1
 CORE_SKILL = "rhdh-bug-triage"
 SLOW_CALL_MS = 5000
 
+# Token counter keys recognised by schemaVersion 5 receipts. Unknown keys
+# from a sidecar are dropped rather than passed through, so a future
+# addition here is a deliberate schema change, not a silent passthrough.
+_VALID_TOKEN_KEYS = frozenset(("input", "output", "cacheRead", "cacheWrite"))
+
 AUDIT_DIR = ("01-triage", "audit")
 METRICS_DIRNAME = "metrics"
 LEDGER_NAME = "ledger.jsonl"
@@ -374,12 +379,14 @@ def _read_chai_metrics(run_root: Path, key: str) -> Optional[Dict[str, Any]]:
     """Read Chai sidecar metrics if present.
 
     Chai (or any non-OpenCode harness) may write a per-bug sidecar with
-    timing/token/skill measurements it can capture. Supported locations
-    (first found wins):
+    timing/token/skill measurements it can capture. Supported locations:
 
-    - ``01-triage/audit/metrics/<KEY>.chai.json``
-    - ``01-triage/audit/metrics/chai.json`` (single-bug runs)
-    - ``01-triage/audit/chai.json``
+    - ``01-triage/audit/metrics/<KEY>.chai.json`` — per-key file; both a
+      keyed entry (``{KEY: {...}}``) and a direct blob are accepted.
+    - ``01-triage/audit/metrics/chai.json`` — shared file; only a keyed
+      entry (``{KEY: {...}}``) is accepted to prevent cross-issue
+      application of an unkeyed single-bug blob in a batch.
+    - ``01-triage/audit/chai.json`` — same keyed-only rule.
 
     Expected shape is a flat JSON with any of:
     ``wallMs``, ``investigationMs``, ``investigationElapsedSeconds``,
@@ -388,24 +395,84 @@ def _read_chai_metrics(run_root: Path, key: str) -> Optional[Dict[str, Any]]:
     or ``timing`` (``{wallMs, idleMs, modelMs, toolMs, toolQueueMs}``).
     Missing fields are ignored. Invalid JSON is ignored.
     """
-    candidates = [
-        run_root.joinpath(*AUDIT_DIR, METRICS_DIRNAME, f"{key}.chai.json"),
+    # Per-key file: accept both keyed entry and direct metrics blob.
+    per_key = run_root.joinpath(*AUDIT_DIR, METRICS_DIRNAME, f"{key}.chai.json")
+    if per_key.is_file():
+        try:
+            data = json.loads(per_key.read_text())
+        except (json.JSONDecodeError, OSError):
+            data = None
+        if isinstance(data, dict):
+            if key in data and isinstance(data[key], dict):
+                return data[key]
+            return data
+
+    # Shared files: only keyed lookup to prevent cross-issue application
+    # of an unkeyed blob when multiple bugs share the same batch.
+    for path in (
         run_root.joinpath(*AUDIT_DIR, METRICS_DIRNAME, "chai.json"),
         run_root.joinpath(*AUDIT_DIR, "chai.json"),
-    ]
-    for path in candidates:
+    ):
         if not path.is_file():
             continue
         try:
             data = json.loads(path.read_text())
         except (json.JSONDecodeError, OSError):
             continue
-        if isinstance(data, dict):
-            # Single-bug file may be a dict keyed by issue or a direct metrics blob
-            if key in data and isinstance(data[key], dict):
-                return data[key]
-            return data
+        if isinstance(data, dict) and key in data and isinstance(data[key], dict):
+            return data[key]
     return None
+
+
+def _project_chai_skills(chai: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Project sidecar skills to schemaVersion 5 shape.
+
+    Each skill entry is projected to the documented structure:
+    aggregate counts (turns, calls, turnMs), attribution fields
+    (role, invocations, attribution), and optionally work or targets
+    with aggregate counts only. Raw call arrays and unknown fields
+    are stripped so the receipt never carries private per-call data
+    from an external sidecar.
+    """
+    if not chai or not isinstance(chai.get("skills"), dict):
+        return {}
+    projected: Dict[str, Any] = {}
+    for name, skill in chai["skills"].items():
+        if not isinstance(name, str) or not isinstance(skill, dict):
+            continue
+        entry: Dict[str, Any] = {}
+        for f in ("role", "attribution"):
+            if isinstance(skill.get(f), str):
+                entry[f] = skill[f]
+        for f in ("invocations", "turns", "calls", "turnMs"):
+            if isinstance(skill.get(f), int):
+                entry[f] = skill[f]
+        if isinstance(skill.get("work"), dict):
+            work: Dict[str, Any] = {}
+            for wn, wb in skill["work"].items():
+                if isinstance(wn, str) and isinstance(wb, dict):
+                    we = {
+                        f: wb[f] for f in ("turns", "calls", "turnMs") if isinstance(wb.get(f), int)
+                    }
+                    if we:
+                        work[wn] = we
+            if work:
+                entry["work"] = work
+        if isinstance(skill.get("targets"), dict):
+            targets: Dict[str, Any] = {}
+            for tn, tv in skill["targets"].items():
+                if isinstance(tn, str) and isinstance(tv, dict):
+                    te = {
+                        f: tv[f]
+                        for f in ("calls", "totalMs", "turnMs")
+                        if isinstance(tv.get(f), int)
+                    }
+                    if te:
+                        targets[tn] = te
+            if targets:
+                entry["targets"] = targets
+        projected[name] = entry
+    return projected
 
 
 def _attachment_name(key: str, packet: Optional[Dict[str, Any]]) -> str:
@@ -592,41 +659,67 @@ def build_receipt(
         "attachmentName": _attachment_name(key, packet),
     }
     if record_source == "packets-only":
-        # Enrich packets-only receipts with whatever Chai (or any harness) can
-        # measure, without inventing values. Supported sidecar: see
-        # _read_chai_metrics(). Falls back to None when unmeasured.
+        # Enrich packets-only receipts with whatever Chai (or any harness)
+        # measured, without inventing values. Explicit schema projection:
+        # only documented schemaVersion 5 fields are emitted; the raw
+        # sidecar is never passed through.
         chai = _read_chai_metrics(run_root, key)
-        investigation_ms = None
+
+        # --- timing: full decomposition when the sidecar provides it ---
+        chai_timing = None
         if chai:
-            # Chai may report elapsed seconds or ms under various keys
-            for candidate in (
-                "investigationMs",
-                "wallMs",
-                "investigationElapsedMs",
-            ):
-                if isinstance(chai.get(candidate), (int, float)):
-                    investigation_ms = int(chai[candidate])
-                    break
-            if investigation_ms is None and isinstance(
-                chai.get("investigationElapsedSeconds"), (int, float)
-            ):
-                investigation_ms = int(chai["investigationElapsedSeconds"] * 1000)
-            if investigation_ms is None and isinstance(chai.get("timing"), dict):
-                timing_blob = chai["timing"]
-                for candidate in ("wallMs", "investigationMs"):
-                    if isinstance(timing_blob.get(candidate), (int, float)):
-                        investigation_ms = int(timing_blob[candidate])
+            timing_src = chai.get("timing") if isinstance(chai.get("timing"), dict) else {}
+            wall_ms_chai: Optional[int] = None
+            for src in (chai, timing_src):
+                for cand in ("wallMs", "investigationMs", "investigationElapsedMs"):
+                    if isinstance(src.get(cand), (int, float)):
+                        wall_ms_chai = int(src[cand])
                         break
-                if investigation_ms is None and isinstance(
-                    timing_blob.get("investigationElapsedSeconds"), (int, float)
-                ):
-                    investigation_ms = int(timing_blob["investigationElapsedSeconds"] * 1000)
-        # Tokens / turns / toolCalls from chai sidecar when available
+                if wall_ms_chai is not None:
+                    break
+            if wall_ms_chai is None:
+                for src in (chai, timing_src):
+                    if isinstance(src.get("investigationElapsedSeconds"), (int, float)):
+                        wall_ms_chai = int(src["investigationElapsedSeconds"] * 1000)
+                        break
+
+            if wall_ms_chai is not None:
+
+                def _int_or_none(src: dict, name: str) -> Optional[int]:
+                    v = src.get(name)
+                    return int(v) if isinstance(v, (int, float)) else None
+
+                idle = _int_or_none(timing_src, "idleMs")
+                model = _int_or_none(timing_src, "modelMs")
+                tool = _int_or_none(timing_src, "toolMs")
+                queue = _int_or_none(timing_src, "toolQueueMs")
+                # Reconciliation: a complete split must sum to wallMs.
+                parts = (idle, model, tool, queue)
+                if all(c is not None for c in parts):
+                    reconstructed = idle + model + tool + queue
+                    if abs(reconstructed - wall_ms_chai) > 100:
+                        raise MetricsError(
+                            f"sidecar timing does not reconcile: "
+                            f"{reconstructed} != wallMs {wall_ms_chai}"
+                        )
+                chai_timing = {
+                    "wallMs": wall_ms_chai,
+                    "idleMs": idle,
+                    "modelMs": model,
+                    "toolMs": tool,
+                    "toolQueueMs": queue,
+                    "investigationMs": wall_ms_chai,
+                }
+
+        # --- tokens: projected to the four valid counter keys ---
         chai_tokens = None
         if chai and isinstance(chai.get("tokens"), dict):
             chai_tokens = {
-                k: v for k, v in chai["tokens"].items() if isinstance(v, int) and v is not None
+                k: v
+                for k, v in chai["tokens"].items()
+                if k in _VALID_TOKEN_KEYS and isinstance(v, int)
             } or None
+        # --- turns ---
         chai_turns = None
         if (
             chai
@@ -636,6 +729,7 @@ def build_receipt(
             chai_turns = {"count": chai["turns"]["count"]}
         elif chai and isinstance(chai.get("turns"), int):
             chai_turns = {"count": chai["turns"]}
+        # --- tool calls ---
         chai_tool_calls = None
         if chai and isinstance(chai.get("toolCalls"), dict):
             chai_tool_calls = {
@@ -643,30 +737,26 @@ def build_receipt(
                 for k, v in chai["toolCalls"].items()
                 if k in ("count", "failed") and isinstance(v, int)
             } or None
-        # Preserve packet-derived estimate/verification even in packets-only
+        # --- skills: projected to schema shape (no raw call arrays) ---
+        chai_skills = _project_chai_skills(chai)
         receipt.update(
-            timing={
-                "wallMs": investigation_ms,
-                "idleMs": None,
-                "modelMs": None,
-                "toolMs": None,
-                "toolQueueMs": None,
-                "investigationMs": investigation_ms,
-            }
-            if investigation_ms is not None
-            else None,
+            timing=chai_timing,
             turns=chai_turns,
             tokens=chai_tokens,
             toolCalls=chai_tool_calls,
-            skills=chai.get("skills", {}) if chai and isinstance(chai.get("skills"), dict) else {},
-            expectedButNotSeen=chai.get("expectedButNotSeen", {})
+            skills=chai_skills if chai_skills else receipt["skills"],
+            expectedButNotSeen=dict(chai["expectedButNotSeen"])
             if chai and isinstance(chai.get("expectedButNotSeen"), dict)
-            else {},
-            coverage=chai.get("coverage") if chai and chai.get("coverage") else None,
-            model=chai.get("model") if chai and chai.get("model") else None,
-            chaiMetrics=chai if chai else None,
+            else receipt["expectedButNotSeen"],
+            coverage=chai["coverage"]
+            if chai and isinstance(chai.get("coverage"), str) and chai["coverage"]
+            else None,
+            model=chai["model"]
+            if chai and isinstance(chai.get("model"), str) and chai["model"]
+            else None,
         )
-        # Don't enforce timing invariants on partial harness data
+        # Timing invariants are enforced inline when all components
+        # are present; partial harness data skips the check.
         return receipt
     check_invariants(receipt, calls)
     return receipt
@@ -720,8 +810,8 @@ def sanitize_receipt(receipt: Dict[str, Any]) -> Dict[str, Any]:
     removed; aggregates, public repository names and the scoring block stay.
     """
     if receipt["recordSource"] == "packets-only":
-        # Preserve everything the packet proves plus whatever Chai measured.
-        # Unmeasured per-call breakdown stays null — that's honest.
+        # Explicit schema projection: only documented schemaVersion 5 fields.
+        # No raw sidecar blob; unmeasured breakdown stays null.
         base: Dict[str, Any] = {
             "schemaVersion": receipt["schemaVersion"],
             "issueKey": receipt["issueKey"],
@@ -734,26 +824,53 @@ def sanitize_receipt(receipt: Dict[str, Any]) -> Dict[str, Any]:
             "recordSource": "packets-only",
             "attachmentName": receipt.get("attachmentName"),
         }
-        # Timing: wall/investigation elapsed when Chai provides it, else null
+        # Timing: full breakdown when sidecar provides it, else null
         timing = receipt.get("timing")
         if isinstance(timing, dict) and timing.get("wallMs") is not None:
             base["timing"] = dict(timing)
             base["investigationMs"] = timing.get("investigationMs") or timing.get("wallMs")
         else:
-            base["timing"] = timing
-            base["investigationMs"] = (
-                (timing or {}).get("investigationMs") if isinstance(timing, dict) else None
-            )
+            base["timing"] = None
+            base["investigationMs"] = None
         base["turns"] = receipt.get("turns")
         base["toolCalls"] = receipt.get("toolCalls")
         base["tokens"] = receipt.get("tokens")
-        # Enriched Chai fields when present — all public, safe for Jira
-        for key in ("skills", "expectedButNotSeen", "coverage", "model", "chaiMetrics"):
-            if receipt.get(key) not in (None, {}, []):
-                base[key] = receipt[key]
-        # Fallback for callers expecting the old top-level investigationMs
-        if base.get("investigationMs") is None and isinstance(base.get("timing"), dict):
-            base["investigationMs"] = base["timing"].get("investigationMs")
+        # Skills: same public-target filtering as session-backed receipts
+        raw_skills = receipt.get("skills")
+        if raw_skills and isinstance(raw_skills, dict):
+            sanitized_skills: Dict[str, Any] = {}
+            for sk_name, sk_data in raw_skills.items():
+                if not isinstance(sk_data, dict):
+                    continue
+                entry: Dict[str, Any] = {}
+                for f in ("role", "attribution"):
+                    if f in sk_data and isinstance(sk_data[f], str):
+                        entry[f] = sk_data[f]
+                for f in ("invocations", "turns", "calls", "turnMs"):
+                    if f in sk_data:
+                        entry[f] = sk_data[f]
+                if "work" in sk_data and isinstance(sk_data["work"], dict):
+                    entry["work"] = {
+                        wn: {wf: wb[wf] for wf in ("turns", "calls", "turnMs") if wf in wb}
+                        for wn, wb in sk_data["work"].items()
+                        if isinstance(wb, dict)
+                    }
+                elif "targets" in sk_data and isinstance(sk_data["targets"], dict):
+                    entry["targets"] = {
+                        tn: {
+                            tf: tv[tf]
+                            for tf in ("calls", "totalMs", "turnMs")
+                            if tf in tv and isinstance(tv[tf], int)
+                        }
+                        for tn, tv in sk_data["targets"].items()
+                        if isinstance(tv, dict) and _public_target(tn)
+                    }
+                sanitized_skills[sk_name] = entry
+            base["skills"] = sanitized_skills
+        # Safe enrichment fields (no raw sidecar blob)
+        for field in ("expectedButNotSeen", "coverage", "model"):
+            if receipt.get(field) not in (None, {}, []):
+                base[field] = receipt[field]
         return base
     sanitized = {
         "schemaVersion": receipt["schemaVersion"],

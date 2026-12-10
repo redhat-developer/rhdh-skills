@@ -267,13 +267,38 @@ time and calls went; it never measures correctness. Structure, top to bottom:
 - Identity: `issueKey`, `batchId`, `skillRevision`, `recordSource`
   (`ledger`, `heuristic-title-match` or `packets-only`), `sessions`.
 - With `recordSource: packets-only`, the Jira receipt carries the issue key,
-  verdict, verification and estimate from the packet. Its per-call breakdown
-  is null when unmeasured, but any harness-measured fields are preserved:
-  `timing.investigationMs` / `timing.wallMs` (Chai `investigationElapsedSeconds`
-  or `wallMs`), `turns.count`, `toolCalls`, `tokens`, `skills`,
-  `expectedButNotSeen`, `coverage` and `model` when a `*.chai.json` sidecar is
-  present (`01-triage/audit/metrics/<KEY>.chai.json` or `chai.json`). The batch
-  totals count measured sessions only.
+  verdict, verification and estimate from the packet. When a Chai (or other
+  harness) sidecar is present, the receipt produces the same sanitized
+  schemaVersion 5 fields as a measured session-backed receipt. Supported
+  sidecar locations (first found wins):
+  - `01-triage/audit/metrics/<KEY>.chai.json` — per-key; accepts a direct
+    blob or a keyed entry.
+  - `01-triage/audit/metrics/chai.json` — shared; only keyed entries
+    (`{KEY: {...}}`) are accepted to prevent cross-issue application of an
+    unkeyed blob in a batch.
+  - `01-triage/audit/chai.json` — same keyed-only rule.
+
+  The sidecar is projected through an explicit schema: only documented
+  fields are emitted; the raw sidecar is never passed through. Supported
+  fields:
+  - `timing` (or top-level `wallMs`): `{wallMs, idleMs, modelMs, toolMs,
+    toolQueueMs}`. When all four decomposition fields are present, their
+    sum must equal `wallMs` within 100 ms (the same reconciliation the
+    session-backed path enforces). Missing components stay `null`; measured
+    zero is preserved as `0`.
+  - `turns`: `{count}` or a plain integer.
+  - `tokens`: `{input, output, cacheRead, cacheWrite}`. Only these four
+    keys are accepted; unknown counter names are dropped.
+  - `toolCalls`: `{count, failed}`.
+  - `skills`: projected to schemaVersion 5 shape — per-skill `{role,
+    attribution, invocations, turns, calls, turnMs}` with optional `work`
+    or `targets` carrying aggregate counts only. Raw call arrays and
+    unknown fields are stripped.
+  - `expectedButNotSeen`: the prescribed composition with no attributed
+    work, overriding the computed default when present.
+  - `coverage`, `model`: safe string enrichment.
+
+  The batch totals count measured sessions only.
 - `timing`: an exact decomposition with no double counting —
   `wallMs = idleMs + modelMs + toolMs + toolQueueMs`. Model time is turn
   time minus tool execution minus dispatch queue; queue sits inside turn
