@@ -2,10 +2,24 @@
 
 from __future__ import annotations
 
+import sys
 from datetime import date, timedelta
+from pathlib import Path
 from typing import Any
 
+_scripts_dir = Path(__file__).resolve().parent
+if str(_scripts_dir) not in sys.path:
+    sys.path.insert(0, str(_scripts_dir))
+
+from _stream_versions import (  # noqa: E402
+    expand_stream_name,
+    is_major_release,
+    parse_z_stream,
+    y_stream_key,
+)
+
 PROJECTS = ("RHIDP", "RHDHPLAN", "RHDHBUGS")
+SUPP_PROJECT = "RHDHSUPP"
 DEFAULT_RECENT_DAYS = 365
 CANONICAL_ORDER = PROJECTS
 SYNC_FIELDS = ("description", "startDate", "releaseDate", "released", "archived")
@@ -102,6 +116,136 @@ def project_version_view(
 
 def index_by_name(versions: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return {v["name"]: v for v in versions if v.get("name")}
+
+
+def supp_sync_name(name: str) -> str | None:
+    """RHDHSUPP stream version driven by this fix-version name.
+
+    Only x.y.0 releases open a support stream: "2.1.0" -> "2.1",
+    "1.9.7" -> None (z-stream releases never touch RHDHSUPP).
+    """
+    return y_stream_key(name) if is_major_release(name) else None
+
+
+def stream_has_shipped(
+    by_project: dict[str, dict[str, dict[str, Any]]],
+    release_name: str,
+) -> bool:
+    """True once the stream has shipped: a patch exists or the .0 is released.
+
+    Support cases only arrive after GA, so a mirror is created only then. A
+    .0 that is archived without ever being released is a stream we are not
+    doing, and an unreleased .0 with no patch is a future release — neither
+    counts.
+    """
+    stream = y_stream_key(release_name)
+    if stream is None:
+        return False
+    for project in PROJECTS:
+        for name, version in by_project.get(project, {}).items():
+            if name == release_name:
+                if version.get("released"):
+                    return True
+                continue
+            parsed = parse_z_stream(name)
+            if parsed is not None and f"{parsed[0]}.{parsed[1]}" == stream and parsed[2] >= 1:
+                return True
+    return False
+
+
+def shipped_stream_name(
+    by_project: dict[str, dict[str, dict[str, Any]]],
+    name: str,
+) -> str | None:
+    """RHDHSUPP stream version for this release, once the stream has shipped."""
+    supp_name = supp_sync_name(name)
+    if supp_name is None or not stream_has_shipped(by_project, name):
+        return None
+    return supp_name
+
+
+def sync_fields(meta: dict[str, Any]) -> dict[str, Any]:
+    """Metadata compared across projects — everything except the name."""
+    return {key: meta.get(key) for key in SYNC_FIELDS}
+
+
+def supp_version_view(
+    current: dict[str, Any] | None,
+    target_meta: dict[str, Any],
+    *,
+    supp_name: str,
+    managed_name: str,
+) -> dict[str, Any]:
+    """RHDHSUPP view of one stream version against its x.y.0 canonical."""
+    view = project_version_view(current, {**target_meta, "name": supp_name})
+    view["mapped_from"] = managed_name
+    return view
+
+
+def supp_stream_operations(
+    by_project: dict[str, dict[str, dict[str, Any]]],
+    managed_name: str,
+    target_meta: dict[str, Any],
+    canonical_project: str | None,
+) -> list[dict[str, Any]]:
+    """Create/update the RHDHSUPP x.y mirror of an x.y.0 release.
+
+    The mirror copies the canonical x.y.0 metadata with the name swapped to
+    the stream name, but only once the stream has shipped (a patch version
+    exists or the .0 is released). A plan that itself marks the .0 released
+    (``ensure --released``) ships the mirror in the same plan. RHDHSUPP is
+    never canonical and never pruned here.
+    """
+    supp_name = supp_sync_name(managed_name)
+    if supp_name is None:
+        return []
+    shipped = stream_has_shipped(by_project, managed_name) or bool(target_meta.get("released"))
+    if not shipped:
+        return []
+    supp_target = dict(target_meta)
+    supp_target["name"] = supp_name
+    current = by_project.get(SUPP_PROJECT, {}).get(supp_name)
+    base: dict[str, Any] = {
+        "project": SUPP_PROJECT,
+        "name": supp_name,
+        "mapped_from": managed_name,
+        "canonical_project": canonical_project,
+    }
+    if current is None:
+        return [{**base, "action": "create", "fields": supp_target}]
+    current_fields = sync_fields(version_meta(current))
+    target_fields = sync_fields(supp_target)
+    if current_fields != target_fields:
+        return [
+            {
+                **base,
+                "action": "update",
+                "version_id": current["id"],
+                "from": current_fields,
+                "to": target_fields,
+            }
+        ]
+    return []
+
+
+def supp_only_names(by_project: dict[str, dict[str, dict[str, Any]]]) -> list[str]:
+    """RHDHSUPP versions whose stream has no managed fix version."""
+    expected: set[str] = set()
+    for project in PROJECTS:
+        for name in by_project.get(project, {}):
+            key = y_stream_key(name)
+            if key is not None:
+                expected.add(key)
+    return sorted(set(by_project.get(SUPP_PROJECT, {})) - expected)
+
+
+def orphan_names_from_diff(rows: list[dict[str, Any]]) -> list[str]:
+    """Names present in exactly one managed project (RHDHSUPP never counts)."""
+    return [
+        row["name"]
+        for row in rows
+        if sum(1 for p in PROJECTS if row["projects"].get(p, {}).get("present")) == 1
+    ]
 
 
 def find_canonical(
@@ -216,6 +360,19 @@ def versions_needing_release_docs(
     return needing
 
 
+def versions_needing_start_dates(
+    by_project: dict[str, dict[str, dict[str, Any]]],
+    names: set[str],
+) -> set[str]:
+    """Versions whose startDate a prior-release lookup could fill."""
+    needing: set[str] = set()
+    for name in names:
+        ref, _ = find_canonical(by_project, name)
+        if ref is None or not version_meta(ref).get("startDate"):
+            needing.add(name)
+    return needing
+
+
 def summarize_operations(operations: list[dict[str, Any]]) -> dict[str, Any]:
     """Machine-readable plan counts for mutation-gate tables."""
     counts = {"create": 0, "update": 0, "delete": 0}
@@ -275,20 +432,20 @@ def collect_orphan_decisions(operations: list[dict[str, Any]]) -> list[dict[str,
 def apply_release_doc_dates(
     meta: dict[str, Any],
     release_doc: dict[str, Any] | None,
+    prior_release_doc: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, str]]:
-    """Fill empty startDate/releaseDate from the RHDHPLAN release Feature table.
+    """Fill empty startDate/releaseDate from RHDHPLAN release Feature tables.
 
+    releaseDate comes from this release's own Feature (GA Announce, then
+    Go/No-Go). startDate comes from the prior release's Code Freeze.
     Explicit values already on meta win. Only non-TBD milestone cells apply.
     """
-    if not release_doc or not release_doc.get("milestones"):
-        return meta, {}
-
-    milestones = release_doc["milestones"]
-    issue_key = release_doc.get("issue_key", "")
     out = dict(meta)
     sources: dict[str, str] = {}
 
-    if not out.get("releaseDate"):
+    if release_doc and release_doc.get("milestones") and not out.get("releaseDate"):
+        milestones = release_doc["milestones"]
+        issue_key = release_doc.get("issue_key", "")
         for milestone in ("ga_announce", "go_no_go"):
             value = milestones.get(milestone)
             if value and value != "TBD":
@@ -296,15 +453,58 @@ def apply_release_doc_dates(
                 sources["releaseDate"] = f"{issue_key} ({milestone.replace('_', ' ')})"
                 break
 
-    if not out.get("startDate"):
-        for milestone in ("feature_freeze", "code_freeze"):
-            value = milestones.get(milestone)
-            if value and value != "TBD":
-                out["startDate"] = value
-                sources["startDate"] = f"{issue_key} ({milestone.replace('_', ' ')})"
-                break
+    if prior_release_doc and prior_release_doc.get("milestones") and not out.get("startDate"):
+        value = prior_release_doc["milestones"].get("code_freeze")
+        if value and value != "TBD":
+            out["startDate"] = value
+            issue_key = prior_release_doc.get("issue_key", "")
+            sources["startDate"] = f"{issue_key} (prior code freeze)"
 
     return out, sources
+
+
+def prior_release_name(
+    by_project: dict[str, dict[str, dict[str, Any]]],
+    version: str,
+) -> str | None:
+    """The release immediately preceding this one.
+
+    startDate comes from the prior release's code freeze. For a patch
+    (x.y.z, z >= 1) the prior is the previous patch in the same stream, or
+    the .0 for the first patch. For a stream release (x.y.0) the prior is
+    the nearest preceding stream that is not abandoned — in flight or
+    shipped, with or without its .0 present.
+    """
+    parsed = parse_z_stream(version)
+    if parsed is None:
+        return None
+    major, minor, patch = parsed
+    if patch > 0:
+        best_patch = 0
+        for project in PROJECTS:
+            for name in by_project.get(project, {}):
+                other = parse_z_stream(name)
+                if other is None or other[0] != major or other[1] != minor:
+                    continue
+                if 0 < other[2] < patch and other[2] > best_patch:
+                    best_patch = other[2]
+        return f"{major}.{minor}.{best_patch}"
+    live: set[tuple[int, int]] = set()
+    for project in PROJECTS:
+        for name, version_meta in by_project.get(project, {}).items():
+            other = parse_z_stream(name)
+            if other is None:
+                continue
+            key = (other[0], other[1])
+            if key >= (major, minor):
+                continue
+            if version_meta.get("archived") and not version_meta.get("released"):
+                continue  # abandoned version; the stream counts only via live versions
+            live.add(key)
+    if not live:
+        return None
+    best = max(live)
+    return f"{best[0]}.{best[1]}.0"
 
 
 def recent_filter_meta(
@@ -331,6 +531,7 @@ def compute_plan(
     all_versions: bool = False,
     include_released: bool = False,
     release_docs: dict[str, dict[str, Any]] | None = None,
+    prior_release_docs: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Return ordered create/update/delete operations to align projects.
 
@@ -339,7 +540,7 @@ def compute_plan(
     full inventory. only_names always plans those versions.
     """
     names = collect_names(by_project)
-    named = set(only_names or ())
+    named = {expand_stream_name(name) for name in (only_names or ())}
     if named:
         names = named
     elif all_versions:
@@ -351,11 +552,16 @@ def compute_plan(
 
     operations: list[dict[str, Any]] = []
     docs = release_docs or {}
+    prior_docs = prior_release_docs or {}
 
     def _finalize_target(
         meta: dict[str, Any], version_name: str
     ) -> tuple[dict[str, Any], dict[str, str]]:
-        finalized, sources = apply_release_doc_dates(meta, docs.get(version_name))
+        finalized, sources = apply_release_doc_dates(
+            meta,
+            docs.get(version_name),
+            prior_docs.get(version_name),
+        )
         finalized["name"] = version_name
         return finalized, sources
 
@@ -394,6 +600,7 @@ def compute_plan(
                         date_sources,
                     )
                 )
+            operations.extend(supp_stream_operations(by_project, name, target_meta, None))
             continue
 
         target_meta = version_meta(ref)
@@ -452,6 +659,8 @@ def compute_plan(
                     )
                 )
 
+        operations.extend(supp_stream_operations(by_project, name, target_meta, ref_project))
+
     return operations
 
 
@@ -479,6 +688,19 @@ def diff_report(
                 in_sync = False
             if view["present"] and not view["lifecycle_matches"]:
                 lifecycle_aligned = False
+        supp_name = shipped_stream_name(by_project, name)
+        if supp_name is not None:
+            view = supp_version_view(
+                by_project.get(SUPP_PROJECT, {}).get(supp_name),
+                target,
+                supp_name=supp_name,
+                managed_name=name,
+            )
+            projects[SUPP_PROJECT] = view
+            if view["sync"] != "ok":
+                in_sync = False
+            if view["present"] and not view["lifecycle_matches"]:
+                lifecycle_aligned = False
         rows.append(
             {
                 "name": name,
@@ -496,10 +718,14 @@ def status_report(
     by_project: dict[str, dict[str, dict[str, Any]]],
     name: str,
 ) -> dict[str, Any]:
-    """Cross-project lifecycle and sync for one fix version name."""
+    """Cross-project lifecycle and sync for one fix version name.
+
+    Bare stream names ("2.1") address the stream release ("2.1.0").
+    """
+    name = expand_stream_name(name)
     ref, ref_project = find_canonical(by_project, name)
     if ref is None:
-        return {
+        payload: dict[str, Any] = {
             "name": name,
             "found": False,
             "projects": {
@@ -510,11 +736,30 @@ def status_report(
                 for project in PROJECTS
             },
         }
+        supp_name = supp_sync_name(name)
+        if supp_name is not None:
+            current = by_project.get(SUPP_PROJECT, {}).get(supp_name)
+            # Same location as the found path — consumers read projects[SUPP].
+            payload["projects"][SUPP_PROJECT] = {
+                "present": current is not None,
+                "lifecycle": version_lifecycle(current) if current is not None else None,
+                "name": supp_name,
+                "mapped_from": name,
+            }
+        return payload
     target = version_meta(ref)
     projects = {
         project: project_version_view(by_project.get(project, {}).get(name), target)
         for project in PROJECTS
     }
+    supp_name = shipped_stream_name(by_project, name)
+    if supp_name is not None:
+        projects[SUPP_PROJECT] = supp_version_view(
+            by_project.get(SUPP_PROJECT, {}).get(supp_name),
+            target,
+            supp_name=supp_name,
+            managed_name=name,
+        )
     return {
         "name": name,
         "found": True,
@@ -627,7 +872,11 @@ def close_out_report(
     *,
     next_z_stream: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Check fix versions are released before closing the RHDHPLAN release Feature."""
+    """Check fix versions are released before closing the RHDHPLAN release Feature.
+
+    Bare stream names ("2.1") address the stream release ("2.1.0").
+    """
+    version = expand_stream_name(version)
     fix_versions = status_report(by_project, version)
     blockers: list[str] = []
     warnings: list[str] = []
@@ -664,6 +913,28 @@ def close_out_report(
         for project in PROJECTS
     )
 
+    supp_name = shipped_stream_name(by_project, version)
+    supp_stream: dict[str, Any] | None = None
+    if supp_name is not None:
+        current = by_project.get(SUPP_PROJECT, {}).get(supp_name)
+        supp_view = fix_versions["projects"].get(SUPP_PROJECT)
+        supp_stream = {
+            "project": SUPP_PROJECT,
+            "name": supp_name,
+            "present": current is not None,
+            "lifecycle": version_lifecycle(current) if current is not None else None,
+            "sync": supp_view.get("sync") if supp_view is not None else None,
+        }
+        if current is None:
+            warnings.append(
+                f"RHDHSUPP: stream version {supp_name} missing "
+                f"(informational; create it via ensure {version})"
+            )
+        elif supp_view is not None and supp_view.get("sync") == "drift":
+            warnings.append(
+                f"RHDHSUPP: stream version {supp_name} drifts from canonical (run diff)"
+            )
+
     suggested: str | None = None
     if not fix_versions_released:
         suggested = (
@@ -682,6 +953,8 @@ def close_out_report(
         "warnings": warnings,
         "suggested_command": suggested,
     }
+    if supp_stream is not None:
+        result["supp_stream"] = supp_stream
     if next_z_stream is not None:
         result["next_z_stream"] = next_z_stream
         if next_z_stream.get("prompt_user"):

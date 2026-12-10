@@ -43,9 +43,8 @@ uses GITHUB_REPOSITORY or the local git origin remote; override with --repo.
 Requires a GitHub PAT with Dependabot alerts access (security_events or
 fine-grained "Dependabot alerts" read/write). Set via:
 
-  export GITHUB_TOKEN=ghp_...
-  # or: export GH_TOKEN=ghp_...
-  # or: put GITHUB_TOKEN=... in a .env file near cwd
+  export GITHUB_TOKEN=...
+  # or: export GH_TOKEN=...
   # Do not use: --token, gh auth / gh api, git credential helper
 
 <manifest> is the Dependabot manifest_path in the GitHub repo, e.g.:
@@ -73,10 +72,10 @@ Prohibited under Fullsend: exits non-zero when FULLSEND_OUTPUT_DIR is set
 (list or dismiss). Fullsend agents must not call this script.
 
 Examples:
-  GITHUB_TOKEN=ghp_... node close-dependabot-alerts.js \\
+  GITHUB_TOKEN=... node close-dependabot-alerts.js \\
     workspaces/quickstart/yarn.lock lodash
-  GITHUB_TOKEN=ghp_... node close-dependabot-alerts.js quickstart immutable --json
-  GITHUB_TOKEN=ghp_... node close-dependabot-alerts.js quickstart tmp \\
+  GITHUB_TOKEN=... node close-dependabot-alerts.js quickstart immutable --json
+  GITHUB_TOKEN=... node close-dependabot-alerts.js quickstart tmp \\
     --close --reason not_used --comment "runner-only; classification=RUNNER"
   # Interactive [y/N] prompt unless --yes is passed
 `);
@@ -111,7 +110,7 @@ function parseArgs(argv) {
       }
     } else if (arg === '--token') {
       throw new Error(
-        '--token is not supported; set GITHUB_TOKEN or GH_TOKEN in the environment or a .env file',
+        '--token is not supported; set GITHUB_TOKEN or GH_TOKEN in the process environment',
       );
     } else if (arg === '--state') {
       options.state = argv[++i];

@@ -47,8 +47,8 @@ and view columns in the inventory are presentation metadata and are not.
 ## Step 2: Present the answer
 
 One table per question — key, summary, status, priority, assignee, and team where
-the CLI returns them — with `https://issues.redhat.com/browse/{{KEY}}` per row and
-a URL-encoded `https://issues.redhat.com/issues/?jql=…` search link on each total.
+the CLI returns them — with `https://redhat.atlassian.net/browse/{{KEY}}` per row and
+a URL-encoded `https://redhat.atlassian.net/issues/?jql=…` search link on each total.
 Ask for counts, not full issue payloads, when only a total is wanted. Check
 `truncated` before calling a number a total.
 

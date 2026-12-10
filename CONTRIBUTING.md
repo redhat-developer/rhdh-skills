@@ -3,6 +3,26 @@
 This guide explains how to change the promoted skill pack without widening its
 interfaces or breaking distribution.
 
+## What the SkillEvaluator gate covers today
+
+Tier 1 static checks only, on changed skills in PRs and on the full collection on pushes to main and manual dispatch. The verdict runs advisory: findings are reported but the job stays green. It is not a required check on main. Tiers 2 (deduplication) and 3 (live evaluation) are not enabled. Flip to strict and make it required once the collection meets the min-score 100 target.
+
+Advisory only downgrades verdicts. A skill whose scan is incomplete (a
+scanner could not parse or finish a file) keeps the job red regardless of
+its findings, and a `.skillevaluator/` baseline suppresses findings, never
+incompleteness. To iterate locally, install the scanners the gate uses
+(`pip install skillspector` and `pip install skillevaluator`, matching the
+CI scanner version) and scan one skill:
+
+```bash
+skillspector scan skills/<category>/<name> --no-llm --format json --output /tmp/scan.json
+```
+
+`complete_with_caveats` passes (caveats are accepted missing references);
+`partial` names the file and construct to fix. Shell constructs that trip
+the bounded parser are listed in
+[skills/meta/skill-authoring/references/scripts-guide.md](skills/meta/skill-authoring/references/scripts-guide.md).
+
 ## Set up the repository
 
 ```bash

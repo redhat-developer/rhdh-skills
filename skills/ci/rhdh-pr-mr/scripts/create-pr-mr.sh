@@ -6,8 +6,26 @@ set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 SKILL_ROOT=$(cd "${SCRIPT_DIR}/.." && pwd)
-# Sibling skill scripts (override with RHDH_JIRA_LINK_SCRIPTS).
-JIRA_LINK_SCRIPTS="${RHDH_JIRA_LINK_SCRIPTS:-$(cd "${SKILL_ROOT}/../../jira/rhdh-jira-link/scripts" 2>/dev/null && pwd || true)}"
+# Sibling skill scripts (override with RHDH_JIRA_LINK_SCRIPTS). Two layouts:
+# the repo checkout (skills/ci/rhdh-pr-mr beside skills/jira/rhdh-jira-link)
+# and the installed pack, which flattens both into ~/.agents/skills/. The
+# grouped path is probed only when SKILL_ROOT really sits in a group, so a
+# flat pack never resolves outside its own directory.
+resolve_jira_link_scripts() {
+  local d
+  local candidates=("${SKILL_ROOT}/../rhdh-jira-link/scripts")
+  if [ "$(basename "$(dirname "${SKILL_ROOT}")")" = "ci" ]; then
+    candidates=("${SKILL_ROOT}/../../jira/rhdh-jira-link/scripts" "${candidates[0]}")
+  fi
+  for d in "${candidates[@]}"; do
+    if [ -f "${d}/link-pr-mr.js" ]; then
+      (cd "${d}" && pwd)
+      return 0
+    fi
+  done
+  return 1
+}
+JIRA_LINK_SCRIPTS="${RHDH_JIRA_LINK_SCRIPTS:-$(resolve_jira_link_scripts || true)}"
 
 CWD=""
 BASE=""
@@ -20,6 +38,7 @@ ATTRIBUTION="${RHDH_ATTRIBUTION:-${RHDH_ASSISTED_BY:-}}"
 LABEL=""
 NO_OPEN=1
 DRY_RUN=0
+AUTO_MERGE=""
 
 usage() {
   cat <<'EOF'
@@ -27,7 +46,7 @@ Usage:
   create-pr-mr.sh --cwd DIR --base BRANCH --head BRANCH --title TITLE
                   [--body TEXT | --body-file FILE]
                   [--issue KEY] --attribution ATTR
-                  [--label LABEL] [--open] [--dry-run]
+                  [--label LABEL] [--open] [--dry-run] [--auto-merge | --no-auto-merge]
 
 Caller owns the commit. This script pushes --head and opens a GitHub PR or
 GitLab CEE MR. It verifies the latest commit carries an Assisted-By trailer,
@@ -39,9 +58,17 @@ ATTR is written as-is when it already starts with Assisted-By:/Generated-by:,
 otherwise it is prefixed with "Assisted-By: ". Its payload is optional past
 the tool name: write what is known, then stop.
 
-Env: GITHUB_TOKEN|GH_TOKEN; PRIVATE_TOKEN; CI_SERVER_HOST; GITLAB_PIPELINE;
+Env: GITHUB_TOKEN|GH_TOKEN; PRIVATE_TOKEN (git)|PRIVATE_API_TOKEN (REST); CI_SERVER_HOST; GITLAB_PIPELINE;
      JIRA_ISSUE; RHDH_ATTRIBUTION (RHDH_ASSISTED_BY accepted); JIRA_API_TOKEN;
      RHDH_JIRA_LINK_SCRIPTS; PI_MODEL and PI_REASONING_LEVEL as a fallback.
+
+--auto-merge requests a merge as soon as checks allow: GitHub auto-merge
+(squash + delete branch, held until required checks pass), GitLab
+merge-when-pipeline-succeeds (merges immediately when the MR carries no
+pipeline). By default it applies only to chore/automated-bump-* heads
+(pinned digest and tag bumps) submitted by a bot account
+(RHDH_BOT_LOGINS, or a GitLab group service-user bot);
+--auto-merge forces it on for any branch, --no-auto-merge forces it off.
 EOF
 }
 
@@ -59,6 +86,8 @@ while [[ $# -gt 0 ]]; do
     --label) LABEL="${2:?}"; shift 2 ;;
     --no-open) NO_OPEN=1; shift ;;
     --open) NO_OPEN=0; shift ;;
+    --auto-merge) AUTO_MERGE=1; shift ;;
+    --no-auto-merge) AUTO_MERGE=0; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     *) echo "Unknown: $1" >&2; exit 1 ;;
   esac
@@ -167,22 +196,52 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
   exit 0
 fi
 
-git checkout -B "${HEAD}" >/dev/null
+# Check out the head branch without ever resetting it. checkout -B on an
+# existing branch silently rewrites it to whatever commit happens to be
+# checked out, so a caller invoking the script while standing on an
+# unrelated branch loses the head branch's tip and only finds out as a
+# bogus "rebase conflicts" error later. An existing branch is checked out
+# as-is; a branch that does not exist yet is created from the current HEAD
+# (the commit-the-caller-just-made flow).
+checkout_head_branch() {
+  if git show-ref -q --verify "refs/heads/${1}"; then
+    git checkout "${1}" >/dev/null
+  else
+    git checkout -B "${1}" >/dev/null
+  fi
+}
+
+checkout_head_branch "${HEAD}"
 
 # Rebase to the tip of the remote topic branch (when it exists) and the target
 # branch before pushing, so the PR/MR never opens behind the base.
-rebased=0
-if git fetch -q origin "${HEAD}" 2>/dev/null && git rev-parse -q --verify "origin/${HEAD}" >/dev/null 2>&1; then
+# Expected remote tip for the explicit --force-with-lease below. A bare
+# --force-with-lease resolves the tracking ref through the configured fetch
+# refspec; single-branch clones (yarn-bump uses them) cover only the base
+# branch there, so the lookup fails and every lease push is rejected with
+# "(stale info)" even though we just fetched the topic branch explicitly.
+# Passing the expected tip by value sidesteps the refspec lookup (RHIDP-18799).
+lease_expected=""
+if git fetch -q origin "+refs/heads/${HEAD}:refs/remotes/origin/${HEAD}" 2>/dev/null \
+  && lease_expected=$(git rev-parse -q --verify "origin/${HEAD}"); then
   if ! git rebase "origin/${HEAD}" >/dev/null 2>&1; then
     git rebase --abort 2>/dev/null || true
-    echo "[ERROR] rebase onto origin/${HEAD} hit conflicts; resolve, then rerun" >&2
-    exit 1
+    # A bot-owned branch whose remote tip conflicts is disposable: both sides
+    # are generated against the same base (e.g. two weekly yarn bumps), so a
+    # conflicted rebase just means the remote copy is stale. Replace the tip
+    # instead of failing the repo (RHIDP-18915).
+    if [[ "${HEAD}" == chore/automated-* ]]; then
+      echo "[INFO] rebase onto origin/${HEAD} hit conflicts; replacing the stale bot branch tip" >&2
+    else
+      echo "[ERROR] rebase onto origin/${HEAD} hit conflicts; resolve, then rerun" >&2
+      exit 1
+    fi
   fi
-  rebased=1
 fi
 base_tip=""
 for remote in origin upstream; do
-  if git fetch -q "${remote}" "${BASE}" 2>/dev/null && git rev-parse -q --verify "${remote}/${BASE}" >/dev/null 2>&1; then
+  if git fetch -q "${remote}" "+refs/heads/${BASE}:refs/remotes/${remote}/${BASE}" 2>/dev/null \
+    && git rev-parse -q --verify "${remote}/${BASE}" >/dev/null 2>&1; then
     base_tip="${remote}/${BASE}"
     break
   fi
@@ -197,17 +256,29 @@ if [[ -n "${base_tip}" ]] && ! git merge-base --is-ancestor "${base_tip}" HEAD; 
   echo "[ERROR] HEAD is not ahead of ${base_tip}; refusing to push" >&2
   exit 1
 fi
-if [[ "${rebased}" -eq 1 ]]; then
-  if ! git push -u origin --force-with-lease "HEAD:${HEAD}" 2>/dev/null; then
-    echo "[ERROR] push failed for ${repo_slug}:${HEAD}" >&2
-    exit 1
-  fi
-elif ! git push -u origin "HEAD:${HEAD}" 2>/dev/null; then
+# Keep push stderr out of the log only until it is needed: on failure print
+# it with any embedded credentials redacted, so "push failed" stays
+# diagnosable (RHIDP-18915).
+push_err=$(mktemp)
+push_rc=0
+if [[ -n "${lease_expected}" ]]; then
+  # Remote topic branch exists: force-with-lease with the tip we fetched.
+  # A rebase or tip replace rewrote local history, so this needs the lease;
+  # a plain fast-forward push also succeeds under it.
+  git push --force-with-lease="refs/heads/${HEAD}:${lease_expected}" -u origin "HEAD:${HEAD}" 2>"${push_err}" || push_rc=$?
+else
+  git push -u origin "HEAD:${HEAD}" 2>"${push_err}" || push_rc=$?
+fi
+if [[ "${push_rc}" -ne 0 ]]; then
+  sed -E 's#(https?://)[^@/]+@#\1***@#g' "${push_err}" >&2
   echo "[ERROR] push failed for ${repo_slug}:${HEAD}" >&2
+  rm -f "${push_err}"
   exit 1
 fi
+rm -f "${push_err}"
 
 url=""
+mr_author=""
 if [[ "${host}" == "github" ]]; then
   command -v gh >/dev/null || { echo "[ERROR] gh required for GitHub" >&2; exit 1; }
   existing=$(gh pr list --base "${BASE}" --head "${HEAD}" --state open --json url -q '.[0].url // empty' 2>/dev/null || true)
@@ -255,17 +326,40 @@ if [[ "${host}" == "github" ]]; then
 else
   # GitLab CEE
   glab_host="${CI_SERVER_HOST:-gitlab.cee.redhat.com}"
-  tok="${PRIVATE_TOKEN:-}"
+  # API credential first (rhidp group PAT, MR create/read); the git PAT is
+  # the fallback for local single-credential runs, then the host's stored
+  # glab login (RHIDP-18799).
+  tok="${PRIVATE_API_TOKEN:-${PRIVATE_TOKEN:-}}"
+  if [[ -z "${tok}" ]] && command -v glab >/dev/null 2>&1; then
+    # Stored-login fallback: capture inside command substitution only; the
+    # credential never crosses stdout of this script. glab prints its value
+    # on the 'Token found in operating system' stderr line.
+    tok=$(glab auth status --hostname "${glab_host}" -t 2>&1 \
+      | sed -nE 's/^Token found in operating system [^:]*: ([A-Za-z0-9._-]+)$/\1/p; s/^Token:[[:space:]]+([A-Za-z0-9._-]+)$/\1/p' \
+      | head -1)
+  fi
   if [[ -z "${tok}" ]]; then
-    echo "[ERROR] PRIVATE_TOKEN required for GitLab MR" >&2
+    echo "[ERROR] PRIVATE_API_TOKEN or PRIVATE_TOKEN required for GitLab MR (or run: glab auth login --hostname ${glab_host})" >&2
     exit 1
   fi
   enc=$(printf '%s' "${repo_slug}" | jq -sRr @uri)
+  # Confirm source-branch deletion took effect: GitLab 19 does not echo the
+  # setting reliably in create/update responses (should_remove_source_branch
+  # only shows up on later GETs, and the legacy remove_source_branch response
+  # field is gone), so read the MR back and accept either response field.
+  mr_removes_source_branch() {
+    # mr_removes_source_branch <iid>
+    local json
+    json=$(curl -fsS --header "PRIVATE-TOKEN: ${tok}" \
+      "https://${glab_host}/api/v4/projects/${enc}/merge_requests/$1" 2>/dev/null || true)
+    [[ "$(jq -r '.should_remove_source_branch // .force_remove_source_branch // false' <<<"${json}" 2>/dev/null)" == "true" ]]
+  }
   existing_json=$(curl -fsS --header "PRIVATE-TOKEN: ${tok}" \
     "https://${glab_host}/api/v4/projects/${enc}/merge_requests?state=opened&source_branch=${HEAD}" \
     | jq -c '.[0] // empty' 2>/dev/null || true)
   if [[ -n "${existing_json}" ]]; then
     url=$(jq -r '.web_url // empty' <<<"${existing_json}")
+    mr_author=$(jq -r '.author.username // empty' <<<"${existing_json}")
     mr_iid=$(jq -r '.iid // empty' <<<"${existing_json}")
     BODY=$(jq -r '.description // ""' <<<"${existing_json}")
     [[ -n "${url}" && -n "${mr_iid}" ]] || {
@@ -273,11 +367,11 @@ else
       exit 1
     }
     ensure_body_metadata
-    updated_json=$(curl -fsS --request PUT --header "PRIVATE-TOKEN: ${tok}" \
+    curl -fsS --request PUT --header "PRIVATE-TOKEN: ${tok}" \
       --header "Content-Type: application/json" \
-      --data "$(jq -n --arg body "${BODY}" '{description:$body,remove_source_branch:true}')" \
-      "https://${glab_host}/api/v4/projects/${enc}/merge_requests/${mr_iid}" || true)
-    if [[ "$(jq -r '.should_remove_source_branch // false' <<<"${updated_json}" 2>/dev/null)" != "true" ]]; then
+      --data "$(jq -n --arg body "${BODY}" '{description:$body,remove_source_branch:true,force_remove_source_branch:true}')" \
+      "https://${glab_host}/api/v4/projects/${enc}/merge_requests/${mr_iid}" >/dev/null || true
+    if ! mr_removes_source_branch "${mr_iid}"; then
       echo "[ERROR] existing GitLab MR did not enable source-branch deletion: ${url}" >&2
       exit 1
     fi
@@ -286,11 +380,13 @@ else
     created_json=$(curl -fsS --request POST --header "PRIVATE-TOKEN: ${tok}" \
       --header "Content-Type: application/json" \
       --data "$(jq -n --arg s "${HEAD}" --arg t "${BASE}" --arg title "${TITLE}" --arg body "${BODY}" \
-        '{source_branch:$s,target_branch:$t,title:$title,description:$body,remove_source_branch:true}')" \
+        '{source_branch:$s,target_branch:$t,title:$title,description:$body,remove_source_branch:true,force_remove_source_branch:true}')" \
       "https://${glab_host}/api/v4/projects/${enc}/merge_requests" || true)
     url=$(jq -r '.web_url // empty' <<<"${created_json}" 2>/dev/null || true)
+    mr_author=$(jq -r '.author.username // empty' <<<"${created_json}" 2>/dev/null || true)
     [[ -n "${url}" ]] || { echo "[ERROR] GitLab MR create failed" >&2; exit 1; }
-    if [[ "$(jq -r '.should_remove_source_branch // false' <<<"${created_json}" 2>/dev/null)" != "true" ]]; then
+    mr_iid=$(jq -r '.iid // empty' <<<"${created_json}" 2>/dev/null || true)
+    if ! mr_removes_source_branch "${mr_iid}"; then
       echo "[ERROR] new GitLab MR did not enable source-branch deletion: ${url}" >&2
       exit 1
     fi
@@ -299,6 +395,62 @@ else
 fi
 
 echo "url: ${url}"
+
+# Extract numeric id from URL: repo #N (PRs) / repo !N (MRs). Used by the
+# auto-merge request and the Jira link title.
+pr_id=""
+pr_mark="#"
+if [[ "${url}" =~ /pull/([0-9]+) ]]; then
+  pr_id="${BASH_REMATCH[1]}"
+elif [[ "${url}" =~ /merge_requests/([0-9]+) ]]; then
+  pr_id="${BASH_REMATCH[1]}"
+  pr_mark="!"
+fi
+
+# True when the PR/MR was submitted by a bot account: one of the configured
+# bot logins (RHDH_BOT_LOGINS, comma-separated; GitHub default rhdh-bot) or
+# a GitLab group service-user bot (group_<id>_bot_<hash>).
+mr_author_is_bot() {
+  local logins="${RHDH_BOT_LOGINS:-rhdh-bot}" author
+  if [[ "${host}" == "github" ]]; then
+    author=$(gh pr view "${url}" --json author --jq .author.login 2>/dev/null || true)
+  else
+    author="${mr_author}"
+  fi
+  [[ -n "${author}" ]] || return 1
+  [[ ",${logins}," == *",${author},"* ]] || [[ "${author}" =~ ^group_[0-9]+_bot_ ]]
+}
+
+# Auto-merge runs before the Jira-link section's early exits, and before the
+# link itself: a merged MR can still be linked and marked merged afterwards,
+# but a skipped auto-merge would never run again. Default scope: only
+# chore/automated-bump-* heads (pinned digest and tag bumps) submitted by a
+# bot; a human-submitted MR waits for review on those branches too.
+# --auto-merge forces it on, --no-auto-merge forces it off.
+if [[ -z "${AUTO_MERGE}" ]]; then
+  if [[ "${HEAD}" =~ ^chore/automated-bump- ]] && mr_author_is_bot; then
+    AUTO_MERGE=1
+  fi
+fi
+if [[ "${AUTO_MERGE}" -eq 1 ]]; then
+  if [[ "${host}" == "github" ]]; then
+    if gh pr merge "${url}" --squash --delete-branch --auto 2>/dev/null; then
+      echo "[INFO] auto-merge requested for ${url} (GitHub holds it until checks pass)"
+    else
+      echo "[WARN] could not request GitHub auto-merge for ${url}; merge manually" >&2
+    fi
+  else
+    merge_json=$(curl -fsS --request PUT --header "PRIVATE-TOKEN: ${tok}" \
+      "https://${glab_host}/api/v4/projects/${enc}/merge_requests/${pr_id}/merge" \
+      --data-urlencode "merge_when_pipeline_succeeds=true" \
+      --data-urlencode "should_remove_source_branch=true" 2>/dev/null || true)
+    if [[ -n "${merge_json}" ]]; then
+      echo "[INFO] auto-merge requested for ${url} (GitLab merges when the pipeline succeeds, or immediately without one)"
+    else
+      echo "[WARN] could not request GitLab auto-merge for ${url}; merge manually" >&2
+    fi
+  fi
+fi
 
 if [[ -z "${ISSUE}" ]]; then
   echo "[INFO] no --issue given; opened without Jira linkage"
@@ -315,16 +467,10 @@ if [[ -z "${JIRA_API_TOKEN:-}" ]]; then
   exit 0
 fi
 
-# Extract numeric id from URL for title: repo #N: title
-pr_id=""
-if [[ "${url}" =~ /pull/([0-9]+) ]]; then
-  pr_id="${BASH_REMATCH[1]}"
-elif [[ "${url}" =~ /merge_requests/([0-9]+) ]]; then
-  pr_id="${BASH_REMATCH[1]}"
-fi
+# Title for the Jira web link, from the id extracted above.
 link_title="${repo_short}"
 if [[ -n "${pr_id}" ]]; then
-  link_title="${repo_short} #${pr_id}: ${TITLE}"
+  link_title="${repo_short} ${pr_mark}${pr_id}: ${TITLE}"
 else
   link_title="${repo_short}: ${TITLE}"
 fi

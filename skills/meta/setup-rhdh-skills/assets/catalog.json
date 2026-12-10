@@ -25,6 +25,24 @@
       ]
     },
     {
+      "name": "rhdh-bug-triage",
+      "category": "jira",
+      "invocation": "model",
+      "requiresSkills": [
+        "mutation-gate",
+        "rhdh-jira-api",
+        "rhdh-jira-authoring",
+        "rhdh-context",
+        "rhdh-forge",
+        "prose-editing"
+      ],
+      "optionalSkills": [
+        "rhdh-plugin-bug-fix",
+        "rhdh-jira-refine",
+        "rhdh-jira-update"
+      ]
+    },
+    {
       "name": "rhdh-jira-create",
       "category": "jira",
       "invocation": "model",
@@ -309,6 +327,12 @@
       "requiresSkills" : ["rhdh-pr-mr"]
     },
     {
+      "name": "rhdh-docs-plan-alignment",
+      "category": "release",
+      "invocation": "model",
+      "requiresSkills": []
+    },
+    {
       "name": "rhdh-overlay-cve-export",
       "category": "release",
       "invocation": "model",
@@ -328,6 +352,16 @@
       "category": "security",
       "invocation": "model",
       "requiresSkills": []
+    },
+    {
+      "name": "dependency-risk-rating",
+      "category": "security",
+      "invocation": "model",
+      "requiresSkills": [
+        "mutation-gate",
+        "prose-editing"
+      ],
+      "requiresExternalSkills": []
     },
     {
       "name": "rhdh-platform-lifecycle",

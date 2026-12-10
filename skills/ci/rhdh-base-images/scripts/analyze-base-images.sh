@@ -112,7 +112,7 @@ is_well_formed_rhec_tag() {
 parse_latest_well_formed_tag() {
 	local raw="$1"
 	local tag
-	tag=$(printf '%s\n' "$raw" | sed -n 's#.*:\([^@[:space:]]*\)$#\1#p' \
+	tag=$(sed -n 's#.*:\([^@[:space:]]*\)$#\1#p' <<<"$raw" \
 		| grep -E "^${RHEC_TAG_VERSION_PREFIX}[0-9]+" | sort -V | tail -1)
 	printf '%s' "$tag"
 }
@@ -186,7 +186,8 @@ echo "Repos:   ${WORKDIRS[*]}"
 echo ""
 
 for cf in "${FILES[@]}"; do
-	echo "## $(display_path "$cf")"
+	display_name=$(display_path "$cf")
+	echo "## ${display_name}"
 	last_comment=""
 	while IFS= read -r line || [[ -n "$line" ]]; do
 		if [[ "$line" =~ ^[[:space:]]*#[[:space:]]*(https?://[^[:space:]#]+) ]]; then
@@ -222,12 +223,13 @@ for cf in "${FILES[@]}"; do
 			echo "    latest:  (query failed — check registry login)"
 		fi
 
+		newest_tag=$(printf '%s\n%s\n' "$current_tag" "$latest_tag" | sort -V | tail -1)
 		if [[ -z "$latest_tag" ]]; then
 			echo "    status:  SKIPPED (no well-formed tag — update script would skip)"
 		elif ! is_well_formed_rhec_tag "$current_tag"; then
 			echo "    status:  SKIPPED (malformed current tag — fix before update)"
 		elif [[ "$current_tag" != "$latest_tag" ]] \
-			&& [[ "$(printf '%s\n' "${current_tag}" "${latest_tag}" | sort -V | tail -1)" == "${latest_tag}" ]]; then
+			&& [[ "$newest_tag" == "${latest_tag}" ]]; then
 			echo "    status:  UPDATE AVAILABLE"
 		else
 			echo "    status:  ok"
@@ -246,8 +248,10 @@ for cf in "${FILES[@]}"; do
 	done < <(grep -iE '^[[:space:]]*FROM[[:space:]]+' "$cf" || true)
 	if [[ ${#ubi_versions[@]} -ge 2 ]]; then
 		unique=$(printf '%s\n' "${ubi_versions[@]}" | sort -u)
-		if [[ $(echo "$unique" | wc -l | tr -d ' ') -gt 1 ]]; then
-			echo "  UBI WARNING: multiple minor versions in same file: $(echo "$unique" | tr '\n' ' ')"
+		unique_count=$(echo "$unique" | wc -l | tr -d ' ')
+		if [[ "$unique_count" -gt 1 ]]; then
+			ubi_list=$(echo "$unique" | tr '\n' ' ')
+			echo "  UBI WARNING: multiple minor versions in same file: ${ubi_list}"
 		fi
 	fi
 	echo ""

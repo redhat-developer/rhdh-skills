@@ -27,6 +27,7 @@ import { loadDependabotAlerts } from './dependabot-alerts.js';
 import { isSkippedBumpPackage, skipReason } from './bump-skip.js';
 import { isAncestorAutoPackage } from './ancestor-allowlist.js';
 import {
+  advisoriesStillOpen,
   compactAlerts,
   leftoverVersions,
   versionIsPatched,
@@ -70,52 +71,7 @@ const execFile = promisify(execFileCb);
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 function usage() {
-  console.error(`Usage: bump-workspace-packages.js [options] <workspace> [package...]
-
-Runs yarn up -R for one or more packages in a workspace (bare package name;
-Yarn forbids ranges with -R). Known no-major-bump packages (currently
-http-proxy-middleware) are re-pinned if a descriptor major-jumped. Then
-yarn install, and (plugins monorepos only by default) yarn dedupe, then
-prints a table summarizing version changes and which open CVEs look fixed.
-RHDH core skips dedupe by default — pass --dedupe only for intentional
-lockfile normalization.
-
-<workspace> is a plugins-monorepo name (homepage) or rhdh-core token
-(rhdh / .). On rhdh-core you may omit the token and pass package names
-directly when --repo-root points at the rhdh checkout.
-
-If [package] is omitted, bumps every package with open Dependabot alerts
-under the workspace (plugins: workspaces/<name>/; rhdh: product lockfile
-yarn.lock + packages/ + plugins/), except @backstage/* and
-@backstage-community/* (denylist; never yarn up those).
-
-On rhdh-core release-1.10 only (REMOVE WHEN EOL): the same Dependabot
-package list also drives yarn up -R under dynamic-plugins/yarn.lock when
-that sibling still has vulnerable resolved versions. main / release-2.1+
-stay root-only.
-
-Options:
-  --repo-root <path>   Plugins monorepo or rhdh core checkout
-  --repo <owner/name>  GitHub repo for Dependabot alerts (default: auto-detect;
-                       rhdh-core defaults to redhat-developer/rhdh)
-  --alerts-json <file> Snapshot of GitHub Dependabot alert objects (no token;
-                       required under Fullsend instead of REST)
-  --base <branch>      Base branch for PR titles + release-1.10 dual-lockfile
-                       gate (else CVE_BASE_BRANCH, else infer release-* from
-                       current git branch)
-  --json               Machine-readable JSON on stdout
-  --dry-run            Report only; do not run yarn up, install, or dedupe
-  --dedupe             Force yarn dedupe after yarn install (overrides core default)
-  --no-dedupe          Skip yarn dedupe after yarn install (overrides plugins default)
-  --no-ancestors       Skip allowlisted leftover ancestor bumps
-  -h, --help           Show this help
-
-Examples:
-  node bump-workspace-packages.js --repo-root /path/to/plugins-repo boost
-  node bump-workspace-packages.js --repo-root /path/to/rhdh --repo redhat-developer/rhdh rhdh --json
-  node bump-workspace-packages.js --repo-root /path/to/rhdh --base release-1.10 --alerts-json alerts.json rhdh --json
-  node bump-workspace-packages.js boost adm-zip ws --json
-`);
+  console.error('Usage: bump-workspace-packages.js [options] <workspace> [package...]\n\nRuns yarn up -R for one or more packages in a workspace (bare package name;\nYarn forbids ranges with -R). Known no-major-bump packages (currently\nhttp-proxy-middleware) are re-pinned if a descriptor major-jumped. Then\nyarn install, and (plugins monorepos only by default) yarn dedupe, then\nprints a table summarizing version changes and which open CVEs look fixed.\nRHDH core skips dedupe by default — pass --dedupe only for intentional\nlockfile normalization.\n\n<workspace> is a plugins-monorepo name (homepage) or rhdh-core token\n(rhdh / .). On rhdh-core you may omit the token and pass package names\ndirectly when --repo-root points at the rhdh checkout.\n\nIf [package] is omitted, bumps every package with open Dependabot alerts\nunder the workspace (plugins: workspaces/<name>/; rhdh: product lockfile\nyarn.lock + packages/ + plugins/), except @backstage/* and\n@backstage-community/* (denylist; never yarn up those).\n\nOn rhdh-core release-1.10 only (REMOVE WHEN EOL): the same Dependabot\npackage list also drives yarn up -R under dynamic-plugins/yarn.lock when\nthat sibling still has vulnerable resolved versions. main / release-2.1+\nstay root-only.\n\nOptions:\n  --repo-root <path>   Plugins monorepo or rhdh core checkout\n  --repo <owner/name>  GitHub repo for Dependabot alerts (default: auto-detect;\n                       rhdh-core defaults to redhat-developer/rhdh)\n  --alerts-json <file> Snapshot of GitHub Dependabot alert objects (no token;\n                       required under Fullsend instead of REST)\n  --base <branch>      Base branch for PR titles + release-1.10 dual-lockfile\n                       gate (else CVE_BASE_BRANCH, else infer release-* from\n                       current git branch)\n  --json               Machine-readable JSON on stdout\n  --dry-run            Report only; do not run yarn up, install, or dedupe\n  --dedupe             Force yarn dedupe after yarn install (overrides core default)\n  --no-dedupe          Skip yarn dedupe after yarn install (overrides plugins default)\n  --no-ancestors       Skip allowlisted leftover ancestor bumps\n  -h, --help           Show this help\n\nExamples:\n  node bump-workspace-packages.js --repo-root /path/to/plugins-repo boost\n  node bump-workspace-packages.js --repo-root /path/to/rhdh --repo redhat-developer/rhdh rhdh --json\n  node bump-workspace-packages.js --repo-root /path/to/rhdh --base release-1.10 --alerts-json alerts.json rhdh --json\n  node bump-workspace-packages.js boost adm-zip ws --json\n');
 }
 
 function parseArgs(argv) {
@@ -163,7 +119,7 @@ function parseArgs(argv) {
         throw new Error('--base requires a branch name');
       }
     } else if (arg.startsWith('-')) {
-      throw new Error(`Unknown option: ${arg}`);
+      throw new Error(('Unknown option: ' + arg));
     } else {
       positional.push(arg);
     }
@@ -190,7 +146,7 @@ function loadSemver(repoRoot) {
 function resolvedVersionsFromLockfile(lockfileText, packageName) {
   const versions = new Set();
   const escaped = packageName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const blockRe = new RegExp(`^"${escaped}@[^"]+":\\n((?:  .*\\n)*)`, 'gm');
+  const blockRe = new RegExp(('^"' + escaped + '@[^"]+":\\n((?:  .*\\n)*)'), 'gm');
   let match;
   while ((match = blockRe.exec(lockfileText)) !== null) {
     const ver = match[1].match(/^  version: (.+)$/m);
@@ -319,7 +275,7 @@ async function alignReactRouterPair(
         'set',
         'resolution',
         descriptor,
-        `npm:${target.version}`,
+        ('npm:' + target.version),
       ]);
       descriptorsApplied.push({
         descriptor,
@@ -495,7 +451,7 @@ function bumpStatus({
     return outcome;
   }
 
-  // `yarn up -R` can exit non-zero while stderr only carries warnings, or fail
+  // yarn up -R can exit non-zero while stderr only carries warnings, or fail
   // for one package while a later install / dedupe / ancestor pass still moves
   // the lockfile. Base status on the final lockfile, not the up exit code.
   if (outcome !== 'unchanged') {
@@ -519,10 +475,10 @@ function escapeMarkdownCell(value) {
 }
 
 function printMarkdownTable(headers, rows) {
-  console.log(`| ${headers.join(' | ')} |`);
-  console.log(`| ${headers.map(() => '---').join(' | ')} |`);
+  console.log(('| ' + headers.join(' | ') + ' |'));
+  console.log(('| ' + headers.map(() => '---').join(' | ') + ' |'));
   for (const row of rows) {
-    console.log(`| ${row.map(escapeMarkdownCell).join(' | ')} |`);
+    console.log(('| ' + row.map(escapeMarkdownCell).join(' | ') + ' |'));
   }
 }
 
@@ -553,6 +509,7 @@ function buildRow({
     remaining: leftoverVersions(semver, alerts, versionsAfter),
     openCves,
     cvesFixed: fixed,
+    cvesRemaining: advisoriesStillOpen(semver, alerts, versionsAfter),
     alerts: compactAlerts(alerts),
     yarnError: yarnError || null,
     ancestorAuto: ancestorAuto != null,
@@ -664,7 +621,7 @@ async function main() {
       console.log(JSON.stringify(empty, null, 2));
     } else {
       console.log(
-        `No open Dependabot alerts under ${layout.lockfileRel} (${layout.scope})`,
+        ('No open Dependabot alerts under ' + layout.lockfileRel + ' (' + layout.scope + ')'),
       );
     }
     return;
@@ -716,7 +673,7 @@ async function main() {
             majorPinsByPackage[packageName] = pinResult.pins;
           }
         } catch (error) {
-          yarnErrors[`${packageName}__majorPin`] = yarnFailureMessage(error);
+          yarnErrors[('' + packageName + '__majorPin')] = yarnFailureMessage(error);
         }
       }
     }
@@ -995,10 +952,10 @@ async function main() {
     return;
   }
 
-  console.log(`Workspace: ${workspace}`);
-  console.log(`Repo:      ${repoFull}`);
+  console.log(('Workspace: ' + workspace));
+  console.log(('Repo:      ' + repoFull));
   if (base) {
-    console.log(`Base:      ${base}`);
+    console.log(('Base:      ' + base));
   }
   if (dualLockfile) {
     console.log(
@@ -1037,7 +994,7 @@ async function main() {
     console.log('');
     console.log('Skipped (denylist @backstage/* / @backstage-community/*):');
     for (const r of skipped) {
-      console.log(`  • ${r.package}`);
+      console.log(('  • ' + r.package));
     }
   }
 
@@ -1052,7 +1009,7 @@ async function main() {
     }
     for (const r of ancestorRows) {
       console.log(
-        `  • ${r.package}: ${r.ancestorComplete ? 'complete' : 'attempted'}`,
+        ('  • ' + r.package + ': ' + (r.ancestorComplete ? 'complete' : 'attempted')),
       );
     }
   } else if (installFailed && !flags.has('no-ancestors')) {
@@ -1066,16 +1023,16 @@ async function main() {
     console.log('');
     console.log('react-router / react-router-dom pair sync:');
     for (const name of reactRouterPairAdded) {
-      console.log(`  • auto-included ${name} so both halves bump together`);
+      console.log(('  • auto-included ' + name + ' so both halves bump together'));
     }
     if (reactRouterPairAlign?.aligned) {
       for (const entry of reactRouterPairAlign.descriptors || []) {
         console.log(
-          `  • aligned ${REACT_ROUTER_DOM} ${entry.domWas} → ${entry.version} (${entry.descriptor})`,
+          ('  • aligned ' + REACT_ROUTER_DOM + ' ' + entry.domWas + ' → ' + entry.version + ' (' + entry.descriptor + ')'),
         );
       }
     } else if (yarnErrors.__reactRouterPair) {
-      console.log(`  • align failed: ${yarnErrors.__reactRouterPair}`);
+      console.log(('  • align failed: ' + yarnErrors.__reactRouterPair));
     }
   }
 
@@ -1084,7 +1041,7 @@ async function main() {
     console.log('');
     console.log('CVEs addressed by this bump:');
     for (const r of fixed) {
-      console.log(`  • ${r.package}: ${r.cvesFixed.join(', ')}`);
+      console.log(('  • ' + r.package + ': ' + r.cvesFixed.join(', ')));
     }
   }
 
@@ -1103,10 +1060,10 @@ async function main() {
     console.log('');
     console.log('Yarn errors:');
     for (const r of failed) {
-      console.log(`  • ${r.package}: ${r.yarnError}`);
+      console.log(('  • ' + r.package + ': ' + r.yarnError));
     }
     for (const [step, message] of hygieneErrors) {
-      console.log(`  • ${step}: ${message}`);
+      console.log(('  • ' + step + ': ' + message));
     }
   }
   if (recoveredUp.length) {
@@ -1115,7 +1072,7 @@ async function main() {
       'Yarn up recovered (non-zero exit, lockfile outcome OK after install/dedupe/ancestors):',
     );
     for (const r of recoveredUp) {
-      console.log(`  • ${r.package}: ${yarnErrors[r.package]}`);
+      console.log(('  • ' + r.package + ': ' + yarnErrors[r.package]));
     }
   }
 
@@ -1128,8 +1085,8 @@ async function main() {
       console.log('');
       console.log(
         dryRun
-          ? `Would yarn up -R in dynamic-plugins/: ${dualLockfileResult.bump.attempted.join(', ')}`
-          : `Also yarn up -R in dynamic-plugins/: ${dualLockfileResult.bump.attempted.join(', ')}`,
+          ? ('Would yarn up -R in dynamic-plugins/: ' + dualLockfileResult.bump.attempted.join(', '))
+          : ('Also yarn up -R in dynamic-plugins/: ' + dualLockfileResult.bump.attempted.join(', ')),
       );
     }
     if (Object.keys(dualLockfileResult.bump?.errors || {}).length) {
@@ -1137,13 +1094,13 @@ async function main() {
       for (const [name, message] of Object.entries(
         dualLockfileResult.bump.errors,
       )) {
-        console.log(`  • ${name}: ${message}`);
+        console.log(('  • ' + name + ': ' + message));
       }
     }
   }
 }
 
 main().catch(error => {
-  console.error(`Error: ${error.message}`);
+  console.error(('Error: ' + error.message));
   process.exit(1);
 });

@@ -49,7 +49,7 @@ run_case() {
     # shellcheck source=/dev/null
     source "${SH}"
     export TO=4.18.1 BRANCH=main TOPIC=chore/automated-yarn-bump DRY_RUN=0 PUSH=1
-    commit_and_pr "${repo}" 'example/repo'
+    commit_and_pr "${repo}" 'example/repo' 'https://github.com/example/repo'
   )
   git -C "${repo}" log -1 --format=%B | git interpret-trailers --parse \
     | grep -Fxq "${expected}" || {
@@ -98,5 +98,113 @@ if ! (unset JIRA_ISSUE RHDH_ATTRIBUTION RHDH_ASSISTED_BY; source "${SH}"; TO=4.1
   echo 'expected missing Jira issue to pass preflight' >&2
   exit 1
 fi
+
+# The failure ledger: one line per failed repo, pipe-separated: slug, repo URL, MR URL,
+# error, action) so the weekly-maintenance summary can name the repo, link it,
+# and state the fix instead of a bare exit code (RHIDP-18799).
+fail_recorder="${work}/create-pr-mr-fail"
+cat >"${fail_recorder}" <<'REC'
+#!/usr/bin/env bash
+echo 'simulated opener failure' >&2
+exit 1
+REC
+chmod +x "${fail_recorder}"
+
+repo="${work}/repo-opener-fail"
+ledger="${work}/ledger.tsv"
+: >"${ledger}"
+git init -q "${repo}"
+git -C "${repo}" config user.email 'bot@example.com'
+git -C "${repo}" config user.name 'bot'
+git -C "${repo}" config commit.gpgsign false
+printf 'x\n' >"${repo}/file.txt"
+(
+  export CREATE_PR_MR="${fail_recorder}"
+  unset JIRA_ISSUE RHDH_ATTRIBUTION RHDH_ASSISTED_BY
+  # shellcheck source=/dev/null
+  source "${SH}"
+  export TO=4.18.1 BRANCH=main TOPIC=chore/automated-yarn-bump DRY_RUN=0 PUSH=1
+  # shellcheck disable=SC2034 # read by record_failure in the sourced script
+  FAILURES_FILE="${ledger}"
+  commit_and_pr "${repo}" 'example/repo' 'https://github.com/example/repo'
+  [[ "${RC}" -eq 1 ]] || { echo 'opener failure must set RC=1' >&2; exit 1; }
+)
+line=$(cat "${ledger}")
+[[ "${line}" == 'example/repo|https://github.com/example/repo||create-pr-mr failed; the commit exists locally but the PR/MR may be missing|'* ]] || {
+  echo "opener failure not recorded in ledger: ${line}" >&2
+  exit 1
+}
+
+# record_failure is a no-op without a ledger (tests source the script without
+# running main, so FAILURES_FILE stays empty).
+(
+  # shellcheck source=/dev/null
+  source "${SH}"
+  unset FAILURES_FILE
+  record_failure 'a/b' 'https://github.com/a/b' '' 'x' 'y'
+) || {
+  echo 'record_failure without a ledger must not fail' >&2
+  exit 1
+}
+
+# repair_catalog_builder_node: a partial base-images update leaves the catalog
+# builder NODE_VERSION pin stale against the .nvm/ headers (MR 1056). The yarn
+# bump aligns the pin when headers exist and drops the Containerfile edit when
+# they do not, so its MR never rebuilds a broken builder.
+cat_repo="${work}/repo-catalog-repair"
+git init -q "${cat_repo}"
+git -C "${cat_repo}" config user.email 'bot@example.com'
+git -C "${cat_repo}" config user.name 'bot'
+git -C "${cat_repo}" config commit.gpgsign false
+mkdir -p "${cat_repo}/build/containerfiles" "${cat_repo}/.nvm/releases"
+printf 'ENV yarn_version="4.18.1" \\\n    NODE_VERSION="v24.22.1" \\\n' >"${cat_repo}/build/containerfiles/builder.Containerfile"
+touch "${cat_repo}/.nvm/releases/node-v24.22.3-headers.tar.gz"
+git -C "${cat_repo}" add -A
+git -C "${cat_repo}" commit -qm base
+(
+  # shellcheck source=/dev/null
+  source "${SH}"
+  unset FAILURES_FILE
+  # Simulate the yarn bump's edit of the builder yarn pin.
+  sed -i 's/yarn_version="4.18.1"/yarn_version="4.18.2"/' \
+    "${cat_repo}/build/containerfiles/builder.Containerfile"
+  repair_catalog_builder_node "${cat_repo}" 'rhidp/rhdh-plugin-catalog' 'https://example.com/cat'
+) || {
+  echo 'catalog repair must not fail' >&2
+  exit 1
+}
+grep -Fq 'NODE_VERSION="v24.22.3"' "${cat_repo}/build/containerfiles/builder.Containerfile" || {
+  echo 'catalog repair did not align NODE_VERSION with the headers' >&2
+  exit 1
+}
+grep -Fq 'yarn_version="4.18.2"' "${cat_repo}/build/containerfiles/builder.Containerfile" || {
+  echo 'catalog repair must keep the yarn pin edit' >&2
+  exit 1
+}
+
+# No headers tarball at all: the Containerfile edit is reverted and the repo
+# lands in the failure ledger instead of a broken builder rebuild.
+cat_ledger="${work}/ledger-catalog"
+: >"${cat_ledger}"
+rm "${cat_repo}/.nvm/releases/node-v24.22.3-headers.tar.gz"
+sed -i 's/yarn_version="4.18.2"/yarn_version="4.18.3"/' \
+  "${cat_repo}/build/containerfiles/builder.Containerfile"
+(
+  # shellcheck source=/dev/null
+  source "${SH}"
+  export FAILURES_FILE="${cat_ledger}"
+  repair_catalog_builder_node "${cat_repo}" 'rhidp/rhdh-plugin-catalog' 'https://example.com/cat'
+) || {
+  echo 'catalog repair without headers must not fail' >&2
+  exit 1
+}
+grep -Fq 'yarn_version="4.18.1"' "${cat_repo}/build/containerfiles/builder.Containerfile" || {
+  echo 'catalog repair without headers must revert the yarn pin edit' >&2
+  exit 1
+}
+grep -Fq 'rhidp/rhdh-plugin-catalog|' "${cat_ledger}" || {
+  echo 'catalog repair without headers must record a ledger line' >&2
+  exit 1
+}
 
 echo 'ok yarn-bump caller smoke'

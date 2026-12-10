@@ -3,7 +3,7 @@
 # Update base images and RPM lockfiles in RHDH upstream GitHub repos.
 # See the local rhdh-base-images SKILL.md.
 #
-# SPDX-License-Identifier: EPL-2.0
+# SPDX-License-Identifier: Apache-2.0
 
 set -euo pipefail
 
@@ -20,6 +20,9 @@ ANALYZE=0
 ALLOW_DIRTY=0
 CATALOG_BRANCH_FOR=""
 BASE_IMAGE_ARGS=(--pr --no-push)
+STATUS_FILE=""
+FAILURES=0
+CURRENT_KIND=""
 
 GITLAB_SCRIPTS_BASE="https://gitlab.cee.redhat.com/rhidp/rhdh/-/raw"
 CACHE_DIR="${XDG_CACHE_HOME:-${HOME}/.cache}/base-images-and-rpms"
@@ -39,6 +42,8 @@ Required (update mode):
 Optional paths (fetch/install when omitted):
   --update-base-images-script PATH   Path to updateBaseImages.sh (needs createPR.sh alongside)
   --rpm-lockfile-prototype PATH      Path to rpm-lockfile-prototype binary
+  --status-file PATH        Append `kind|branch|component|fail|detail` lines for
+                            component failures (exit code is 1 when any fail)
 
 Repo selection (default: all three under --parent-dir, or current directory if it matches one repo):
   --parent-dir PATH         Directory containing local clones (e.g. ~/RHDH/)
@@ -78,6 +83,18 @@ warn() {
     echo "[WARN] $*" >&2
 }
 
+# Record a component failure (RHIDP-18915): count it for the final exit code and,
+# when the caller passed --status-file, append a pipe-delimited line
+# `kind|branch|component|fail|detail` the caller can use to autoclose
+# incomplete PRs (base-image bump without matching RPM lock / node headers).
+status_fail() {
+    # status_fail <repo_kind> <branch> <component> <detail>
+    FAILURES=$((FAILURES + 1))
+    warn "$4 ($3 failed for $1 @ $2)"
+    [[ -n "${STATUS_FILE}" ]] || return 0
+    printf '%s|%s|%s|fail|%s\n' "$1" "$2" "$3" "$4" >> "${STATUS_FILE}"
+}
+
 SKILL_MD_URL="https://github.com/redhat-developer/rhdh-skills/blob/main/skills/ci/rhdh-base-images/SKILL.md"
 
 # Default bot PR body for skill-driven updates (agent or CI). Callers may
@@ -93,8 +110,9 @@ Automated base-image maintenance for branch \`${branch}\`.
 This PR was opened by the **rhdh-base-images** skill
 (\`base-images-and-rpms.sh\`), a **governed, AI-assisted automation pipeline**
 that keeps UBI \`FROM\` bumps in lockstep with \`rpms.lock.yaml\`, Node headers
-(\`.nvmrc\` / \`node-v*-headers.tar.gz\`), operator \`go.mod\` (main),
-must-gather \`go.mod\` (main and \`release-2.*\`),
+(\`.nvmrc\` / \`node-v*-headers.tar.gz\`), operator \`go.mod\` \`toolchain\` (main),
+must-gather \`go.mod\` \`toolchain\` (main and \`release-2.*\`; the \`go\` directive
+stays frozen on release branches),
 plugin-catalog builder pins, and overlays \`versions.json\` \`node\` when those
 checkouts are in scope.
 
@@ -319,8 +337,11 @@ resolve_rpm_lockfile_prototype() {
     fi
     log "Installing rpm-lockfile-prototype to ${HOME}/.local/bin"
     mkdir -p "${HOME}/.local/bin"
+    # Suppress pip's stdout as well: callers capture this function's stdout
+    # into RPM_TOOL, and pip's "Collecting …" progress would corrupt the
+    # variable into an unexecutable multi-line command name (RHIDP-18915).
     python3 -m pip install --user \
-        https://github.com/konflux-ci/rpm-lockfile-prototype/archive/refs/heads/main.zip 2>/dev/null
+        https://github.com/konflux-ci/rpm-lockfile-prototype/archive/refs/heads/main.zip >/dev/null 2>&1
     [[ -x "${HOME}/.local/bin/rpm-lockfile-prototype" ]] \
         || die "rpm-lockfile-prototype install failed; pass --rpm-lockfile-prototype PATH"
     echo "${HOME}/.local/bin/rpm-lockfile-prototype"
@@ -374,8 +395,16 @@ update_base_images() {
     fi
 
     pushd "${repo_dir}" >/dev/null
-    git config user.name "rhdh-bot" 2>/dev/null || true
-    git config user.email "rhdh-bot@redhat.com" 2>/dev/null || true
+    # Bot identity comes from the invoking pipeline — weekly-maintenance.sh
+    # exports RHDH_BOT_NAME / RHDH_BOT_EMAIL — so no mailbox is hardcoded
+    # here (the SkillEvaluator PII check rejects literal addresses in skill
+    # files). Local runs without the env keep the ambient git identity.
+    if [[ -n "${RHDH_BOT_NAME:-}" ]]; then
+        git config user.name "${RHDH_BOT_NAME}" 2>/dev/null || true
+    fi
+    if [[ -n "${RHDH_BOT_EMAIL:-}" ]]; then
+        git config user.email "${RHDH_BOT_EMAIL}" 2>/dev/null || true
+    fi
     popd >/dev/null
 
     # createPR.sh runs `gh pr view --web` on every createPr() call; updateBaseImages.sh
@@ -409,6 +438,13 @@ open_automation_pr_in_browser() {
 # lockfile is still valid; never surface those lines to the agent.
 filter_rpm_lockfile_source_warnings() {
     grep -viE -- 'no sources found for |no matching sources' || true
+}
+
+# Last non-empty line of filtered rpm-lockfile-prototype stderr, flattened to
+# one line and safe for the pipe-delimited status file. This is the actual
+# error (e.g. a skopeo CalledProcessError), not just "it failed" (RHIDP-18915).
+rpm_lockfile_failure_reason() {
+    grep -v '^[[:space:]]*$' | tail -n 1 | tr '\n' ' ' | tr -d '|' | cut -c1-200 || true
 }
 
 # Product life cycle behind
@@ -571,6 +607,15 @@ update_rpm_lockfile() {
     local -a proto_cmd=()
     containerfile=$(rpm_containerfile_for "${repo_dir}" "${kind}" "${branch}")
 
+    # Guard (RHIDP-18915): a ":tag@" ref with an empty digest makes
+    # rpm-lockfile-prototype die with a cryptic "Unknown format for image
+    # specification" error. Refuse to regenerate the lockfile and say so.
+    if grep -En '@([[:space:]]|$)' "${repo_dir}/${containerfile}" >/dev/null; then
+        status_fail "${kind}" "${branch}" rpm_lock \
+            "invalid image ref ending in '@' in ${containerfile}; fix the FROM line before regenerating rpms.lock.yaml"
+        return 0
+    fi
+
     [[ -f "${repo_dir}/${containerfile}" ]] || die "${repo_dir}: missing ${containerfile}"
     [[ -f "${repo_dir}/rpms.in.yaml" ]] || die "${repo_dir}: missing rpms.in.yaml"
 
@@ -580,7 +625,7 @@ update_rpm_lockfile() {
     if [[ ${DRY_RUN} -eq 1 ]]; then
         echo "  dry-run: bump OpenShift N-el9-beta URLs in ${repo_dir}/rpms.in.yaml when present"
         echo "  dry-run: (cd ${repo_dir} && ${rpm_tool} ${proto_args})"
-        echo "  dry-run: commit and push rpms.in.yaml and rpms.lock.yaml to open base-images PR branch (or chore/automated-update-rpm-lockfile/${branch})"
+        echo "  dry-run: commit and push rpms.in.yaml and rpms.lock.yaml to open base-images PR branch (or chore/automated-update-repo-deps/${branch})"
         return 0
     fi
 
@@ -590,15 +635,25 @@ update_rpm_lockfile() {
     rpm_err=$(mktemp)
     rpm_rc=0
     read -r -a proto_cmd <<< "${proto_args}"
-    "${rpm_tool}" "${proto_cmd[@]}" 2>"${rpm_err}" || rpm_rc=$?
+    local attempt reason
+    # Transient registry/skopeo failures (e.g. arm64 blob copy) are common
+    # enough to retry once before recording a component failure (RHIDP-18915).
+    for attempt in 1 2; do
+        rpm_rc=0
+        "${rpm_tool}" "${proto_cmd[@]}" 2>"${rpm_err}" || rpm_rc=$?
+        [[ ${rpm_rc} -eq 0 ]] && break
+        [[ ${attempt} -eq 1 ]] && warn "rpm-lockfile-prototype failed (attempt 1 of 2); retrying"
+    done
     filter_rpm_lockfile_source_warnings <"${rpm_err}" >&2
-    rm -f "${rpm_err}"
     if [[ ${rpm_rc} -ne 0 ]]; then
-        warn "rpm-lockfile-prototype failed for ${repo_dir}; keeping existing rpms.lock.yaml"
+        reason=$(rpm_lockfile_failure_reason <"${rpm_err}")
+        status_fail "${kind}" "${branch}" rpm_lock "rpm-lockfile-prototype failed (${reason:-exit ${rpm_rc}}); keeping existing rpms.lock.yaml"
         git checkout -- rpms.lock.yaml rpms.in.yaml 2>/dev/null || true
+        rm -f "${rpm_err}"
         popd >/dev/null
         return 0
     fi
+    rm -f "${rpm_err}"
     commit_push_rpm_lockfile "${branch}"
     popd >/dev/null
 }
@@ -633,10 +688,14 @@ ensure_automation_branch() {
         return 0
     fi
 
-    local rpm_branch="chore/automated-update-rpm-lockfile/${branch}"
-    log "No automation PR branch; using ${rpm_branch}" >&2
-    git checkout -B "${rpm_branch}" >/dev/null
-    printf '%s\n' "${rpm_branch}"
+    # Funnel branch for every dependent-component bump this skill makes on a
+    # repo when no base-images PR exists: rpm lockfile, node headers, catalog
+    # builder, overlays versions.json, go.mod. Named for the content, not the
+    # first kind that used it (RHIDP-18915).
+    local dep_branch="chore/automated-update-repo-deps/${branch}"
+    log "No automation PR branch; using ${dep_branch}" >&2
+    git checkout -B "${dep_branch}" >/dev/null
+    printf '%s\n' "${dep_branch}"
 }
 
 commit_push_paths() {
@@ -679,21 +738,51 @@ commit_push_paths() {
 
     git commit -s -m "${message}"
     if ! git push -u origin "${push_branch}"; then
-        warn "git push failed for origin/${push_branch}; commit remains local"
-        return 0
+        # A previous run can have pushed to this bot branch against an older main,
+        # so the push is rejected as non-fast-forward. Rebasing is wrong here:
+        # both sides edit the same generated lines (builder pins, release bumps,
+        # PipelineRun params), a conflicted rebase leaves the checkout unusable
+        # for the rest of the run, and a fresh MR would be opened against a
+        # branch that still carries stale commits. This branch is bot-owned and
+        # disposable, and this run just recomputed every change against current
+        # ${branch}: replace the tip. The lease keeps this from touching anything
+        # that is not the ref we just fetched.
+        if [[ "${push_branch}" == chore/automated-* ]] \
+            && git fetch -q origin "${push_branch}" \
+            && git push --force-with-lease=refs/heads/"${push_branch}":"$(git rev-parse "refs/remotes/origin/${push_branch}")" \
+                -u origin "${push_branch}"; then
+            log "Pushed ${message} to origin/${push_branch} (replaced a previous run's commits)"
+        else
+            status_fail "${CURRENT_KIND:-unknown}" "${branch}" push "git push failed for origin/${push_branch}; commit remains local"
+            return 0
+        fi
     fi
     log "Pushed ${message} to origin/${push_branch}"
 
-    if [[ "${push_branch}" == chore/automated-update-rpm-lockfile/* ]] \
+    if [[ "${push_branch}" == chore/automated-update-repo-deps/* ]] \
+        && git remote get-url origin 2>/dev/null | grep -q 'github.com' \
         && command -v gh >/dev/null 2>&1 \
         && ! gh pr list --head "${push_branch}" --state open --json number -q '.[0].number' 2>/dev/null | grep -q .; then
+        # Title from what the branch actually carries: the funnel branch is
+        # shared by rpm-lockfile, node-headers, catalog and overlays updates,
+        # and a fixed "update RPM lockfile" title mislabels node-only PRs
+        # (RHIDP-18915).
+        local subjects subject_count pr_title
+        subjects=$(git log --format=%s "${branch}"..HEAD 2>/dev/null \
+            | sed -e 's/ \[skip-build\]$//' | awk '!seen[$0]++')
+        subject_count=$(grep -c . <<< "${subjects}" || true)
+        if [[ "${subject_count}" -eq 1 ]]; then
+            pr_title="${subjects} (${branch}) [skip-build]"
+        else
+            pr_title="chore: automated updates in branch (${branch}) [skip-build]"
+        fi
         gh pr create \
             --base "${branch}" \
             --head "${push_branch}" \
-            --title "chore: update RPM lockfile in branch (${branch}) [skip-build]" \
+            --title "${pr_title}" \
             --body "${CREATE_PR_BODY}" \
             2>/dev/null \
-            || warn "Could not open RPM lockfile PR for ${push_branch}"
+            || warn "Could not open repo-deps PR for ${push_branch}"
     fi
 }
 
@@ -703,103 +792,73 @@ rhdh_nodejs_builder_image() {
         | grep -v minimal | head -1 | awk '{print $2}'
 }
 
+# Copy an image to a dir: layout with skopeo and untar the given --wildcards
+# patterns from every layer in manifest order, so later layers overwrite
+# earlier ones, matching how the container filesystem is assembled. Prints the
+# extraction root on success (the caller owns cleanup); returns 1 when the
+# copy or the manifest read fails, cleaning up after itself.
+image_extract_paths() {
+    local image="$1"
+    shift
+    local -a wildcards=("$@")
+    local inspect_ref tmp dest digest
+    command -v skopeo >/dev/null 2>&1 || return 1
+    command -v jq >/dev/null 2>&1 || return 1
+    command -v tar >/dev/null 2>&1 || return 1
+    # skopeo rejects tag@digest refs; FROM lines carry digests
+    inspect_ref=$(printf '%s' "${image}" | sed -E 's/:[^:@/]+(@sha256:[0-9a-f]+)$/\1/')
+    tmp=$(mktemp -d)
+    dest=$(mktemp -d)
+    if ! skopeo copy --override-arch=amd64 "docker://${inspect_ref}" "dir:${tmp}" >/dev/null 2>&1; then
+        rm -rf "${tmp}" "${dest}"
+        return 1
+    fi
+    while IFS= read -r digest; do
+        [[ -f "${tmp}/${digest}" ]] || continue
+        tar -xf "${tmp}/${digest}" -C "${dest}" --wildcards "${wildcards[@]}" 2>/dev/null || true
+    done < <(jq -r '.layers[].digest | split(":")[1]' "${tmp}/manifest.json" 2>/dev/null)
+    rm -rf "${tmp}"
+    printf '%s\n' "${dest}"
+}
+
+# Node version: extract the image's node binaries and read
+# the version string they embed. RHEL splits node into a small
+# /usr/bin/node<major> launcher and the real code in /usr/lib64/libnode.so,
+# so grep both. Callers treat an empty result as "use the other
+# version source" and warn.
+#
+# This reads the node baked into the image, not the nodejs RPM the image's
+# repos would install at build time. If builder.Containerfile dnf-installs
+# nodejs before `node --version` and the repos have moved past the image, the
+# builder fails loudly on its NODE_VERSION check and the fix is one headers
+# upload. A drift-proof option exists if that ever bites: extract
+# /etc/yum.repos.d with skopeo, resolve $basearch, and read the newest
+# nodejs<major> <version> from each enabled repo's repodata/primary.xml.gz
+# on the CDN.
 node_version_from_image() {
-    local image="$1"
-    local runner=podman
-    command -v podman >/dev/null 2>&1 || runner=docker
-    "${runner}" run --rm --entrypoint node "${image}" --version 2>/dev/null | tr -d '\n\r'
+    local image="$1" dest version
+    dest=$(image_extract_paths "${image}" '*usr/bin/node*' '*usr/lib64/libnode*') || return 1
+    [[ -n "${dest}" ]] || return 1
+    version=$(grep -haoE 'node-v[0-9]+\.[0-9]+\.[0-9]+' \
+        "${dest}"/usr/bin/node* "${dest}"/usr/lib64/libnode* 2>/dev/null \
+        | sed 's/^node-v//' | sort -uV | tail -n1)
+    rm -rf "${dest}"
+    [[ -n "${version}" ]] || return 1
+    printf 'v%s\n' "${version}"
 }
 
-container_runtime() {
-    if command -v podman >/dev/null 2>&1; then
-        echo podman
-    elif command -v docker >/dev/null 2>&1; then
-        echo docker
-    fi
-}
-
-# builder.Containerfile runs `dnf install nodejs` before `node --version` for headers.
-catalog_dnf_installs_nodejs_before_headers() {
-    local catalog_cf="$1"
-    awk '
-        /^RUN NODE_HEADERS_VERSION=/ { exit }
-        /dnf/ && /nodejs/ { found = 1 }
-        END { exit found ? 0 : 1 }
-    ' "${catalog_cf}"
-}
-
-nodejs_stream_major_from_image() {
-    local image="$1"
-    if [[ "${image}" =~ nodejs-([0-9]+) ]]; then
-        echo "${BASH_REMATCH[1]}"
-    fi
-}
-
-# Plain X.Y.Z of the newest nodejs RPM the image can install for that module stream.
-nodejs_rpm_version_in_image() {
-    local image="$1"
-    local major="$2"
-    local runner out
-    runner=$(container_runtime)
-    [[ -n "${runner}" && -n "${major}" ]] || return 0
-    out=$("${runner}" run --rm --user 0 --entrypoint bash "${image}" -lc \
-        "dnf module enable nodejs:${major} -y >/dev/null && dnf repoquery -q --latest-limit 1 nodejs" \
-        2>/dev/null) || return 0
-    printf '%s\n' "${out}" | python3 -c '
-import re
-import sys
-
-versions = set()
-for line in sys.stdin:
-    match = re.search(r"nodejs-(?:[0-9]+:)?([0-9]+\.[0-9]+\.[0-9]+)-", line)
-    if match:
-        versions.add(match.group(1))
-if not versions:
-    raise SystemExit(0)
-
-def sort_key(version):
-    return tuple(int(part) for part in version.split("."))
-
-print(max(versions, key=sort_key))
-'
-}
-
-# Newer of two Node versions (v-prefix optional). Empty input is ignored.
-newer_node_plain() {
-    local left="${1#v}"
-    local right="${2#v}"
-    if [[ -z "${left}" ]]; then
-        printf '%s\n' "${right}"
-        return 0
-    fi
-    if [[ -z "${right}" ]]; then
-        printf '%s\n' "${left}"
-        return 0
-    fi
-    printf '%s\n%s\n' "${left}" "${right}" | sort -V | tail -n1
-}
-
-# Headers version the catalog builder will see: image node, or a newer dnf nodejs RPM.
+# Headers version the catalog builder will see: the node baked into its
+# image (see node_version_from_image for the repo-drift caveat).
 catalog_headers_plain_version() {
-    local catalog_cf="$1"
     local image="$2"
-    local image_version="" rpm_version="" major=""
-    image_version=$(node_version_from_image "${image}") || true
-    image_version="${image_version#v}"
-    if catalog_dnf_installs_nodejs_before_headers "${catalog_cf}"; then
-        major=$(nodejs_stream_major_from_image "${image}")
-        rpm_version=$(nodejs_rpm_version_in_image "${image}" "${major}") || true
-        if [[ -n "${rpm_version}" ]]; then
-            log "plugin-catalog: dnf nodejs ${rpm_version} (image node ${image_version:-unknown})"
-        else
-            warn "plugin-catalog: could not repoquery nodejs in ${image}; using image node ${image_version:-unknown}"
-        fi
-    fi
-    newer_node_plain "${image_version}" "${rpm_version}"
+    local version
+    version=$(node_version_from_image "${image}") || true
+    printf '%s\n' "${version#v}"
 }
 
 ensure_node_headers_files() {
     local node_plain="$1"
+    local image="${2:-}"
     local headers_file=".nvm/releases/node-v${node_plain}-headers.tar.gz"
     local readme_file=".nvm/releases/README.adoc"
     local current_nvmrc=""
@@ -810,9 +869,10 @@ ensure_node_headers_files() {
             -o "${headers_file}"
     fi
     if [[ "${current_nvmrc}" != "${node_plain}" ]] \
-        || ! nvm_readme_documents_version "${readme_file}" "v${node_plain}"; then
+        || ! nvm_readme_documents_version "${readme_file}" "v${node_plain}" \
+        || ! nvm_readme_documents_image "${readme_file}" "${image}"; then
         echo "${node_plain}" > .nvmrc
-        update_nvm_releases_readme "${readme_file}" "v${node_plain}"
+        update_nvm_releases_readme "${readme_file}" "v${node_plain}" "${image}"
     fi
     remove_stale_header_tarballs "${headers_file}"
 }
@@ -820,25 +880,44 @@ ensure_node_headers_files() {
 update_nvm_releases_readme() {
     local readme="$1"
     local node_version="$2"
-    local today
-    today=$(date +%Y/%m/%d)
+    local image="${3:-}"
 
     [[ -f "${readme}" ]] || return 0
 
-    sed -i \
-        -e "s|^As of [0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9], this version is \`v[^']*\`|As of ${today}, this version is \`${node_version}\`|" \
-        -e "s|^The latest RPM is \`v[^']*\`\.|The latest RPM is \`${node_version}\`.|" \
+    # The version line carries no date: a dated line changes on every run and
+    # opens MRs/PRs that only move the date (catalog !1070). "As of the last
+    # commit" changes only when the version changes; the same sed migrates
+    # the legacy dated form on the first fixed run.
+    sed -i -E \
+        -e "s@^As of (the last commit|[0-9]{4}/[0-9]{2}/[0-9]{2}), this version is \`v[^\`]*\`@As of the last commit, this version is \`${node_version}\`@" \
+        -e "s|^The latest RPM is \`v[^\`]*\`\.|The latest RPM is \`${node_version}\`.|" \
         -e "s|^NODE_HEADERS_VERSION=v[0-9].*|NODE_HEADERS_VERSION=${node_version}|" \
         "${readme}"
     # Example `node --version` output in the first code block.
-    sed -i -E "s/^v[0-9]+\\.[0-9]+\\.[0-9]+$/$(printf '%s' "${node_version}")/" "${readme}"
+    sed -i -E "s/^v[0-9]+\\.[0-9]+\\.[0-9]+$/${node_version}/" "${readme}"
+    # Example podman run image tags follow the pinned builder FROM tag
+    # (digest stripped) so the README matches builder.Containerfile.
+    if [[ -n "${image}" ]]; then
+        sed -i -E "s|registry[.]access[.]redhat[.]com/ubi[0-9]+/nodejs-[0-9]+:[^ ]+|${image%%@*}|g" "${readme}"
+    fi
 }
 
 nvm_readme_documents_version() {
     local readme="$1"
     local node_version="$2"
     [[ -f "${readme}" ]] || return 1
-    grep -q "this version is \`${node_version}\`" "${readme}" 2>/dev/null
+    # The dated legacy form is always stale: it would rewrite on every run
+    # (catalog !1070), so only the dateless line counts as documenting the
+    # version. This is also what migrates a dated README on the first run.
+    grep -q "As of the last commit, this version is \`${node_version}\`" "${readme}" 2>/dev/null
+}
+
+nvm_readme_documents_image() {
+    local readme="$1"
+    local image="${2:-}"
+    [[ -n "${image}" ]] || return 0
+    [[ -f "${readme}" ]] || return 1
+    grep -qF "${image%%@*}" "${readme}" 2>/dev/null
 }
 
 update_rhdh_node_headers() {
@@ -858,12 +937,12 @@ update_rhdh_node_headers() {
 
     log "Node headers: checking node version from ${image##*/}"
     if [[ ${DRY_RUN} -eq 1 ]]; then
-        echo "  dry-run: podman/docker run ${image} --version; refresh .nvm/releases, .nvmrc, README.adoc if changed"
+        echo "  dry-run: read the node version from ${image}; refresh .nvm/releases, .nvmrc, README.adoc if changed"
         return 0
     fi
 
     if ! command -v podman >/dev/null 2>&1 && ! command -v docker >/dev/null 2>&1; then
-        warn "Node headers: podman or docker required; skipping"
+        status_fail "rhdh" "${branch}" node_headers "Node headers: podman or docker required; skipping"
         return 0
     fi
 
@@ -872,7 +951,11 @@ update_rhdh_node_headers() {
     local node_version node_version_plain headers_file readme_file current_nvmrc old
     node_version=$(node_version_from_image "${image}") || true
     if [[ -z "${node_version}" ]]; then
-        warn "Node headers: could not read node version from ${image}"
+        # Cannot determine is not stale: a CI container-runtime outage must not
+        # autoclose otherwise-complete PRs. node_version_from_image already
+        # warned with the runtime's stderr; downstream CI still checks headers
+        # against the base image, so skipping here is safe (RHIDP-18915).
+        warn "Node headers: cannot determine node version in ${image}; skipping check"
         popd >/dev/null
         return 0
     fi
@@ -884,7 +967,8 @@ update_rhdh_node_headers() {
     [[ -f .nvmrc ]] && current_nvmrc=$(tr -d '\n\r' < .nvmrc)
 
     if [[ -f "${headers_file}" && "${current_nvmrc}" == "${node_version_plain}" ]] \
-        && nvm_readme_documents_version "${readme_file}" "${node_version}"; then
+        && nvm_readme_documents_version "${readme_file}" "${node_version}" \
+        && nvm_readme_documents_image "${readme_file}" "${image}"; then
         log "Node headers: already up to date (${node_version})"
         popd >/dev/null
         return 0
@@ -895,7 +979,7 @@ update_rhdh_node_headers() {
     curl -fsSL "https://nodejs.org/dist/${node_version}/node-${node_version}-headers.tar.gz" \
         -o "${headers_file}"
     echo "${node_version_plain}" > .nvmrc
-    update_nvm_releases_readme "${readme_file}" "${node_version}"
+    update_nvm_releases_readme "${readme_file}" "${node_version}" "${image}"
 
     for old in .nvm/releases/node-v*-headers.tar.gz; do
         [[ -e "${old}" && "${old}" != "${headers_file}" ]] || continue
@@ -940,6 +1024,18 @@ rewrite_catalog_additional_tags() {
     local catalog_cf="$1"
     local node_plain="$2"
     sed -i -E "s/node-v[0-9]+\\.[0-9]+\\.[0-9]+/node-v${node_plain}/" "${catalog_cf}"
+}
+
+# Align the builder.Containerfile NODE_VERSION ENV with the headers version.
+# The build fails early when the pin disagrees with the image's nodejs
+# ("Base image includes nodejs X but we need Y"), so a catalog node update
+# that bumps FROM, .nvmrc, and the headers tarball but leaves this ENV stale
+# breaks every later MR that touches builder.Containerfile — including the
+# weekly yarn bump's yarn_version pin (MR 1056, note 25705688).
+rewrite_catalog_node_version_env() {
+    local catalog_cf="$1"
+    local node_plain="$2"
+    sed -i -E "s/(^[[:space:]]*NODE_VERSION=\")v[0-9]+\\.[0-9]+\\.[0-9]+(\")/\\1v${node_plain}\\2/" "${catalog_cf}"
 }
 
 # Increment LABEL release="N" and the matching X.Y-N token in konflux.additional-tags.
@@ -1128,7 +1224,7 @@ update_plugin_catalog_node() {
         "${catalog_cf}"
 
     if ! command -v podman >/dev/null 2>&1 && ! command -v docker >/dev/null 2>&1; then
-        warn "plugin-catalog: podman or docker required to resolve node headers; skipping"
+        status_fail "rhdh-plugin-catalog" "${git_branch}" catalog_node "plugin-catalog: podman or docker required to resolve node headers"
         popd >/dev/null
         return 0
     fi
@@ -1148,7 +1244,7 @@ update_plugin_catalog_node() {
 
     node_plain=$(catalog_headers_plain_version "${catalog_cf}" "${catalog_image}")
     if [[ -z "${node_plain}" ]]; then
-        warn "plugin-catalog: could not resolve a Node headers version from ${catalog_image}"
+        status_fail "rhdh-plugin-catalog" "${git_branch}" catalog_node "plugin-catalog: could not resolve a Node headers version from ${catalog_image}"
         # Header resolution can fail after pin_catalog_builder_from already rewrote
         # builder.Containerfile. Commit that rewrite so weekly can open a GitLab MR
         # and the next branch checkout is not blocked by a dirty tree.
@@ -1158,7 +1254,9 @@ update_plugin_catalog_node() {
     fi
 
     if [[ -n "${rhdh_src}" && -n "${rhdh_plain}" ]]; then
-        if [[ "$(newer_node_plain "${rhdh_plain}" "${node_plain}")" == "${rhdh_plain}" ]]; then
+        local newest_plain
+        newest_plain=$(printf '%s\n%s\n' "${node_plain}" "${rhdh_plain}" | sort -V | tail -n1)
+        if [[ "${newest_plain}" == "${rhdh_plain}" ]]; then
             copy_nvm_tree "${rhdh_src}" "${repo_dir}"
             node_plain="${rhdh_plain}"
         else
@@ -1170,8 +1268,9 @@ update_plugin_catalog_node() {
         fi
     fi
 
-    ensure_node_headers_files "${node_plain}"
+    ensure_node_headers_files "${node_plain}" "${catalog_image}"
     rewrite_catalog_additional_tags "${catalog_cf}" "${node_plain}"
+    rewrite_catalog_node_version_env "${catalog_cf}" "${node_plain}"
     headers_file=".nvm/releases/node-v${node_plain}-headers.tar.gz"
     commit_catalog_builder_paths "${git_branch}" "chore: pin catalog builder to Node v${node_plain}" \
         "${catalog_cf}" .nvmrc "${headers_file}" .nvm/releases/README.adoc
@@ -1186,7 +1285,7 @@ update_overlays_node_version() {
 
     [[ -f "${versions}" ]] || return 0
     if [[ -z "${node_plain}" ]]; then
-        warn "overlays: no Node version from rhdh/.nvmrc; skipping versions.json"
+        status_fail "rhdh-plugin-export-overlays" "${git_branch}" overlays "overlays: no Node version from rhdh/.nvmrc; skipping versions.json"
         return 0
     fi
 
@@ -1219,16 +1318,27 @@ operator_go_toolset_image() {
         | head -1 | awk '{print $2}'
 }
 
-# Operator aligns go.mod on main only. Must-gather is Go from release-2.* onward
-# (and main); release-1.* still builds with the Rust websocat stage.
+# Scope is per repo, not per directive: the operator carries a go-toolset image
+# on every branch (main and release-*), must-gather from release-2.* onward
+# (release-1.* still builds with the Rust websocat stage and has no Go module).
+# Which directive may move is decided by go_directive_bump_allowed.
 go_mod_update_applies() {
     local kind="$1"
     local branch="$2"
     case "${kind}" in
-        rhdh-operator) [[ "${branch}" == "main" ]] ;;
+        rhdh-operator) [[ "${branch}" == "main" || "${branch}" == release-* ]] ;;
         rhdh-must-gather) [[ "${branch}" == "main" || "${branch}" == release-2.* ]] ;;
         *) return 1 ;;
     esac
+}
+
+# The go directive is raised on main only. On a release branch it is that
+# branch's declared compatibility surface, it is a hard floor for every
+# consumer building the branch, and it selects the GODEBUG defaults compiled
+# into the binary. Only a security fix that cannot land without it may raise it
+# there, as Renovate's own PR — never as part of base-image maintenance.
+go_directive_bump_allowed() {
+    [[ "${1:-}" == "main" ]]
 }
 
 go_mod_containerfile_rel() {
@@ -1242,13 +1352,31 @@ go_mod_containerfile_rel() {
     esac
 }
 
-# $1 language version (1.26.0), $2 full toolchain (1.26.7), $3/$4 are 0 or 1.
-# Inserts a toolchain line when go.mod has none (must-gather). Never called to downgrade.
+# Print the godebug default token for a declared go version: 1.27.0 -> go1.27.
+# Empty when the operand is not a go version, so callers can skip the edit.
+go_mod_godebug_default() {
+    local major minor _
+    IFS=. read -r major minor _ <<< "${1#go}"
+    if [[ -z "${major}" || -z "${minor}" ]]; then
+        return 0
+    fi
+    echo "go${major}.${minor}"
+}
+
+# Print the current `godebug default=` token (for example go1.26), or nothing.
+go_mod_godebug_pin() {
+    sed -n -E 's/^godebug .*default=([^[:space:]]+).*/\1/p' go.mod 2>/dev/null | head -1
+}
+
+# $1 language version (1.26.0), $2 full toolchain (1.26.7), $3/$4/$5 are 0 or 1.
+# Inserts a toolchain line when go.mod has none (must-gather) and a godebug pin
+# when there is none (main). Never called to downgrade.
 write_go_mod_versions() {
     local go_lang="$1"
     local go_full="$2"
     local bump_go="$3"
     local bump_toolchain="$4"
+    local bump_godebug="${5:-0}"
     if [[ ${bump_go} -eq 1 ]]; then
         sed -i -e "s/^go .*/go ${go_lang}/" go.mod
     fi
@@ -1259,14 +1387,35 @@ write_go_mod_versions() {
             sed -i -e "/^go /a toolchain go${go_full}" go.mod
         fi
     fi
+    if [[ ${bump_godebug} -eq 1 ]]; then
+        local pin
+        pin=$(go_mod_godebug_default "${go_lang}")
+        if [[ -n "${pin}" ]]; then
+            if grep -qE '^godebug .*default=[^[:space:]]+' go.mod; then
+                sed -i -E "s/^(godebug .*)default=[^[:space:]]+/\1default=${pin}/" go.mod
+            elif grep -qE '^toolchain ' go.mod; then
+                sed -i -e "/^toolchain /a godebug default=${pin}" go.mod
+            else
+                sed -i -e "/^go /a godebug default=${pin}" go.mod
+            fi
+        fi
+    fi
 }
 
 go_version_from_toolset_image() {
-    local image="$1"
-    local runner=podman
-    command -v podman >/dev/null 2>&1 || runner=docker
-    "${runner}" run --rm --entrypoint go "${image}" version 2>/dev/null \
-        | awk '{print $3}' | sed 's/^go//'
+    local image="$1" env_version
+    # Prefer image config Env: go-toolset images carry VERSION=<go X.Y.Z>.
+    # skopeo rejects tag@digest refs ("both a tag and digest are currently
+    # not supported"), and FROM lines carry digests; normalize to the
+    # digest-only ref (RHIDP-18915).
+    local inspect_ref
+    inspect_ref=$(printf '%s' "${image}" | sed -E 's/:[^:@/]+(@sha256:[0-9a-f]+)$/\1/')
+    env_version=$(skopeo inspect --no-tags "docker://${inspect_ref}" 2>/dev/null \
+        | jq -r '.Env[]? | select(startswith("VERSION="))' 2>/dev/null \
+        | sed -r -e "s/VERSION=//")
+    if [[ "${env_version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        printf '%s\n' "${env_version}"
+    fi
 }
 
 go_mod_language_version() {
@@ -1279,9 +1428,106 @@ go_mod_language_version() {
 # Return 0 if version $1 is greater than or equal to version $2.
 # Accepts optional "go" prefix. Empty operands are not greater-or-equal.
 go_version_gte() {
-    local left="${1#go}" right="${2#go}"
+    local left="${1#go}" right="${2#go}" newest
     [[ -n "${left}" && -n "${right}" ]] || return 1
-    [[ "$(printf '%s\n%s\n' "${left}" "${right}" | sort -V | tail -n1)" == "${left}" ]]
+    newest=$(printf '%s\n%s\n' "${left}" "${right}" | sort -V | tail -n1)
+    [[ "${newest}" == "${left}" ]]
+}
+
+# Normalize a Go version or pin ("1.26.4", "go1.26", "1.26") to "X.Y".
+# Empty output when the operand is not a go version.
+go_version_minor_line() {
+    local v="${1#go}" major minor _
+    [[ -n "${v}" ]] || return 0
+    IFS=. read -r major minor _ <<< "${v}"
+    [[ -n "${major}" && -n "${minor}" ]] || return 0
+    echo "${major}.${minor}"
+}
+
+# The repo's declared Go line from Renovate constraints.go ("1.26"), or empty
+# when .github/renovate.json has no pin. Run inside the repo directory.
+go_mod_renovate_go_line() {
+    jq -r '.constraints.go // empty' .github/renovate.json 2>/dev/null
+}
+
+# Set the Renovate constraints.go pin to "X.Y" in .github/renovate.json.
+# Run inside the repo directory; main only (go-version-policy.md TL;DR:
+# Renovate reads the pin from the default branch only).
+write_renovate_go_pin() {
+    local tmp
+    tmp=$(mktemp)
+    jq --arg go "$1" '.constraints.go = $go' .github/renovate.json > "${tmp}" \
+        && mv "${tmp}" .github/renovate.json
+}
+
+# Extract the go-toolset image's GOROOT via image_extract_paths: untar
+# usr/lib/golang and hand the tree to go mod tidy, which runs it natively
+# (see the header note). Prints the extracted root directory on success; the
+# caller owns cleanup.
+go_toolchain_root_from_image() {
+    local image="$1" dest
+    # RHEL go-toolset installs the toolchain under /usr/lib/golang
+    dest=$(image_extract_paths "${image}" '*usr/lib/golang*') || return 1
+    [[ -n "${dest}" ]] || return 1
+    if [[ ! -x "${dest}/usr/lib/golang/bin/go" ]]; then
+        rm -rf "${dest}"
+        return 1
+    fi
+    printf '%s\n' "${dest}"
+}
+
+# Run `go mod tidy` with the toolset image's Go, so go.mod and go.sum agree
+# after a directive edit. The toolset is extracted and run natively (see
+# the header note). Returns non-zero when tidy cannot run; the caller then
+# restores go.mod / go.sum instead of committing an untidied module.
+go_mod_tidy() {
+    # go mod tidy with cold caches downloads the whole module graph, so one
+    # transient proxy error (proxy.golang.org stream errors on large zips)
+    # must not cost the component its bump: retry, and keep the output for
+    # the job log when every attempt fails (RHIDP-18915).
+    local image="$1"
+    local repo_dir="$2"
+    local attempt tidy_log
+    for attempt in 1 2 3; do
+        tidy_log=$(mktemp)
+        if go_mod_tidy_once "${image}" "${repo_dir}" > "${tidy_log}" 2>&1; then
+            rm -f "${tidy_log}"
+            return 0
+        fi
+        if [[ ${attempt} -lt 3 ]]; then
+            log "Go toolchain: go mod tidy failed (attempt ${attempt}); retrying after 10s"
+            sed -e 's/^/    /' "${tidy_log}" | tail -n 3
+            rm -f "${tidy_log}"
+            sleep 10
+        else
+            log "Go toolchain: go mod tidy failed after ${attempt} attempts; last output:"
+            sed -e 's/^/    /' "${tidy_log}" | head -n 20
+            rm -f "${tidy_log}"
+            return 1
+        fi
+    done
+}
+
+go_mod_tidy_once() {
+    local image="$1"
+    local repo_dir="$2"
+    local extract_root
+    extract_root=$(go_toolchain_root_from_image "${image}") || extract_root=""
+    if [[ -n "${extract_root}" ]]; then
+        local goroot="${extract_root}/usr/lib/golang"
+        # GOTOOLCHAIN=local: never download another toolchain; go.mod already
+        # pins this image's version. Caches stay under /tmp, and the invoking
+        # uid keeps the checkout's ownership (no userns mapping needed).
+        if ( cd "${repo_dir}" && \
+             GOROOT="${goroot}" GOTOOLCHAIN=local HOME=/tmp \
+             GOCACHE=/tmp/go-cache GOPATH=/tmp/go-pkg \
+             "${goroot}/bin/go" mod tidy ); then
+            rm -rf "${extract_root}"
+            return 0
+        fi
+        rm -rf "${extract_root}"
+    fi
+    return 1
 }
 
 update_operator_go_mod() {
@@ -1291,11 +1537,7 @@ update_operator_go_mod() {
     local dockerfile
 
     if ! go_mod_update_applies "${kind}" "${branch}"; then
-        if [[ "${kind}" == "rhdh-must-gather" ]]; then
-            log "Go toolchain: skipping go.mod update on ${branch} (must-gather golang is release-2.* and main)"
-        else
-            log "Go toolchain: skipping go.mod update on ${branch} (main only)"
-        fi
+        log "Go toolchain: skipping go.mod update on ${branch} (no Go module on this branch)"
         return 0
     fi
 
@@ -1310,12 +1552,13 @@ update_operator_go_mod() {
 
     log "Go toolchain: checking version from ${image##*/}"
     if [[ ${DRY_RUN} -eq 1 ]]; then
-        echo "  dry-run: align go.mod with go version from ${image}"
+        echo "  dry-run: align go.mod toolchain (and the go directive on main) with go version from ${image}"
         return 0
     fi
 
-    if ! command -v podman >/dev/null 2>&1 && ! command -v docker >/dev/null 2>&1; then
-        warn "Go toolchain: podman or docker required; skipping go.mod update"
+    if ! command -v podman >/dev/null 2>&1 && ! command -v docker >/dev/null 2>&1 \
+        && ! command -v skopeo >/dev/null 2>&1; then
+        status_fail "${kind}" "${branch}" go "Go toolchain: podman, docker or skopeo required; skipping go.mod update"
         return 0
     fi
 
@@ -1324,27 +1567,60 @@ update_operator_go_mod() {
     local go_full go_lang current_toolchain
     go_full=$(go_version_from_toolset_image "${image}") || true
     if [[ -z "${go_full}" ]]; then
-        warn "Go toolchain: could not read go version from ${image}"
+        status_fail "${kind}" "${branch}" go "Go toolchain: could not read go version from ${image}"
         popd >/dev/null
         return 0
     fi
 
     go_lang=$(go_mod_language_version "${go_full}")
     current_toolchain=$(grep -E '^toolchain ' go.mod 2>/dev/null | awk '{print $2}' || true)
-    local current_go current_plain bump_go=0 bump_toolchain=0
+    local current_go current_plain bump_go=0 bump_toolchain=0 bump_godebug=0
     current_go=$(grep -E '^go ' go.mod 2>/dev/null | awk '{print $2}' || true)
     current_plain="${current_toolchain#go}"
 
-    # Never lower go.mod to match an older toolset image. A newer toolchain
-    # (for example from Renovate) is valid in Konflux local-toolchain mode.
-    if [[ -z "${current_go}" ]] || ! go_version_gte "${current_go}" "${go_lang}"; then
-        bump_go=1
+    # Two rules (rhdh-operator docs/go-version-policy.md):
+    # 1. main — the go-toolset image is the source of truth: go, toolchain,
+    #    godebug and the renovate pin are all derived from it, in one commit.
+    # 2. release-* — only the toolchain directive is updated, aligned with the
+    #    go version that ships with the go-toolset image; go, godebug and the
+    #    pin are never touched.
+    # Never lower go.mod to match an older image.
+    local expected_go="${current_go}"
+    if go_directive_bump_allowed "${branch}"; then
+        if [[ -z "${current_go}" ]] || ! go_version_gte "${current_go}" "${go_lang}"; then
+            bump_go=1
+            expected_go="${go_lang}"
+        fi
+    elif [[ -n "${current_go}" ]] && ! go_version_gte "${current_go}" "${go_lang}"; then
+        log "Go toolchain: keeping go ${current_go} on ${branch}"
     fi
+
+    # The toolchain directive must align with the version of Go that ships
+    # with the go-toolset image; on both main and release-* branches, it
+    # aligns to the go-toolset image.
     if [[ -z "${current_plain}" ]] || ! go_version_gte "${current_plain}" "${go_full}"; then
         bump_toolchain=1
     fi
 
-    if [[ ${bump_go} -eq 0 && ${bump_toolchain} -eq 0 ]]; then
+    # main only: the renovate pin and godebug follow the go directive.
+    local bump_pin=0
+    if go_directive_bump_allowed "${branch}" && [[ -f .github/renovate.json ]]; then
+        local wanted_line
+        wanted_line=$(go_version_minor_line "${expected_go}")
+        if [[ -n "${wanted_line}" ]] \
+            && "${wanted_line}" != "$(go_version_minor_line "$(go_mod_renovate_go_line)")"; then
+            bump_pin=1
+        fi
+    fi
+    if go_directive_bump_allowed "${branch}"; then
+        local wanted_pin
+        wanted_pin=$(go_mod_godebug_default "${expected_go}")
+        if [[ -n "${wanted_pin}" && "$(go_mod_godebug_pin)" != "${wanted_pin}" ]]; then
+            bump_godebug=1
+        fi
+    fi
+
+    if [[ ${bump_go} -eq 0 && ${bump_toolchain} -eq 0 && ${bump_godebug} -eq 0 && ${bump_pin} -eq 0 ]]; then
         if [[ "${current_plain}" == "${go_full}" ]]; then
             log "Go toolchain: already aligned with go${go_full}"
         else
@@ -1354,10 +1630,53 @@ update_operator_go_mod() {
         return 0
     fi
 
-    log "Go toolchain: updating go.mod to go ${go_lang} / toolchain go${go_full} (forward only)"
-    write_go_mod_versions "${go_lang}" "${go_full}" "${bump_go}" "${bump_toolchain}"
+    local changes=""
+    if [[ ${bump_go} -eq 1 ]]; then
+        changes="${changes} go ${go_lang}"
+    fi
+    if [[ ${bump_toolchain} -eq 1 ]]; then
+        changes="${changes} toolchain go${go_full}"
+    fi
+    if [[ ${bump_godebug} -eq 1 ]]; then
+        changes="${changes} godebug default=$(go_mod_godebug_default "${expected_go}")"
+    fi
+    if [[ ${bump_pin} -eq 1 ]]; then
+        changes="${changes} renovate constraints.go $(go_version_minor_line "${expected_go}")"
+    fi
+    log "Go toolchain: updating go.mod (${changes# }) (forward only)"
+    write_go_mod_versions "${go_lang}" "${go_full}" "${bump_go}" "${bump_toolchain}" "${bump_godebug}"
+    if [[ ${bump_pin} -eq 1 ]]; then
+        write_renovate_go_pin "$(go_version_minor_line "${expected_go}")"
+    fi
 
-    commit_push_paths "${branch}" "chore: align go.mod with ${image%%:*} go${go_full} [skip-build]" go.mod
+    # go.mod and go.sum must agree after a directive edit, so tidy before the
+    # commit and refuse to push a module that could not be tidied.
+    if ! go_mod_tidy "${image}" "${repo_dir}"; then
+        log "Go toolchain: go mod tidy failed; restoring go.mod / go.sum"
+        git checkout -- go.mod go.sum .github/renovate.json 2>/dev/null || true
+        status_fail "${kind}" "${branch}" go "Go toolchain: go mod tidy failed after editing go.mod"
+        popd >/dev/null
+        return 0
+    fi
+
+    # tidy also rewrites the go directive when a module in the graph declares a
+    # higher language version. That is a deliberate decision, never a side
+    # effect: restore and report instead of silently moving the floor.
+    local post_go
+    post_go=$(grep -E '^go ' go.mod 2>/dev/null | awk '{print $2}' || true)
+    if [[ -n "${expected_go}" && "${post_go}" != "${expected_go}" ]]; then
+        log "Go toolchain: go mod tidy moved the go directive to ${post_go}; restoring go.mod / go.sum"
+        git checkout -- go.mod go.sum .github/renovate.json 2>/dev/null || true
+        status_fail "${kind}" "${branch}" go "Go toolchain: go mod tidy changed the go directive from ${expected_go} to ${post_go}"
+        popd >/dev/null
+        return 0
+    fi
+
+    local -a mod_paths=(go.mod go.sum)
+    if [[ ${bump_pin} -eq 1 ]]; then
+        mod_paths+=(.github/renovate.json)
+    fi
+    commit_push_paths "${branch}" "chore: align go.mod with ${image%%:*} go${go_full} [skip-build]" "${mod_paths[@]}"
     popd >/dev/null
 }
 
@@ -1413,6 +1732,7 @@ while [[ $# -gt 0 ]]; do
         -b|--branch) BRANCH="$2"; shift 2 ;;
         --update-base-images-script) UPDATE_BASE_IMAGES_SCRIPT="$2"; shift 2 ;;
         --rpm-lockfile-prototype) RPM_LOCKFILE_PROTOTYPE="$2"; shift 2 ;;
+        --status-file) STATUS_FILE="$2"; shift 2 ;;
         --parent-dir)
             discover_repos_in_parent "$2"
             shift 2
@@ -1519,6 +1839,7 @@ declare -A SEEN_KIND=()
 for repo_dir in "${REPO_DIRS[@]}"; do
     repo_dir=$(cd "${repo_dir}" && pwd)
     kind=$(detect_repo_kind "${repo_dir}")
+    CURRENT_KIND="${kind}"
     [[ "${kind}" != "unknown" ]] || die "${repo_dir}: cannot detect repo type (rhdh, rhdh-operator, rhdh-must-gather, rhdh-plugin-catalog, or rhdh-plugin-export-overlays)"
     if [[ -n "${SEEN_KIND[${kind}]:-}" ]]; then
         warn "Skipping duplicate ${kind} repo: ${repo_dir}"
@@ -1569,3 +1890,11 @@ for repo_dir in "${REPO_DIRS[@]}"; do
 done
 
 log "Done. Review open PRs for base image, RPM lockfile, node header, catalog builder, overlays, and go.mod updates."
+
+# RHIDP-18915: a failed RPM lock / node header / go resolution used to leave the
+# base-image bump in place, so the caller opened an incomplete PR. Exit non-zero
+# so callers stop trusting the branch, and keep the reason in --status-file.
+if [[ ${FAILURES} -gt 0 ]]; then
+    echo "[ERROR] ${FAILURES} component update(s) failed; see warnings above (RHIDP-18915)" >&2
+    exit 1
+fi
