@@ -14,17 +14,17 @@ uv run scripts/setup.py --json
 Use its boolean capability fields. `token_file_found` and `token_file_status`
 say whether Greenhopper REST can run. The JSON never includes file contents.
 
-**The smoke check outranks `acli auth status`.** With API-token authentication
-`acli auth status` reports unauthorized while the session works perfectly well.
-Confirm with a real call before believing it:
+**Bare `acli auth status` reads the wrong scope.** It reports only the OAuth
+login, which an `api_token` session never uses, so it says unauthorized while
+the session works perfectly well. Check the scope that matches the credential:
 
 ```bash
-acli jira project list --recent 1
+acli jira auth status
 ```
 
-If that succeeds, the session is good and the `auth status` line is a false
-negative — ignore it. Do not send the user to setup on the strength of
-`auth status` alone.
+`✓ Authenticated (api_token)` settles it; a real call (`acli jira project
+list --recent 1`) settles any remaining doubt. Do not send the user to setup
+on the strength of bare `auth status` alone.
 
 ## Adapter decision table
 
@@ -55,7 +55,7 @@ read the values from `fields.customFields`, not as top-level `customfield_*` key
 | Issue create with priority/components | Host adapter (`createJiraIssue`) | `acli create` rejects `--priority` and `--component` |
 | Custom field write (Story Points, Size, Team, Release Note Type) | Host adapter `fields` dict | `acli` requires a REST fallback call for every custom field |
 | Remote link / PR web-link attachment | Host adapter (`createJiraIssueRemoteIssueLink`, via `discover` + `executeWrite`) | `acli` has no equivalent |
-| Comment with role/group visibility restriction | Host adapter (`addOrEditJiraIssueComment`, `commentVisibility`) | `acli` has no visibility control; see the note below the table |
+| Comment with role/group visibility restriction | Host adapter (`addOrEditJiraIssueComment`, `commentVisibility`) | `acli` and `jira` have no Security Level control; `jira --internal` is JSM-only and leaves RH software projects public |
 | Worklog | Host adapter (`addOrEditJiraIssueWorklog`, via `discover` + `executeWrite`) | `acli` has no worklog commands |
 | Single-issue transition | `acli` (status name accepted directly) | `transitionJiraIssue` accepts `transitionId` or `transitionName`, but the name is the transition's, not the target status — so a `listJiraIssueTransitions` lookup is usually still needed |
 | Batch transition by JQL | `acli --jql ... --yes` | Host adapter has no batch capability |
@@ -103,7 +103,7 @@ Greenhopper only; `acli` and host adapter branches still run. After setup comple
 
 | Symptom | Interpretation |
 |---|---|
-| `acli auth status` says unauthorized but the smoke check succeeds | False negative — ignore it |
+| `acli auth status` says unauthorized but `acli jira auth status` or the smoke check succeeds | Bare `auth status` reads OAuth state only — false negative for `api_token` sessions; ignore it |
 | Host REST/GraphQL/MCP adapter unavailable | Name `/setup-rhdh-skills atlassian-mcp`; `acli` branches still work |
 | Token file missing or unreadable | Skip Greenhopper; reconstruct. Do not chmod the file world-readable |
 | 429 response | Wait briefly and retry once; this is not a setup failure |

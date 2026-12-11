@@ -33,7 +33,8 @@ someone" is the second workflow, not a new conversation.
 ## Every change is an external write
 
 Invoke `/mutation-gate` and follow it, then read back the fields you claimed
-to set.
+to set. The read-back is the evidence, not the tool's success line: a write
+can report success and leave the field unchanged.
 
 When another skill hands over a **caller-finalized** comment body and reports
 that the user approved that exact body through `/mutation-gate`, use those bytes

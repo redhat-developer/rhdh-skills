@@ -177,6 +177,14 @@ acli jira workitem comment update --key RHIDP-123 --id 12345 --body "Updated fin
 acli jira workitem comment delete --key RHIDP-123 --id 12345
 ```
 
+> ⚠️ **Restricted comments:** Neither `jira issue comment add --internal` nor
+> `acli jira workitem comment create` sets a Security Level on RHIDP/RHDHPLAN/RHDHBUGS.
+> For employee-only comments use the host adapter (`addOrEditJiraIssueComment` +
+> `commentVisibility`) or REST `visibility`/`security` — see the decision table in
+> [auth.md](auth.md) and [fields.md](fields.md) (Security Level). Verify with
+> `comment list --json` that `visibility` is present; an unrestricted comment reads
+> back with no `visibility`.
+
 ### Links
 
 ```bash
