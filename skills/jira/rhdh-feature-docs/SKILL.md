@@ -43,9 +43,11 @@ Use this skill when:
 
 2. **Jira Authentication**
    - Create API token: https://id.atlassian.com/manage-profile/security/api-tokens
-   - Authenticate acli:
+   - Authenticate acli (`--token` reads the token from stdin — it does not prompt).
+     Have the user run this in a real terminal and paste the token at the silent
+     `read` prompt:
      ```bash
-     acli jira auth login --site redhat.atlassian.net --email <your-email> --token
+     read -rs TOKEN && printf '%s' "$TOKEN" | acli jira auth login --site redhat.atlassian.net --email <your-email> --token; unset TOKEN
      ```
    - Verify: `acli jira project list --recent 1`
 
