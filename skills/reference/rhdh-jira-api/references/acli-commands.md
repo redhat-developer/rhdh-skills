@@ -288,6 +288,14 @@ via `--description-file`. For **RHDHBUGS Bug** create, embed the same ADF object
 `description` field and use `--from-json` alone (Affects Version must be in that file). Do not
 invent ADF from Markdown. When reading, `--json` returns ADF too — don't try to round-trip it.
 
+The converter emits real ADF table nodes for `||Header||` / `|cell|` wiki tables and tolerates
+one level of balanced `{...}` inside a `{{...}}` monospace span. Anything it does not recognize
+passes through as literal text with exit code 0 — the JSON looks valid either way, so read the
+created issue back and check the rendered description before treating delivery as done. Both
+of those pass-through defects shipped unnoticed before read-back verification caught them
+(RHDHBUGS-4209: tables collapsed into one paragraph of raw pipes; nested braces truncated the
+mono span).
+
 ## Custom Fields and `--enrich`
 
 **Critical:** Both `search --json` and `view KEY --json` (without `--fields "*all"`) return only basic fields: assignee, issuetype, priority, status, summary. Custom fields (story_points, team, sprint, size) are NOT included.
