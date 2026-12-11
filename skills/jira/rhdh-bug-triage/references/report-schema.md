@@ -269,7 +269,15 @@ time and calls went; it never measures correctness. Structure, top to bottom:
 - With `recordSource: packets-only`, the Jira receipt carries the issue key,
   verdict, verification and estimate from the packet. When a Chai (or other
   harness) sidecar is present, the receipt produces the same sanitized
-  schemaVersion 5 fields as a measured session-backed receipt. Supported
+  schemaVersion 5 fields as a measured session-backed receipt. With no
+  sidecar nothing was measured, so the sanitized receipt omits the skills
+  block entirely rather than publishing default zero counters, and
+  `expectedButNotSeen` never appears on an attachment — both stay in the
+  local full receipt under `01-triage/audit/metrics/<KEY>.json`.
+  `skillRevision` is read from the checkout's `.git`, found by walking up
+  from the scripts to the repository root, and an explicit
+  `RHDH_BUG_TRIAGE_SKILL_REVISION` (a 40-character sha) wins for runs
+  from installed copies with no `.git` beside them. Supported
   sidecar locations (first found wins):
   - `01-triage/audit/metrics/<KEY>.chai.json` — per-key; accepts a direct
     blob or a keyed entry.

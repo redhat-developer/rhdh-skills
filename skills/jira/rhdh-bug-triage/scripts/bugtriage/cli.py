@@ -586,13 +586,16 @@ def command_verify(args: argparse.Namespace) -> int:
 
 
 def command_metrics(args: argparse.Namespace) -> int:
-    from .metrics import attach_receipts, harvest_run
+    from .metrics import attach_receipts, harvest_run, record_attachment
 
     rollup = (
         {}
         if args.attach_only
         else harvest_run(run_root=args.run, db_path=args.db or "", packets_only=args.packets_only)
     )
+    recorded = []
+    if args.record_attachment:
+        recorded = record_attachment(args.run, args.record_attachment)
     attached = []
     if args.attach or args.attach_only:
         attached = attach_receipts(
@@ -603,7 +606,7 @@ def command_metrics(args: argparse.Namespace) -> int:
             keys=args.key or None,
         )
     if args.json:
-        print(json.dumps({"rollup": rollup, "attached": attached}, indent=2))
+        print(json.dumps({"rollup": rollup, "attached": attached, "recorded": recorded}, indent=2))
     else:
         errors = rollup.get("errors") or []
         if not args.attach_only:
@@ -611,8 +614,19 @@ def command_metrics(args: argparse.Namespace) -> int:
                 f"harvested {rollup.get('bugs', 0)} bugs into 01-triage/audit/metrics/"
                 f" ({len(errors)} errors)"
             )
+            unmeasured = rollup.get("unmeasured") or []
+            if unmeasured:
+                print(
+                    f"  no measurements captured for {', '.join(unmeasured)}"
+                    " (no harness sidecar: timing, turns, tool calls and tokens stay null)"
+                )
         for entry in errors:
             print(f"  {entry.get('key')}: {entry.get('error')}")
+        for entry in recorded:
+            print(
+                f"  recorded {entry.get('key')} attachment {entry.get('remoteName')}"
+                " as verified (host upload)"
+            )
         for entry in attached:
             if entry.get("error"):
                 print(f"  attach {entry.get('key')}: {entry.get('error')}")
@@ -976,7 +990,16 @@ def build_parser() -> argparse.ArgumentParser:
     metrics_parser.add_argument(
         "--packets-only",
         action="store_true",
-        help="use this run’s triage packets without reading a harness store",
+        help="use this run's triage packets without reading a harness store",
+    )
+    metrics_parser.add_argument(
+        "--record-attachment",
+        action="append",
+        metavar="KEY=FILENAME",
+        help=(
+            "record a host-delivered receipt attachment as verified "
+            "(FILENAME is the name Jira reports, no credentials needed)"
+        ),
     )
     metrics_parser.add_argument("--json", action="store_true")
     upload = metrics_parser.add_mutually_exclusive_group()
