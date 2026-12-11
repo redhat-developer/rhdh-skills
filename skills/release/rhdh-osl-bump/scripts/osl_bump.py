@@ -15,7 +15,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, NoReturn
+from typing import Any, Iterable, NoReturn
 
 SEMVER = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 SKILL_DIR = Path(__file__).resolve().parent.parent
@@ -71,6 +71,7 @@ def bump_patch(version: str) -> str:
         fail(f"chart version is not MAJOR.MINOR.PATCH: {version!r}")
     major, minor, patch = map(int, match.groups())
     return f"{major}.{minor}.{patch + 1}"
+
 
 def load_config(config_path: Path) -> dict[str, Any]:
     try:
@@ -128,28 +129,7 @@ def chart_changes(
     chart = new_chart_version or bump_patch(current_chart)
     if not SEMVER.fullmatch(chart):
         fail(f"chart version must be MAJOR.MINOR.PATCH, got {chart!r}")
-    replacements = {
-        "charts/orchestrator-infra/Chart.yaml": [
-            (r"^(version:)[ \t]*[^\s#]+", rf"\g<1> {chart}", "chart version"),
-        ],
-        # ...the other five entries, unchanged apart from the string keys...
-    }
-    unknown = [item for item in files if item not in replacements]
-    if unknown:
-        fail(f"no edit pattern for {', '.join(unknown)}")
-    changes: list[Change] = []
-    for relative in files:
-        path = require_file(root, relative)
-        original = text = path.read_text()
-        for pattern, replacement, label in replacements[relative]:
-            text, count = re.subn(pattern, replacement, text, flags=re.MULTILINE)
-            if count == 0:
-                fail(f"could not find {label} in {path}")
-            if count > 1 and relative.endswith("Chart.yaml"):
-                fail(f"found {count} chart versions in {path}; refusing to guess")
-        changes.append(Change(path, original, text, sum(original != text for _ in [0])))
-    return changes
-        replacements = {
+    replacements: dict[str, list[tuple[str, str, str]]] = {
         "charts/orchestrator-infra/Chart.yaml": [
             (r"^(version:)[ \t]*[^\s#]+", rf"\g<1> {chart}", "chart version"),
         ],
@@ -189,6 +169,22 @@ def chart_changes(
             ),
         ],
     }
+    unknown = [item for item in files if item not in replacements]
+    if unknown:
+        fail(f"no edit pattern for {', '.join(unknown)}")
+    changes: list[Change] = []
+    for relative in files:
+        path = require_file(root, relative)
+        original = text = path.read_text()
+        for pattern, replacement, label in replacements[relative]:
+            text, count = re.subn(pattern, replacement, text, flags=re.MULTILINE)
+            if count == 0:
+                fail(f"could not find {label} in {path}")
+            if count > 1 and relative.endswith("Chart.yaml"):
+                fail(f"found {count} chart versions in {path}; refusing to guess")
+        changes.append(Change(path, original, text, sum(original != text for _ in [0])))
+    return changes
+
 
 def operator_changes(
     root: Path, osl: str, kn_version: str | None, files: list[str]
@@ -256,62 +252,6 @@ def operator_changes(
         changes.append(Change(path, original, text, 1 if original != text else 0))
 
     return changes
-    
-known = {subscription, olm_v1, *kn_labels}
-unknown = [item for item in files if item not in known]
-if unknown:
-    fail(f"no edit pattern for {', '.join(unknown)}")
-
-    # Required: OLM v0 Subscription.
-    changes.append(
-        replace_checked(
-            paths[OPERATOR_FILES[0]],
-            r"(startingCSV:\s*logic-operator\.v)\d+\.\d+\.\d+",
-            rf"\g<1>{osl}",
-            "operator startingCSV",
-        )
-    )
-
-    # Optional: OLM v1 ClusterExtension exists only from the 2.1 line onward.
-    v1_path = root / OPERATOR_FILES[1]
-    if v1_path.is_file():
-        changes.append(
-            replace_checked(
-                v1_path,
-                r'(version:\s*")\d+\.\d+\.\d+(")',
-                rf"\g<1>{osl}\g<2>",
-                "operator OLM v1 version",
-            )
-        )
-
-    # Conditional: the kn-workflow tool tag in source and its two generated copies.
-    kn_files = (OPERATOR_FILES[2], OPERATOR_FILES[3], OPERATOR_FILES[4])
-    labels = {
-        OPERATOR_FILES[2]: "plugin dependency kn-workflow URL",
-        OPERATOR_FILES[3]: "generated bundle kn-workflow URL",
-        OPERATOR_FILES[4]: "generated install kn-workflow URL",
-    }
-    for relative in kn_files:
-        path = paths[relative]
-        original = text = path.read_text()
-        if kn_version is not None:
-            text, count = re.subn(
-                r"(serverless-logic/)\d+\.\d+\.\d+(/kn-workflow-linux-amd64\.tar\.gz)",
-                rf"\g<1>{kn_version}\g<2>",
-                text,
-                flags=re.MULTILINE,
-            )
-            if count == 0:
-                fail(f"could not find {labels[relative]} in {path}")
-        text, _ = re.subn(
-            r"(OSL Operator needed to be bumped to )\d+\.\d+\.\d+",
-            rf"\g<1>{osl}",
-            text,
-            flags=re.MULTILINE,
-        )
-        changes.append(Change(path, original, text, 1 if original != text else 0))
-
-    return changes
 
 
 def apply_changes(changes: Iterable[Change], write: bool) -> None:
@@ -330,12 +270,12 @@ def apply_changes(changes: Iterable[Change], write: bool) -> None:
             print(f"would update {change.path}")
 
 
-def verify_chart(root: Path, osl: str) -> list[str]:
+def verify_chart(root: Path, osl: str, files: list[str]) -> list[str]:
     errors: list[str] = []
-    chart = chart_version(root / CHART_FILES[0])
-    if f"badge/Version-{chart}" not in (root / CHART_FILES[1]).read_text():
-        errors.append(f"{root / CHART_FILES[1]}: badge does not say {chart}")
-    for relative in CHART_FILES:
+    chart = chart_version(root / files[0])
+    if f"badge/Version-{chart}" not in (root / files[1]).read_text():
+        errors.append(f"{root / files[1]}: badge does not say {chart}")
+    for relative in files:
         path = require_file(root, relative)
         text = path.read_text()
         if relative.endswith("Chart.yaml"):
@@ -352,23 +292,23 @@ def verify_chart(root: Path, osl: str) -> list[str]:
     return errors
 
 
-def verify_operator(root: Path, osl: str, kn_version: str | None) -> list[str]:
+def verify_operator(root: Path, osl: str, kn_version: str | None, files: list[str]) -> list[str]:
     """Check the operator checkout agrees with itself about target version."""
     errors: list[str] = []
 
-    csv_path = require_file(root, OPERATOR_FILES[0])
+    csv_path = require_file(root, files[0])
     if f"logic-operator.v{osl}" not in csv_path.read_text():
         errors.append(f"{csv_path}: missing logic-operator.v{osl}")
 
     # OLM v1 manifests exist only from the 2.1 line onward.
-    v1_path = root / OPERATOR_FILES[1]
+    v1_path = root / files[1]
     if v1_path.is_file():
         if not re.search(rf'version:\s*"{re.escape(osl)}"', v1_path.read_text()):
             errors.append(f'{v1_path}: missing version: "{osl}"')
 
     kn_pattern = re.compile(r"serverless-logic/(\d+\.\d+\.\d+)/kn-workflow-linux-amd64\.tar\.gz")
     seen_tags: set[str] = set()
-    for relative in (OPERATOR_FILES[2], OPERATOR_FILES[3], OPERATOR_FILES[4]):
+    for relative in files[2:]:
         path = require_file(root, relative)
         tags = set(kn_pattern.findall(path.read_text()))
         if not tags:

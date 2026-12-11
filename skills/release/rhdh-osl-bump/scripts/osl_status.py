@@ -261,11 +261,9 @@ def fetch_github_prs(
             for pr in data:
                 if not isinstance(pr, dict):
                     continue
-                
                 identity = (repository, pr.get("number"))
                 if identity in seen:
                     continue
-                
                 seen.add(identity)
                 all_prs.append(
                     {
@@ -274,7 +272,6 @@ def fetch_github_prs(
                         **annotate_hold(pr),
                     }
                 )
-    
     return {
         "source": "gh",
         "available": not errors,
@@ -380,7 +377,7 @@ def build_summary(args: argparse.Namespace) -> dict[str, Any]:
     )
 
     capabilities = {
-        "jira": next(item["available"] for item in jira_results if item["issue"] == args.issue)),
+        "jira": next(item["available"] for item in jira_results if item["issue"] == args.issue),
         "github": github_result["available"],
         "catalog": catalog_result["available"],
     }
