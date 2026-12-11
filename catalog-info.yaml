@@ -1,0 +1,14 @@
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: rhdh-skills
+  title: RHDH Skills
+  description: Reusable skills for agent-assisted work on Red Hat Developer Hub.
+  annotations:
+    github.com/project-slug: redhat-developer/rhdh-skills
+    backstage.io/source-location: url:https://github.com/redhat-developer/rhdh-skills/
+spec:
+  type: tool
+  lifecycle: production
+  owner: group:default/rhdh-team
+  system: rhdh-engineering
