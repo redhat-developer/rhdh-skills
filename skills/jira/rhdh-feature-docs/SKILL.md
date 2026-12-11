@@ -1,6 +1,6 @@
 ---
 name: rhdh-feature-docs
-description: Generate actual RHDH documentation content (AsciiDoc) for features by analyzing Jira tickets, PRs, and existing docs. Produces ready-to-use documentation files following RHDH docs repository structure, or identifies specific updates needed to existing documentation. Use when a user provides a Jira feature link and wants documentation content generated or updated.
+description: Generate actual RHDH documentation content (AsciiDoc) and release notes by analyzing Jira tickets, PRs, and existing docs. Produces ready-to-use documentation files following RHDH docs repository structure, drafts release notes for features and bugs (including RHDHBUGS bug-fix notes), or identifies specific updates needed to existing documentation. Use when a user provides a Jira feature or bug link and wants documentation or release-note content generated, or says "write the release note for RHDHBUGS-1234".
 compatibility:
   requires:
     - acli (Atlassian CLI) installed and authenticated
@@ -88,7 +88,11 @@ The skill generates **actual documentation content** in different formats based 
 **Output format:** Ready-to-commit AsciiDoc files following RHDH docs repo structure
 
 ### 2. Release Notes Content
-**User says:** "Generate release notes for...", "What's the release note for...", "Write release notes for RHDHPLAN-1234"  
+**User says:** "Generate release notes for...", "What's the release note for...", "Write release notes for RHDHPLAN-1234", "Write the release note for RHDHBUGS-1234"
+
+**Bug fast path:** this mode covers bugs (RHDHBUGS) as well as features. A bug
+has no doc modules to place and no child tree to walk — take the bug fast path
+in Step 5.
 
 **What you generate:**
 - Release note type classification (Feature, Enhancement, Bug Fix, etc.)
@@ -411,6 +415,13 @@ Before creating the full documentation, determine the appropriate release note t
 cat "$SKILL/references/release-notes-guide.md"
 ```
 
+**If the issue is a bug** (typically RHDHBUGS), skip Steps 2–4 above and
+follow the guide's "Bug-fix fast path": classify the type, check 2–3 released
+notes of the same type in Jira for live precedent, draft in the house format,
+and hand the release-note field values (`customfield_10785`,
+`customfield_10783`) to `/rhdh-jira-update` to set — the guide's "Storing the
+note on the Jira issue" section has the exact ADF shape.
+
 **Determine Release Note Type:**
 
 Analyze the issue to identify the release note type:
@@ -419,10 +430,10 @@ Analyze the issue to identify the release note type:
    - "Add", "New", "Introduce" → **Feature**
    - "Improve", "Enhance", "Optimize" → **Enhancement**
    - "Fix", "Bug" → **Bug Fix**
-   - "Deprecate" → **Deprecated functionality**
-   - "Remove", "Sunset" → **Removed functionality**
-   - "CVE-" or security labels → **CVE**
-   - Preview/experimental labels → **Developer Preview** or **Tech Preview**
+   - "Deprecate" → **Deprecated Functionality**
+   - "Remove", "Sunset" → **Removed Functionality**
+   - "CVE-" or security labels → **CVE - Common Vulnerabilities and Exposures** (rare; normally no release note)
+   - Preview/experimental labels → **Developer Preview** or **Technology Preview**
 
 2. **Check issue description:**
    - Look for "Release Enablement/Demo" section for suggested release note text
@@ -431,7 +442,7 @@ Analyze the issue to identify the release note type:
 
 3. **Default logic:**
    - User-facing changes → **Feature** or **Enhancement**
-   - Internal-only changes → **Release notes not required**
+   - Internal-only changes → **Release Note Not Required**
 
 **Generate Release Notes:**
 
