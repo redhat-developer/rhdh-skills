@@ -190,7 +190,7 @@ def annotate_hold(pr: dict[str, Any]) -> dict[str, Any]:
     """Return the PR with a derived hold flag from its labels."""
     labels = pr.get("labels") or []
     held = any(
-        "hold" in str(label.get("name", "")).lower() for label in labels if isinstance(label, dict)
+        str(label.get("name", "")).lower() == "hold" for label in labels if isinstance(label, dict)
     )
     return {**pr, "hold": held}
 
@@ -222,6 +222,7 @@ def fetch_github_prs(
 
     all_prs: list[dict[str, Any]] = []
     seen: set[tuple[str, Any]] = set()
+    errors: list[str] = []
 
     fields = (
         "number,title,state,isDraft,baseRefName,headRefName,"
@@ -250,19 +251,21 @@ def fetch_github_prs(
             )
 
             if not ok:
+                errors.append(f"{repository} {issue_key}: {error}")
                 continue
 
             if not isinstance(data, list):
+                errors.append(f"{repository} {issue_key}: expected a list of pull requests")
                 continue
 
             for pr in data:
                 if not isinstance(pr, dict):
                     continue
-
+                
                 identity = (repository, pr.get("number"))
                 if identity in seen:
                     continue
-
+                
                 seen.add(identity)
                 all_prs.append(
                     {
@@ -271,12 +274,12 @@ def fetch_github_prs(
                         **annotate_hold(pr),
                     }
                 )
-
+    
     return {
         "source": "gh",
-        "available": True,
+        "available": not errors,
         "pull_requests": all_prs,
-        "error": None,
+        "error": "; ".join(errors) if errors else None,
     }
 
 
@@ -343,9 +346,20 @@ def fetch_catalog(
 def build_summary(args: argparse.Namespace) -> dict[str, Any]:
     config = load_config(Path(args.config))
 
+    if not args.issue:
+        args.issue = config.get("jira", {}).get("source_issue")
+    if not args.issue:
+        raise SystemExit("error: pass --issue or set jira.source_issue")
+
     jira_keys = issue_keys(config, args.issue)
 
-    jira_results = [fetch_jira_issue(issue, jira_json=args.jira_json) for issue in jira_keys]
+    jira_results = [
+        fetch_jira_issue(
+            issue,
+            jira_json=args.jira_json if issue == args.issue else None,
+        )
+        for issue in jira_keys
+    ]
 
     repositories = [
         config["repositories"]["chart"]["github"],
@@ -366,7 +380,7 @@ def build_summary(args: argparse.Namespace) -> dict[str, Any]:
     )
 
     capabilities = {
-        "jira": all(item["available"] for item in jira_results),
+        "jira": next(item["available"] for item in jira_results if item["issue"] == args.issue)),
         "github": github_result["available"],
         "catalog": catalog_result["available"],
     }
@@ -399,8 +413,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Summarize OSL Jira, GitHub, and catalog state.")
     parser.add_argument(
         "--issue",
-        required=True,
-        help="root Jira issue, for example RHIDP-17562",
+        help="root Jira issue; defaults to jira.source_issue in osl-releases.json",
     )
     parser.add_argument(
         "--config",
@@ -443,6 +456,8 @@ def main() -> int:
         )
 
         print(f"Related pull requests: {len(result['github']['pull_requests'])}")
+        if result["github"].get("error"):
+            print(f"GitHub error: {result['github']['error']}")
         for pr in result["github"]["pull_requests"]:
             if pr.get("hold"):
                 print(f"ON HOLD: {pr.get('repository')}#{pr.get('number')}")

@@ -55,22 +55,6 @@
       "SRVLOGIC-1303"
     ]
   },
-  "github": {
-    "default_state": "all",
-    "required_pr_fields": [
-      "number",
-      "title",
-      "state",
-      "isDraft",
-      "baseRefName",
-      "headRefName",
-      "mergedAt",
-      "labels",
-      "reviews",
-      "statusCheckRollup",
-      "files"
-    ]
-  },
   "catalog": {
     "package_name": "logic-operator",
     "namespace": "openshift-marketplace",

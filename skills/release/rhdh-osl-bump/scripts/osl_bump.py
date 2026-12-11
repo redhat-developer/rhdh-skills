@@ -21,22 +21,6 @@ SEMVER = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 SKILL_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG = SKILL_DIR / "references" / "osl-releases.json"
 
-CHART_FILES = (
-    "charts/orchestrator-infra/Chart.yaml",
-    "charts/orchestrator-infra/README.md",
-    "charts/orchestrator-infra/README.md.gotmpl",
-    "charts/orchestrator-infra/values.yaml",
-    "charts/orchestrator-infra/values.schema.json",
-    "charts/orchestrator-infra/values.schema.tmpl.json",
-)
-OPERATOR_FILES = (
-    "config/profile/rhdh/plugin-infra/serverless-logic.yaml",
-    "config/profile/rhdh/plugin-infra/serverless-logic-v1.yaml",
-    "config/profile/rhdh/plugin-deps/tekton.yaml",
-    "bundle/rhdh/manifests/rhdh-plugin-deps_v1_configmap.yaml",
-    "dist/rhdh/install.yaml",
-)
-
 
 @dataclass(frozen=True)
 class Change:
@@ -88,13 +72,25 @@ def bump_patch(version: str) -> str:
     major, minor, patch = map(int, match.groups())
     return f"{major}.{minor}.{patch + 1}"
 
-
-def release_branches(config_path: Path, release: str) -> dict[str, str]:
-    """Return the expected branch per repository for a release line."""
+def load_config(config_path: Path) -> dict[str, Any]:
     try:
         config = json.loads(Path(config_path).read_text())
     except (OSError, json.JSONDecodeError) as exc:
         fail(f"could not read {config_path}: {exc}")
+    if not isinstance(config, dict):
+        fail(f"configuration must be a JSON object: {config_path}")
+    return config
+
+
+def required_files(config: dict[str, Any], kind: str) -> list[str]:
+    files = config.get("repositories", {}).get(kind, {}).get("required_files")
+    if not isinstance(files, list) or not all(isinstance(item, str) for item in files):
+        fail(f"repositories.{kind}.required_files must be a list of paths")
+    return files
+
+
+def release_branches(config: dict[str, Any], release: str) -> dict[str, str]:
+    """Return the expected branch per repository for a release line."""
     lines = config.get("release_lines", {})
     if release not in lines:
         fail(f"unknown release line {release!r}; expected one of {sorted(lines)}")
@@ -102,7 +98,7 @@ def release_branches(config_path: Path, release: str) -> dict[str, str]:
 
 
 def head_is_based_on(repo: Path, branch: str) -> bool:
-    """True when HEAD descends from the branch tip, or when that cannot be determined."""
+    """True when HEAD descends from the branch tip."""
     for ref in (f"origin/{branch}", branch):
         exists = subprocess.run(
             ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", ref],
@@ -119,66 +115,73 @@ def head_is_based_on(repo: Path, branch: str) -> bool:
             check=False,
         )
         return ancestor.returncode == 0
-    return True
+    return False
 
 
-def current_branch(repo: Path) -> str | None:
-    """Return the checked-out branch, or None for detached HEAD or a failed call."""
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(repo), "rev-parse", "--abbrev-ref", "HEAD"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except OSError:
-        return None
-    if result.returncode != 0:
-        return None
-    branch = result.stdout.strip()
-    return None if branch in {"", "HEAD"} else branch
-
-
-def chart_changes(root: Path, osl: str, new_chart_version: str | None) -> list[Change]:
-    paths = {relative: require_file(root, relative) for relative in CHART_FILES}
-    current_chart = chart_version(paths[CHART_FILES[0]])
+def chart_changes(
+    root: Path, osl: str, new_chart_version: str | None, files: list[str]
+) -> list[Change]:
+    chart_paths = [item for item in files if item.endswith("Chart.yaml")]
+    if len(chart_paths) != 1:
+        fail("repositories.chart.required_files must name one Chart.yaml")
+    current_chart = chart_version(require_file(root, chart_paths[0]))
     chart = new_chart_version or bump_patch(current_chart)
     if not SEMVER.fullmatch(chart):
         fail(f"chart version must be MAJOR.MINOR.PATCH, got {chart!r}")
-
     replacements = {
-        CHART_FILES[0]: [
+        "charts/orchestrator-infra/Chart.yaml": [
             (r"^(version:)[ \t]*[^\s#]+", rf"\g<1> {chart}", "chart version"),
         ],
-        CHART_FILES[1]: [
+        # ...the other five entries, unchanged apart from the string keys...
+    }
+    unknown = [item for item in files if item not in replacements]
+    if unknown:
+        fail(f"no edit pattern for {', '.join(unknown)}")
+    changes: list[Change] = []
+    for relative in files:
+        path = require_file(root, relative)
+        original = text = path.read_text()
+        for pattern, replacement, label in replacements[relative]:
+            text, count = re.subn(pattern, replacement, text, flags=re.MULTILINE)
+            if count == 0:
+                fail(f"could not find {label} in {path}")
+            if count > 1 and relative.endswith("Chart.yaml"):
+                fail(f"found {count} chart versions in {path}; refusing to guess")
+        changes.append(Change(path, original, text, sum(original != text for _ in [0])))
+    return changes
+        replacements = {
+        "charts/orchestrator-infra/Chart.yaml": [
+            (r"^(version:)[ \t]*[^\s#]+", rf"\g<1> {chart}", "chart version"),
+        ],
+        "charts/orchestrator-infra/README.md": [
             (r"(Version:\s*)\d+\.\d+\.\d+", rf"\g<1>{chart}", "README chart badge"),
             (r"(badge/Version-)\d+\.\d+\.\d+", rf"\g<1>{chart}", "README badge URL"),
             (r"(--version )\d+\.\d+\.\d+", rf"\g<1>{chart}", "README install version"),
             (r"(logic-operator\.v)\d+\.\d+\.\d+", rf"\g<1>{osl}", "README startingCSV"),
             (r"(serverless-operator-bundle:)\d+\.\d+\.\d+", rf"\g<1>{osl}", "README bundle tag"),
         ],
-        CHART_FILES[2]: [
+        "charts/orchestrator-infra/README.md.gotmpl": [
             (
                 r"(serverless-operator-bundle:)\d+\.\d+\.\d+",
                 rf"\g<1>{osl}",
                 "README template bundle tag",
             ),
         ],
-        CHART_FILES[3]: [
+        "charts/orchestrator-infra/values.yaml": [
             (
                 r"(startingCSV:\s*logic-operator\.v)\d+\.\d+\.\d+",
                 rf"\g<1>{osl}",
                 "values startingCSV",
             ),
         ],
-        CHART_FILES[4]: [
+        "charts/orchestrator-infra/values.schema.json": [
             (
                 r'("default":\s*"logic-operator\.v)\d+\.\d+\.\d+("?)',
                 rf"\g<1>{osl}\g<2>",
                 "schema startingCSV",
             ),
         ],
-        CHART_FILES[5]: [
+        "charts/orchestrator-infra/values.schema.tmpl.json": [
             (
                 r'("default":\s*"logic-operator\.v)\d+\.\d+\.\d+("?)',
                 rf"\g<1>{osl}\g<2>",
@@ -186,30 +189,78 @@ def chart_changes(root: Path, osl: str, new_chart_version: str | None) -> list[C
             ),
         ],
     }
-    changes: list[Change] = []
-    for relative, file_replacements in replacements.items():
-        path = paths[relative]
-        original = text = path.read_text()
-        for pattern, replacement, label in file_replacements:
-            text, count = re.subn(pattern, replacement, text, flags=re.MULTILINE)
-            if count == 0:
-                fail(f"could not find {label} in {path}")
-            if count > 1 and relative == CHART_FILES[0]:
-                fail(f"found {count} chart versions in {path}; refusing to guess")
-        changes.append(Change(path, original, text, sum(original != text for _ in [0])))
-    return changes
 
-
-def operator_changes(root: Path, osl: str, kn_version: str | None) -> list[Change]:
+def operator_changes(
+    root: Path, osl: str, kn_version: str | None, files: list[str]
+) -> list[Change]:
     """Plan edits for the operator checkout.
 
     ``kn_version`` is the kn-workflow tool tag, which is *not* the operator
     version: OSL rebuilds have shipped a CSV newer than the tool (SRVLOGIC-1303).
     ``None`` means preserve whatever pin is checked in.
     """
-    required = (OPERATOR_FILES[0], OPERATOR_FILES[2], OPERATOR_FILES[3], OPERATOR_FILES[4])
-    paths = {relative: require_file(root, relative) for relative in required}
+    subscription = "config/profile/rhdh/plugin-infra/serverless-logic.yaml"
+    olm_v1 = "config/profile/rhdh/plugin-infra/serverless-logic-v1.yaml"
+    kn_labels = {
+        "config/profile/rhdh/plugin-deps/tekton.yaml": "plugin dependency kn-workflow URL",
+        "bundle/rhdh/manifests/rhdh-plugin-deps_v1_configmap.yaml": "generated bundle kn-workflow URL",
+        "dist/rhdh/install.yaml": "generated install kn-workflow URL",
+    }
+    unknown = [item for item in files if item not in {subscription, olm_v1, *kn_labels}]
+    if unknown:
+        fail(f"no edit pattern for {', '.join(unknown)}")
+
     changes: list[Change] = []
+    if subscription in files:
+        changes.append(
+            replace_checked(
+                require_file(root, subscription),
+                r"(startingCSV:\s*logic-operator\.v)\d+\.\d+\.\d+",
+                rf"\g<1>{osl}",
+                "operator startingCSV",
+            )
+        )
+
+    if olm_v1 in files:
+        v1_path = root / olm_v1
+        if v1_path.is_file():
+            changes.append(
+                replace_checked(
+                    v1_path,
+                    r'(version:\s*")\d+\.\d+\.\d+(")',
+                    rf"\g<1>{osl}\g<2>",
+                    "operator OLM v1 version",
+                )
+            )
+
+    for relative, label in kn_labels.items():
+        if relative not in files:
+            continue
+        path = require_file(root, relative)
+        original = text = path.read_text()
+        if kn_version is not None:
+            text, count = re.subn(
+                r"(serverless-logic/)\d+\.\d+\.\d+(/kn-workflow-linux-amd64\.tar\.gz)",
+                rf"\g<1>{kn_version}\g<2>",
+                text,
+                flags=re.MULTILINE,
+            )
+            if count == 0:
+                fail(f"could not find {label} in {path}")
+        text, _ = re.subn(
+            r"(OSL Operator needed to be bumped to )\d+\.\d+\.\d+",
+            rf"\g<1>{osl}",
+            text,
+            flags=re.MULTILINE,
+        )
+        changes.append(Change(path, original, text, 1 if original != text else 0))
+
+    return changes
+    
+known = {subscription, olm_v1, *kn_labels}
+unknown = [item for item in files if item not in known]
+if unknown:
+    fail(f"no edit pattern for {', '.join(unknown)}")
 
     # Required: OLM v0 Subscription.
     changes.append(
@@ -243,15 +294,7 @@ def operator_changes(root: Path, osl: str, kn_version: str | None) -> list[Chang
     for relative in kn_files:
         path = paths[relative]
         original = text = path.read_text()
-        if kn_version is None:
-            # Keep the checked-in pin; only refresh the note naming the operator.
-            text, _ = re.subn(
-                r"(OSL Operator needed to be bumped to )\d+\.\d+\.\d+",
-                rf"\g<1>{osl}",
-                text,
-                flags=re.MULTILINE,
-            )
-        else:
+        if kn_version is not None:
             text, count = re.subn(
                 r"(serverless-logic/)\d+\.\d+\.\d+(/kn-workflow-linux-amd64\.tar\.gz)",
                 rf"\g<1>{kn_version}\g<2>",
@@ -260,6 +303,12 @@ def operator_changes(root: Path, osl: str, kn_version: str | None) -> list[Chang
             )
             if count == 0:
                 fail(f"could not find {labels[relative]} in {path}")
+        text, _ = re.subn(
+            r"(OSL Operator needed to be bumped to )\d+\.\d+\.\d+",
+            rf"\g<1>{osl}",
+            text,
+            flags=re.MULTILINE,
+        )
         changes.append(Change(path, original, text, 1 if original != text else 0))
 
     return changes
@@ -377,6 +426,9 @@ def main(argv: list[str]) -> int:
         help="directory containing rhdh-chart and rhdh-operator",
     )
     args = parser.parse_args(argv)
+    config = load_config(args.config)
+    chart_files = required_files(config, "chart")
+    operator_files = required_files(config, "operator")
     osl = parse_version(args.version)
     kn_version = parse_version(args.kn_workflow_version) if args.kn_workflow_version else None
     if args.workspace:
@@ -387,7 +439,7 @@ def main(argv: list[str]) -> int:
     if args.action == "apply" and not args.write:
         fail("apply is dry-run by default; pass --write to modify files")
     if args.release:
-        expected = release_branches(args.config, args.release)
+        expected = release_branches(config, args.release)
         for kind, repo in (("chart", args.chart_repo), ("operator", args.operator_repo)):
             if repo is None:
                 continue
@@ -399,9 +451,9 @@ def main(argv: list[str]) -> int:
             kn_version = osl
     changes: list[Change] = []
     if args.chart_repo:
-        changes.extend(chart_changes(args.chart_repo, osl, args.chart_version))
+        changes.extend(chart_changes(args.chart_repo, osl, args.chart_version, chart_files))
     if args.operator_repo:
-        changes.extend(operator_changes(args.operator_repo, osl, kn_version))
+        changes.extend(operator_changes(args.operator_repo, osl, kn_version, operator_files))
 
     if args.action in ("plan", "apply"):
         apply_changes(changes, write=args.write)
@@ -415,9 +467,9 @@ def main(argv: list[str]) -> int:
 
     errors: list[str] = []
     if args.chart_repo:
-        errors.extend(verify_chart(args.chart_repo, osl))
+        errors.extend(verify_chart(args.chart_repo, osl, chart_files))
     if args.operator_repo:
-        errors.extend(verify_operator(args.operator_repo, osl, kn_version))
+        errors.extend(verify_operator(args.operator_repo, osl, kn_version, operator_files))
     if errors:
         for error in errors:
             print(f"FAIL: {error}")

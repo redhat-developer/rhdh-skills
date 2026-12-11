@@ -1,5 +1,5 @@
 ---
-name: osl-bump-automation
+name: rhdh-osl-bump
 description: Run the scripted status, prepare, and verify workflow for an OpenShift Serverless Logic (OSL) version bump across the rhdh-chart and rhdh-operator repositories.
 ---
 
@@ -40,8 +40,10 @@ Keep `--release` on: it refuses to run when a checkout is on the wrong branch fo
 Summarise the current state:
 
 ```bash
-python3 scripts/osl_status.py --issue RHIDP-17562 --json
+python3 scripts/osl_status.py --json
 ```
+
+The root issue is `jira.source_issue` in `references/osl-releases.json`. Pass `--issue` to use a different key.
 
 Plan a bump without writing:
 
@@ -80,6 +82,6 @@ Read [references/osl-releases.json](references/osl-releases.json) before prepari
 
 ## Completion
 
-Report what was produced: the status summary, the planned or applied file set, and the verfication result. State any dependency that was unavailable and any check that could not run.
+Report what was produced: the status summary, the planned or applied file set, and the verification result. State any dependency that was unavailable and any check that could not run.
 
 A bump is complete only when `verify` exits `0` for each repository that was changed, and the diffs contain nothing beyond the reported files.
