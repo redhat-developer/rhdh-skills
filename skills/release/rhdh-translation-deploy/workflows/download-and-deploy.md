@@ -6,8 +6,15 @@ locale `.ts` files, then prepare PRs.
 <prerequisites>
 
 Sibling clones of rhdh-plugins, rhdh, community-plugins, and backstage.
-translations-cli must be built. TMS credentials available. `gh` authenticated
-for PRs. Target repos should have Prettier installed (`node_modules/.bin/prettier`).
+translations-cli must be built under cli-modules:
+
+```bash
+cd rhdh-plugins/workspaces/cli-modules && yarn install && \
+  yarn workspace @red-hat-developer-hub/translations-cli build
+```
+
+TMS credentials available. `gh` authenticated for PRs. Target repos should
+have Prettier installed (`node_modules/.bin/prettier`).
 
 ```bash
 uv run scripts/translation_deploy.py --json preflight
