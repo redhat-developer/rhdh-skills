@@ -358,7 +358,7 @@ def command_finish(args):
     delivery_path = run / "01-triage/audit/delivery.json"
     delivery = json.loads(delivery_path.read_bytes()) if delivery_path.exists() else {}
     verified_metrics = {
-        item["key"]: item["file"]
+        item["key"]: item.get("remoteName") or item["file"]
         for item in delivery.get("attachments", [])
         if item.get("verified") is True
         and isinstance(item.get("key"), str)
@@ -487,6 +487,10 @@ def command_finish(args):
             case["nextActions"] = []
             for assignment in assignments:
                 action = {field: required(assignment, field) for field in ("owner", "action")}
+                if "audience" in assignment:
+                    if assignment["audience"] not in ("reader", "reviewer"):
+                        raise ValueError(f"{key} nextActions audience must be reader or reviewer")
+                    action["audience"] = assignment["audience"]
                 if "pr" in assignment:
                     action["pr"] = required(assignment, "pr")
                 if "links" in assignment:
@@ -667,6 +671,11 @@ def command_finish(args):
             bullets = []
             pending_prs = dict.fromkeys(public_prs)
             for assignment in case.get("nextActions", []):
+                if assignment.get("audience") == "reviewer":
+                    # A reviewer-audience action instructs the person who
+                    # approves this draft — it is review material and
+                    # never a Jira reader's next step. The case keeps it.
+                    continue
                 text = _linked_text(assignment["action"]).rstrip(".")
                 owner = _linked_text(assignment["owner"])
                 pr = assignment.get("pr")
@@ -690,7 +699,7 @@ def command_finish(args):
                         item = links[0]
                         target = f"[{_linked_text(item['label'])}](../../{quote(item['path'])})"
                 bullets.append(f"- **{owner}** — {text}" + (f": {target}" if target else "."))
-            if not case.get("nextActions"):
+            if not bullets:
                 bullets.append("- " + _linked_text(case["next"]))
             bullets.extend(f"- Review pull request: {ref_link(url)}" for url in pending_prs)
             if packet.get("verdict") == "duplicate":
@@ -735,7 +744,12 @@ def command_finish(args):
                     next_steps,
                     comment_footer(
                         packet["commentPlan"]["reference"],
-                        packet["commentPlan"].get("metricsFile", ""),
+                        # The footer may claim an attached receipt only
+                        # when a verified upload is recorded, so the
+                        # pointer names what a Jira reader can open.
+                        verified_metrics.get(key, "")
+                        if packet["commentPlan"].get("metricsFile")
+                        else "",
                     ),
                 )
             )
@@ -883,4 +897,21 @@ def command_finish(args):
     index = render_cycle_index(run)
     if index is not None:
         atomic_write(run.parent / "START-HERE.md", index.encode())
+    metrics_planned = {
+        item.get("key"): (item.get("commentPlan") or {}).get("metricsFile", "")
+        for item in packets
+        if isinstance(item, dict)
+    }
+    unverified = [
+        key
+        for key, case in cases.items()
+        if case.get("proposedComment") and metrics_planned.get(key) and key not in verified_metrics
+    ]
+    if unverified:
+        print(
+            "metrics receipt not recorded as attached for "
+            + ", ".join(sorted(unverified))
+            + "; those footers omit the Triage metrics line. Record a host upload with: "
+            "triage.py metrics --run RUN --record-attachment KEY=<jira attachment name>"
+        )
     return 0

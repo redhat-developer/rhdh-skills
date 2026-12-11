@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .comments import is_metrics_receipt_name
+from .comments import is_metrics_receipt_name, metrics_receipt_name
 from .report import now_iso, write_json
 
 METRICS_SCHEMA_VERSION = 5
@@ -349,30 +349,48 @@ def read_packets(run_root: Path) -> Dict[str, Any]:
     return document
 
 
+REVISION_OVERRIDE_VAR = "RHDH_BUG_TRIAGE_SKILL_REVISION"
+
+
 def skill_revision() -> Optional[str]:
     """Read the checkout's HEAD commit from its ``.git`` files directly.
 
     Deliberately subprocess-free: the harvest never spawns processes, so a
-    repository checkout is inspected, not executed against.
+    repository checkout is inspected, not executed against. The search
+    walks up from this file to the filesystem root, so it finds the
+    repository even when the skill directory is nested several levels
+    deep. An explicit revision in ``RHDH_BUG_TRIAGE_SKILL_REVISION``
+    wins over the filesystem when the skill runs from an installed copy
+    with no ``.git`` beside it; a malformed override is an error rather
+    than a silent ``None``.
     """
-    root = Path(__file__).resolve().parents[2]
-    git_path = root / ".git"
-    try:
-        if git_path.is_dir():
-            git_dir = git_path
-        elif git_path.is_file():
-            pointer = git_path.read_text().strip()
-            if not pointer.startswith("gitdir:"):
-                return None
-            git_dir = Path(pointer.split(":", 1)[1].strip())
-        else:
+    override = os.environ.get(REVISION_OVERRIDE_VAR, "").strip()
+    if override:
+        if not re.fullmatch(r"[0-9a-f]{40}", override):
+            raise MetricsError(f"{REVISION_OVERRIDE_VAR} must be a 40-character commit sha")
+        return override
+    for directory in Path(__file__).resolve().parents:
+        git_path = directory / ".git"
+        try:
+            if git_path.is_dir():
+                git_dir = git_path
+            elif git_path.is_file():
+                pointer = git_path.read_text().strip()
+                if not pointer.startswith("gitdir:"):
+                    continue
+                git_dir = Path(pointer.split(":", 1)[1].strip())
+                if not git_dir.is_absolute():
+                    git_dir = directory / git_dir
+            else:
+                continue
+            head = (git_dir / "HEAD").read_text().strip()
+            if head.startswith("ref: "):
+                head = (git_dir / head[5:].strip()).read_text().strip()
+        except OSError:
             return None
-        head = (git_dir / "HEAD").read_text().strip()
-        if head.startswith("ref: "):
-            head = (git_dir / head[5:].strip()).read_text().strip()
-    except OSError:
-        return None
-    return head if re.fullmatch(r"[0-9a-f]{40}", head) else None
+        if re.fullmatch(r"[0-9a-f]{40}", head):
+            return head
+    return None
 
 
 def _read_chai_metrics(run_root: Path, key: str) -> Optional[Dict[str, Any]]:
@@ -835,9 +853,18 @@ def sanitize_receipt(receipt: Dict[str, Any]) -> Dict[str, Any]:
         base["turns"] = receipt.get("turns")
         base["toolCalls"] = receipt.get("toolCalls")
         base["tokens"] = receipt.get("tokens")
+        # Skills carry real numbers only when something was measured. With
+        # no sidecar the packet path holds default zero counters for the
+        # core skill, which reads like "the investigation never ran" — a
+        # receipt must not assert measurements it does not have, so the
+        # block is omitted entirely instead of zero-filled. The full
+        # receipt under 01-triage/audit/metrics/<KEY>.json keeps it.
+        measured = any(
+            base.get(field) is not None for field in ("timing", "turns", "toolCalls", "tokens")
+        )
         # Skills: same public-target filtering as session-backed receipts
         raw_skills = receipt.get("skills")
-        if raw_skills and isinstance(raw_skills, dict):
+        if measured and raw_skills and isinstance(raw_skills, dict):
             sanitized_skills: Dict[str, Any] = {}
             for sk_name, sk_data in raw_skills.items():
                 if not isinstance(sk_data, dict):
@@ -867,8 +894,11 @@ def sanitize_receipt(receipt: Dict[str, Any]) -> Dict[str, Any]:
                     }
                 sanitized_skills[sk_name] = entry
             base["skills"] = sanitized_skills
-        # Safe enrichment fields (no raw sidecar blob)
-        for field in ("expectedButNotSeen", "coverage", "model"):
+        # Safe enrichment fields (no raw sidecar blob). expectedButNotSeen
+        # stays in the local full receipt only: on a Jira attachment its
+        # "prescribed but unattributed" reading degenerates into a
+        # skipped-checks list whenever nothing was measured.
+        for field in ("coverage", "model"):
             if receipt.get(field) not in (None, {}, []):
                 base[field] = receipt[field]
         return base
@@ -885,7 +915,8 @@ def sanitize_receipt(receipt: Dict[str, Any]) -> Dict[str, Any]:
         "verdict": receipt["verdict"],
         "estimate": dict(receipt["estimate"]),
         "skills": {},
-        "expectedButNotSeen": dict(receipt["expectedButNotSeen"]),
+        # expectedButNotSeen stays in the local full receipt only; see the
+        # packets-only branch above.
     }
     for name, skill in receipt["skills"].items():
         entry = {
@@ -1188,6 +1219,64 @@ def attach_receipts(
     return results
 
 
+def record_attachment(run_root: str, pairs: List[str]) -> List[Dict[str, Any]]:
+    """Record host-delivered receipt attachments as verified, no credentials.
+
+    The handoff contract lets the host's attachment integration upload the
+    sanitized receipt itself. This records that upload the way
+    ``attach_receipts`` records its own, so a later ``finish`` can put the
+    attached filename in the comment footer instead of the agent editing
+    drafts by hand. Each pair is ``KEY=NAME`` where NAME is the filename
+    the host reports Jira accepted — hosts may rename the file on upload,
+    and the footer must name what a Jira reader can actually see.
+    """
+    root = Path(run_root)
+    metrics_dir = root.joinpath(*AUDIT_DIR, METRICS_DIRNAME)
+    recorded: List[Dict[str, Any]] = []
+    for pair in pairs:
+        if "=" not in pair:
+            raise MetricsError(f"record-attachment expects KEY=FILENAME, got {pair!r}")
+        key, remote_name = (part.strip() for part in pair.split("=", 1))
+        if not key or not remote_name:
+            raise MetricsError(f"record-attachment expects KEY=FILENAME, got {pair!r}")
+        if not is_metrics_receipt_name(key, metrics_receipt_name(key)):
+            raise MetricsError(f"invalid receipt key: {key}")
+        sanitized_path = metrics_dir / metrics_receipt_name(key)
+        if not sanitized_path.is_file():
+            raise MetricsError(f"no harvested receipt for {key}")
+        canonical = json.loads(sanitized_path.read_text()).get(
+            "attachmentName"
+        ) or metrics_receipt_name(key)
+        delivery_path = root.joinpath(*AUDIT_DIR, "delivery.json")
+        delivery: Dict[str, Any] = {}
+        if delivery_path.is_file():
+            try:
+                loaded = json.loads(delivery_path.read_text())
+                if isinstance(loaded, dict):
+                    delivery = loaded
+            except json.JSONDecodeError:
+                pass
+        delivery["attachments"] = [
+            item
+            for item in delivery.get("attachments", [])
+            if item.get("key") != key or item.get("file") != canonical
+        ]
+        entry = {
+            "attachedAt": now_iso(),
+            "key": key,
+            "file": canonical,
+            "remoteName": remote_name,
+            "verified": True,
+        }
+        delivery["attachments"].append(entry)
+        delivery.setdefault("writes", [])
+        delivery.setdefault("schemaVersion", 1)
+        delivery_path.parent.mkdir(parents=True, exist_ok=True)
+        delivery_path.write_text(json.dumps(delivery, indent=2) + "\n")
+        recorded.append(entry)
+    return recorded
+
+
 def harvest_run(run_root: str, db_path: str = "", *, packets_only: bool = False) -> Dict[str, Any]:
     """Harvest every bug in a run; a per-bug failure never stops the batch."""
     root = Path(run_root)
@@ -1228,11 +1317,18 @@ def harvest_run(run_root: str, db_path: str = "", *, packets_only: bool = False)
                     "turns": turns.get("count") if isinstance(turns, dict) else None,
                     "verdict": receipt["verdict"],
                     "attachment": receipt["attachmentName"],
+                    "unmeasured": not any(
+                        receipt.get(field) is not None
+                        for field in ("timing", "turns", "toolCalls", "tokens")
+                    ),
                 }
             )
             receipts.append(receipt)
         except (MetricsError, sqlite3.Error, KeyError, TypeError, ValueError) as error:
             results.append({"key": key, "error": str(error)})
     rollup = build_rollup(results, receipts, root)
+    rollup["unmeasured"] = [
+        entry["key"] for entry in results if entry.get("unmeasured") and entry.get("key")
+    ]
     write_json(root.joinpath(*AUDIT_DIR, "metrics.json"), rollup)
     return rollup

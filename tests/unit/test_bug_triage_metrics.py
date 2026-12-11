@@ -675,6 +675,14 @@ def test_no_sidecar_produces_null_timing_and_tokens(tmp_path):
     assert sanitized["timing"] is None
     assert sanitized["investigationMs"] is None
     assert "chaiMetrics" not in sanitized
+    # Nothing was measured: the attachment omits the zero-filled skills
+    # block and expectedButNotSeen entirely instead of publishing defaults
+    # that read like measurements. The full local receipt keeps them.
+    assert "skills" not in sanitized
+    assert "expectedButNotSeen" not in sanitized
+    assert "skills" in receipt
+    assert "expectedButNotSeen" in receipt
+    assert rollup["unmeasured"] == [key]
 
 
 # -- Malformed timing reconciliation --
@@ -969,7 +977,8 @@ def test_cli_metrics_packets_only_with_complete_sidecar(tmp_path):
     assert "skills" in sanitized
     assert "rhdh-forge" in sanitized["skills"]
     assert sanitized["skills"]["rhdh-forge"]["turns"] == 3
-    assert "expectedButNotSeen" in sanitized
+    # expectedButNotSeen stays in the local full receipt, never the attachment
+    assert "expectedButNotSeen" not in sanitized
     assert "chaiMetrics" not in sanitized
     assert "sessions" not in sanitized
 
@@ -1034,3 +1043,73 @@ def test_read_chai_metrics_shared_accepts_keyed_entry(tmp_path):
     assert result == {"wallMs": 5000}
     # Other keys don't match
     assert _read_chai_metrics(root, "TEST-2") is None
+
+
+# -- skill_revision: checkout walk-up and explicit override --
+
+
+def test_skill_revision_walks_up_to_repository_root(tmp_path, monkeypatch):
+    """.git lives at the repository root, five levels above the skill
+    directory; the lookup must walk up to it, not stop at the skill
+    directory."""
+    import bugtriage.metrics as metrics
+
+    sha = "a" * 40
+    repo = tmp_path / "rhdh-skills"
+    module_dir = repo / "skills/jira/rhdh-bug-triage/scripts/bugtriage"
+    module_dir.mkdir(parents=True)
+    (module_dir / "metrics.py").touch()
+    git_dir = repo / ".git"
+    (git_dir / "refs/heads").mkdir(parents=True)
+    (git_dir / "HEAD").write_text("ref: refs/heads/main\n")
+    (git_dir / "refs/heads/main").write_text(sha + "\n")
+    monkeypatch.setattr(metrics, "__file__", str(module_dir / "metrics.py"))
+    monkeypatch.delenv(metrics.REVISION_OVERRIDE_VAR, raising=False)
+    assert metrics.skill_revision() == sha
+
+
+def test_skill_revision_explicit_override(tmp_path, monkeypatch):
+    """An installed copy with no .git resolves its revision from the
+    override variable; a malformed override is an error, not a null."""
+    import bugtriage.metrics as metrics
+
+    module_dir = tmp_path / "installed/rhdh-bug-triage/scripts/bugtriage"
+    module_dir.mkdir(parents=True)
+    (module_dir / "metrics.py").touch()
+    monkeypatch.setattr(metrics, "__file__", str(module_dir / "metrics.py"))
+    monkeypatch.setenv(metrics.REVISION_OVERRIDE_VAR, "b" * 40)
+    assert metrics.skill_revision() == "b" * 40
+    monkeypatch.setenv(metrics.REVISION_OVERRIDE_VAR, "not-a-sha")
+    with pytest.raises(MetricsError):
+        metrics.skill_revision()
+
+
+# -- record_attachment: host-delivered receipt bookkeeping --
+
+
+def test_record_attachment_replaces_by_key_and_validates(tmp_path):
+    """Host uploads are recorded as verified with the filename Jira
+    reports; re-recording replaces the entry, and unknown receipts or
+    malformed pairs are errors."""
+    from bugtriage.metrics import record_attachment
+
+    key = "REC-1"
+    _write_packets_only_run(tmp_path, [key])
+    harvest_run(run_root=str(tmp_path), db_path=str(tmp_path / "none.db"))
+
+    recorded = record_attachment(str(tmp_path), [f"{key}=work_{key}-receipt-0.txt"])
+    assert recorded[0]["key"] == key
+    assert recorded[0]["file"] == f"{key}-triage-metrics.json"
+    assert recorded[0]["remoteName"] == f"work_{key}-receipt-0.txt"
+    assert recorded[0]["verified"] is True
+
+    record_attachment(str(tmp_path), [f"{key}=renamed-again.txt"])
+    document = json.loads((tmp_path / "01-triage/audit/delivery.json").read_text())
+    attachments = document["attachments"]
+    assert [item["remoteName"] for item in attachments] == ["renamed-again.txt"]
+    assert document["schemaVersion"] == 1
+
+    with pytest.raises(MetricsError):
+        record_attachment(str(tmp_path), ["MIS-9=whatever.txt"])
+    with pytest.raises(MetricsError):
+        record_attachment(str(tmp_path), ["not-a-pair"])

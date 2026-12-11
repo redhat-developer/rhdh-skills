@@ -145,11 +145,19 @@ Dry runs end at the preview.
    approval for the specific issue and operations.
 3. After approval, use the host's attachment integration or
    `triage.py metrics --run RUN --attach-only --key KEY` with Jira REST
-   credentials. Verify the attached content matches the approved file. For
-   host uploads, record the verified `key`, `file` and `verified: true` in
-   `01-triage/audit/delivery.json` under `attachments`.
-4. Rerun `finish` with the same results. Read the verified metrics filename
-   in the footer and post the ADF from `01-triage/comments/KEY.adf.json`.
-   Check the issue for the fingerprint before posting and on readback.
+   credentials. Verify the attached content matches the approved file.
+   Record a host upload without credentials using
+   `triage.py metrics --run RUN --record-attachment KEY=FILENAME` where
+   FILENAME is the name the host reports Jira accepted — hosts may rename
+   the file on upload, and the footer must name what a Jira reader can
+   actually see. Never hand-edit the draft to swap the filename.
+4. Rerun `finish` with the same results. The footer names the recorded
+   attached filename once the upload is verified; before that it omits
+   the `Triage metrics:` line entirely, and `finish` prints which keys
+   still lack a verified attachment. Post the ADF from
+   `01-triage/comments/KEY.adf.json` exactly as written — converting the
+   Markdown yourself instead of posting this ADF has broken comment
+   rendering on Jira before. Check the issue for the fingerprint before
+   posting and on readback.
    If verification fails, report the attachment failure and show the revised
    comment for approval. Keep detailed metrics in the local audit.

@@ -767,12 +767,13 @@ def test_finish_requires_consistent_evidence_for_all_selected_issues(inputs, tmp
         in draft
     )
     assert (
-        draft.splitlines()[-3].rstrip()
+        draft.splitlines()[-2].rstrip()
         == "rhdh-agentic-bug-triager · AI-generated. Check for accuracy."
     )
-    assert draft.splitlines()[-2].startswith("Triage metrics: `")
-    assert draft.splitlines()[-2].rstrip().endswith(f"{key}-triage-metrics.json`")
     assert draft.splitlines()[-1].startswith("`v1:")
+    # The footer claims an attached receipt only once a verified upload is
+    # recorded — an unverified plan must not point Jira readers at a file.
+    assert "Triage metrics:" not in draft
     completed = (review / "run.json").read_bytes()
     case = json.loads(completed)["cases"][key]
     assert "@Fixture Reporter, please open a feature request for a new filter option" in draft
@@ -791,6 +792,53 @@ def test_finish_requires_consistent_evidence_for_all_selected_issues(inputs, tmp
     assert case["stage"] == "blocked" and case["blocker"] == row["blocker"]
     assert (review / case["evidence"]).read_bytes() == log.read_bytes()
     assert finish([row]) == 0 and (review / "run.json").read_bytes() == completed
+
+    # A reviewer-audience action is review material: it rides in the case
+    # but never becomes a Jira reader's next step.
+    reviewer_row = {
+        **row,
+        "nextActions": [
+            *row["nextActions"],
+            {
+                "owner": "Reviewer",
+                "action": "Confirm the triage comment draft before posting.",
+                "audience": "reviewer",
+            },
+        ],
+    }
+    assert finish([reviewer_row]) == 0
+    draft = (review / f"01-triage/comments/{key}.md").read_text()
+    assert "Confirm the triage comment draft" not in draft
+    assert "- **Reporter** — Supply the missing identity fixture" in draft
+    actions = json.loads((review / "run.json").read_text())["cases"][key]["nextActions"]
+    assert len(actions) == 2 and actions[-1]["audience"] == "reviewer"
+
+    # Once a host upload is recorded as verified, the footer names the
+    # filename Jira reports — including a host-renamed one.
+    assert cli.main(["metrics", "--run", str(review), "--db", str(tmp_path / "missing.db")]) == 0
+    remote = f"work_{key}-triage-metrics.json-0.txt"
+    assert (
+        cli.main(
+            [
+                "metrics",
+                "--run",
+                str(review),
+                "--db",
+                str(tmp_path / "missing.db"),
+                "--record-attachment",
+                f"{key}={remote}",
+            ]
+        )
+        == 0
+    )
+    recorded = json.loads((review / "01-triage/audit/delivery.json").read_text())
+    assert recorded["attachments"][-1]["key"] == key
+    assert recorded["attachments"][-1]["file"] == f"{key}-triage-metrics.json"
+    assert recorded["attachments"][-1]["remoteName"] == remote
+    assert recorded["attachments"][-1]["verified"] is True
+    assert finish([reviewer_row]) == 0
+    draft = (review / f"01-triage/comments/{key}.md").read_text()
+    assert f"Triage metrics: `{remote}`" in draft
 
     assert "remove the customer name" not in draft
     question = "Which command failed, and what error did it return?"
