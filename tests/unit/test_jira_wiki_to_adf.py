@@ -97,6 +97,58 @@ def test_bold_inline_mark(converter):
     assert any(m["type"] == "strong" for m in node.get("marks", []))
 
 
+def test_table_becomes_adf_table(converter):
+    wiki = "||Procedure||Plugin||\n|row one|alpha|\n|row two|beta|\n|empty cell||x|"
+    doc = converter.convert(wiki)
+    assert len(doc["content"]) == 1
+    table = doc["content"][0]
+    assert table["type"] == "table"
+    assert table["attrs"]["layout"] == "default"
+    header, row_one, _row_two, empty_cell_row = table["content"]
+    assert all(r["type"] == "tableRow" for r in table["content"])
+    assert [c["type"] for c in header["content"]] == ["tableHeader", "tableHeader"]
+    assert [c["type"] for c in row_one["content"]] == ["tableCell", "tableCell"]
+    assert header["content"][0]["content"][0]["content"][0]["text"] == "Procedure"
+    assert row_one["content"][1]["content"][0]["content"][0]["text"] == "alpha"
+    assert empty_cell_row["content"][1]["content"] == [{"type": "paragraph"}]
+
+
+def test_table_stays_out_of_surrounding_paragraphs(converter):
+    wiki = "Intro line\n||Header one||Header two||\n|a|b|\nOutro line"
+    doc = converter.convert(wiki)
+    types = [n["type"] for n in doc["content"]]
+    assert types == ["paragraph", "table", "paragraph"]
+
+
+def test_table_cells_are_whitespace_stripped(converter):
+    wiki = "| a | b |"
+    doc = converter.convert(wiki)
+    row = doc["content"][0]["content"][0]
+    assert row["content"][0]["content"][0]["content"][0]["text"] == "a"
+    assert row["content"][1]["content"][0]["content"][0]["text"] == "b"
+
+
+def test_nested_braces_inside_monospace(converter):
+    wiki = "the block form (={{support: {provider, level}}})"
+    doc = converter.convert(wiki)
+    para = doc["content"][0]
+    code_nodes = [
+        n for n in para["content"] if any(m["type"] == "code" for m in n.get("marks", []))
+    ]
+    assert [n["text"] for n in code_nodes] == ["support: {provider, level}"]
+
+
+def test_plain_monospace_unchanged(converter):
+    wiki = "use {{hello world}} and `backtick`"
+    doc = converter.convert(wiki)
+    code_texts = [
+        n["text"]
+        for n in doc["content"][0]["content"]
+        if any(m["type"] == "code" for m in n.get("marks", []))
+    ]
+    assert code_texts == ["hello world", "backtick"]
+
+
 def test_empty_lines_skipped(converter):
     wiki = "\n\n\nh1. Title\n\n"
     doc = converter.convert(wiki)
