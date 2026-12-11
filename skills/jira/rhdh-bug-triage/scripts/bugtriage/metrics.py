@@ -31,12 +31,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from .comments import is_metrics_receipt_name, metrics_receipt_name
 from .report import now_iso, write_json
 
 METRICS_SCHEMA_VERSION = 5
 ROLLUP_SCHEMA_VERSION = 1
 CORE_SKILL = "rhdh-bug-triage"
 SLOW_CALL_MS = 5000
+
+# Token counter keys recognised by schemaVersion 5 receipts. Unknown keys
+# from a sidecar are dropped rather than passed through, so a future
+# addition here is a deliberate schema change, not a silent passthrough.
+_VALID_TOKEN_KEYS = frozenset(("input", "output", "cacheRead", "cacheWrite"))
 
 AUDIT_DIR = ("01-triage", "audit")
 METRICS_DIRNAME = "metrics"
@@ -343,50 +349,158 @@ def read_packets(run_root: Path) -> Dict[str, Any]:
     return document
 
 
+REVISION_OVERRIDE_VAR = "RHDH_BUG_TRIAGE_SKILL_REVISION"
+
+
 def skill_revision() -> Optional[str]:
     """Read the checkout's HEAD commit from its ``.git`` files directly.
 
     Deliberately subprocess-free: the harvest never spawns processes, so a
-    repository checkout is inspected, not executed against.
+    repository checkout is inspected, not executed against. The search
+    walks up from this file to the filesystem root, so it finds the
+    repository even when the skill directory is nested several levels
+    deep. An explicit revision in ``RHDH_BUG_TRIAGE_SKILL_REVISION``
+    wins over the filesystem when the skill runs from an installed copy
+    with no ``.git`` beside it; a malformed override is an error rather
+    than a silent ``None``.
     """
-    root = Path(__file__).resolve().parents[2]
-    git_path = root / ".git"
-    try:
-        if git_path.is_dir():
-            git_dir = git_path
-        elif git_path.is_file():
-            pointer = git_path.read_text().strip()
-            if not pointer.startswith("gitdir:"):
-                return None
-            git_dir = Path(pointer.split(":", 1)[1].strip())
-        else:
+    override = os.environ.get(REVISION_OVERRIDE_VAR, "").strip()
+    if override:
+        if not re.fullmatch(r"[0-9a-f]{40}", override):
+            raise MetricsError(f"{REVISION_OVERRIDE_VAR} must be a 40-character commit sha")
+        return override
+    for directory in Path(__file__).resolve().parents:
+        git_path = directory / ".git"
+        try:
+            if git_path.is_dir():
+                git_dir = git_path
+            elif git_path.is_file():
+                pointer = git_path.read_text().strip()
+                if not pointer.startswith("gitdir:"):
+                    continue
+                git_dir = Path(pointer.split(":", 1)[1].strip())
+                if not git_dir.is_absolute():
+                    git_dir = directory / git_dir
+            else:
+                continue
+            head = (git_dir / "HEAD").read_text().strip()
+            if head.startswith("ref: "):
+                head = (git_dir / head[5:].strip()).read_text().strip()
+        except OSError:
             return None
-        head = (git_dir / "HEAD").read_text().strip()
-        if head.startswith("ref: "):
-            head = (git_dir / head[5:].strip()).read_text().strip()
-    except OSError:
-        return None
-    return head if re.fullmatch(r"[0-9a-f]{40}", head) else None
+        if re.fullmatch(r"[0-9a-f]{40}", head):
+            return head
+    return None
+
+
+def _read_chai_metrics(run_root: Path, key: str) -> Optional[Dict[str, Any]]:
+    """Read Chai sidecar metrics if present.
+
+    Chai (or any non-OpenCode harness) may write a per-bug sidecar with
+    timing/token/skill measurements it can capture. Supported locations:
+
+    - ``01-triage/audit/metrics/<KEY>.chai.json`` — per-key file; both a
+      keyed entry (``{KEY: {...}}``) and a direct blob are accepted.
+    - ``01-triage/audit/metrics/chai.json`` — shared file; only a keyed
+      entry (``{KEY: {...}}``) is accepted to prevent cross-issue
+      application of an unkeyed single-bug blob in a batch.
+    - ``01-triage/audit/chai.json`` — same keyed-only rule.
+
+    Expected shape is a flat JSON with any of:
+    ``wallMs``, ``investigationMs``, ``investigationElapsedSeconds``,
+    ``turns``, ``tokens`` (``{input, output, cacheRead, cacheWrite}``),
+    ``toolCalls`` (``{count, failed}``), ``skills`` (sanitized skills map),
+    or ``timing`` (``{wallMs, idleMs, modelMs, toolMs, toolQueueMs}``).
+    Missing fields are ignored. Invalid JSON is ignored.
+    """
+    # Per-key file: accept both keyed entry and direct metrics blob.
+    per_key = run_root.joinpath(*AUDIT_DIR, METRICS_DIRNAME, f"{key}.chai.json")
+    if per_key.is_file():
+        try:
+            data = json.loads(per_key.read_text())
+        except (json.JSONDecodeError, OSError):
+            data = None
+        if isinstance(data, dict):
+            if key in data and isinstance(data[key], dict):
+                return data[key]
+            return data
+
+    # Shared files: only keyed lookup to prevent cross-issue application
+    # of an unkeyed blob when multiple bugs share the same batch.
+    for path in (
+        run_root.joinpath(*AUDIT_DIR, METRICS_DIRNAME, "chai.json"),
+        run_root.joinpath(*AUDIT_DIR, "chai.json"),
+    ):
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text())
+        except (json.JSONDecodeError, OSError):
+            continue
+        if isinstance(data, dict) and key in data and isinstance(data[key], dict):
+            return data[key]
+    return None
+
+
+def _project_chai_skills(chai: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Project sidecar skills to schemaVersion 5 shape.
+
+    Each skill entry is projected to the documented structure:
+    aggregate counts (turns, calls, turnMs), attribution fields
+    (role, invocations, attribution), and optionally work or targets
+    with aggregate counts only. Raw call arrays and unknown fields
+    are stripped so the receipt never carries private per-call data
+    from an external sidecar.
+    """
+    if not chai or not isinstance(chai.get("skills"), dict):
+        return {}
+    projected: Dict[str, Any] = {}
+    for name, skill in chai["skills"].items():
+        if not isinstance(name, str) or not isinstance(skill, dict):
+            continue
+        entry: Dict[str, Any] = {}
+        for f in ("role", "attribution"):
+            if isinstance(skill.get(f), str):
+                entry[f] = skill[f]
+        for f in ("invocations", "turns", "calls", "turnMs"):
+            if isinstance(skill.get(f), int):
+                entry[f] = skill[f]
+        if isinstance(skill.get("work"), dict):
+            work: Dict[str, Any] = {}
+            for wn, wb in skill["work"].items():
+                if isinstance(wn, str) and isinstance(wb, dict):
+                    we = {
+                        f: wb[f] for f in ("turns", "calls", "turnMs") if isinstance(wb.get(f), int)
+                    }
+                    if we:
+                        work[wn] = we
+            if work:
+                entry["work"] = work
+        if isinstance(skill.get("targets"), dict):
+            targets: Dict[str, Any] = {}
+            for tn, tv in skill["targets"].items():
+                if isinstance(tn, str) and isinstance(tv, dict):
+                    te = {
+                        f: tv[f]
+                        for f in ("calls", "totalMs", "turnMs")
+                        if isinstance(tv.get(f), int)
+                    }
+                    if te:
+                        targets[tn] = te
+            if targets:
+                entry["targets"] = targets
+        projected[name] = entry
+    return projected
 
 
 def _attachment_name(key: str, packet: Optional[Dict[str, Any]]) -> str:
     plan = (packet or {}).get("commentPlan") or {}
     named = plan.get("metricsFile")
-    if isinstance(named, str) and named:
+    if named and not is_metrics_receipt_name(key, named):
+        raise MetricsError(f"invalid receipt filename for {key}")
+    if named:
         return named
     return f"{key}-triage-metrics.json"
-
-
-def _is_metrics_receipt_name(key: str, filename: Any) -> bool:
-    """True for any metrics receipt filename minted for this bug.
-
-    Matches the stable ``<KEY>-triage-metrics.json`` and the dated
-    ``<KEY>-triage-metrics-<date>.json`` an earlier delivery may have
-    attached, so a bug that already carries a receipt never gets a
-    second one under either scheme.
-    """
-    name = str(filename or "")
-    return name.startswith(f"{key}-triage-metrics") and name.endswith(".json")
 
 
 def _empty_bucket() -> Dict[str, Any]:
@@ -400,23 +514,25 @@ def _empty_bucket() -> Dict[str, Any]:
 
 def build_receipt(
     key: str,
-    store: OpenCodeStore,
+    store: Optional[OpenCodeStore],
     ledger: Dict[str, Any],
     packet: Optional[Dict[str, Any]],
     run_root: Path,
 ) -> Dict[str, Any]:
     ledger_sessions = list(ledger["bug_sessions"].get(key, []))
-    sessions = list(dict.fromkeys(ledger_sessions)) or store.session_ids_for_key(key)
+    sessions = (
+        (list(dict.fromkeys(ledger_sessions)) or store.session_ids_for_key(key)) if store else []
+    )
     record_source = "ledger" if ledger_sessions else "heuristic-title-match"
-    if not sessions:
-        record_source = "packets-only"
 
     loaded: List[SessionMetrics] = []
     for session_id in sessions:
-        try:
-            loaded.append(store.load(session_id))
-        except sqlite3.Error as error:
-            raise MetricsError(f"cannot read session {session_id}: {error}") from error
+        loaded.append(store.load(session_id))
+
+    if not any(item.turns or item.calls for item in loaded):
+        if not packet:
+            raise MetricsError(f"no timing records or triage packet for {key}")
+        record_source = "packets-only"
 
     calls: List[CallRecord] = []
     for session_metrics in loaded:
@@ -560,6 +676,106 @@ def build_receipt(
         },
         "attachmentName": _attachment_name(key, packet),
     }
+    if record_source == "packets-only":
+        # Enrich packets-only receipts with whatever Chai (or any harness)
+        # measured, without inventing values. Explicit schema projection:
+        # only documented schemaVersion 5 fields are emitted; the raw
+        # sidecar is never passed through.
+        chai = _read_chai_metrics(run_root, key)
+
+        # --- timing: full decomposition when the sidecar provides it ---
+        chai_timing = None
+        if chai:
+            timing_src = chai.get("timing") if isinstance(chai.get("timing"), dict) else {}
+            wall_ms_chai: Optional[int] = None
+            for src in (chai, timing_src):
+                for cand in ("wallMs", "investigationMs", "investigationElapsedMs"):
+                    if isinstance(src.get(cand), (int, float)):
+                        wall_ms_chai = int(src[cand])
+                        break
+                if wall_ms_chai is not None:
+                    break
+            if wall_ms_chai is None:
+                for src in (chai, timing_src):
+                    if isinstance(src.get("investigationElapsedSeconds"), (int, float)):
+                        wall_ms_chai = int(src["investigationElapsedSeconds"] * 1000)
+                        break
+
+            if wall_ms_chai is not None:
+
+                def _int_or_none(src: dict, name: str) -> Optional[int]:
+                    v = src.get(name)
+                    return int(v) if isinstance(v, (int, float)) else None
+
+                idle = _int_or_none(timing_src, "idleMs")
+                model = _int_or_none(timing_src, "modelMs")
+                tool = _int_or_none(timing_src, "toolMs")
+                queue = _int_or_none(timing_src, "toolQueueMs")
+                # Reconciliation: a complete split must sum to wallMs.
+                parts = (idle, model, tool, queue)
+                if all(c is not None for c in parts):
+                    reconstructed = idle + model + tool + queue
+                    if abs(reconstructed - wall_ms_chai) > 100:
+                        raise MetricsError(
+                            f"sidecar timing does not reconcile: "
+                            f"{reconstructed} != wallMs {wall_ms_chai}"
+                        )
+                chai_timing = {
+                    "wallMs": wall_ms_chai,
+                    "idleMs": idle,
+                    "modelMs": model,
+                    "toolMs": tool,
+                    "toolQueueMs": queue,
+                    "investigationMs": wall_ms_chai,
+                }
+
+        # --- tokens: projected to the four valid counter keys ---
+        chai_tokens = None
+        if chai and isinstance(chai.get("tokens"), dict):
+            chai_tokens = {
+                k: v
+                for k, v in chai["tokens"].items()
+                if k in _VALID_TOKEN_KEYS and isinstance(v, int)
+            } or None
+        # --- turns ---
+        chai_turns = None
+        if (
+            chai
+            and isinstance(chai.get("turns"), dict)
+            and isinstance(chai["turns"].get("count"), int)
+        ):
+            chai_turns = {"count": chai["turns"]["count"]}
+        elif chai and isinstance(chai.get("turns"), int):
+            chai_turns = {"count": chai["turns"]}
+        # --- tool calls ---
+        chai_tool_calls = None
+        if chai and isinstance(chai.get("toolCalls"), dict):
+            chai_tool_calls = {
+                k: v
+                for k, v in chai["toolCalls"].items()
+                if k in ("count", "failed") and isinstance(v, int)
+            } or None
+        # --- skills: projected to schema shape (no raw call arrays) ---
+        chai_skills = _project_chai_skills(chai)
+        receipt.update(
+            timing=chai_timing,
+            turns=chai_turns,
+            tokens=chai_tokens,
+            toolCalls=chai_tool_calls,
+            skills=chai_skills if chai_skills else receipt["skills"],
+            expectedButNotSeen=dict(chai["expectedButNotSeen"])
+            if chai and isinstance(chai.get("expectedButNotSeen"), dict)
+            else receipt["expectedButNotSeen"],
+            coverage=chai["coverage"]
+            if chai and isinstance(chai.get("coverage"), str) and chai["coverage"]
+            else None,
+            model=chai["model"]
+            if chai and isinstance(chai.get("model"), str) and chai["model"]
+            else None,
+        )
+        # Timing invariants are enforced inline when all components
+        # are present; partial harness data skips the check.
+        return receipt
     check_invariants(receipt, calls)
     return receipt
 
@@ -611,6 +827,81 @@ def sanitize_receipt(receipt: Dict[str, Any]) -> Dict[str, Any]:
     Local paths, session IDs, raw command text and private targets are
     removed; aggregates, public repository names and the scoring block stay.
     """
+    if receipt["recordSource"] == "packets-only":
+        # Explicit schema projection: only documented schemaVersion 5 fields.
+        # No raw sidecar blob; unmeasured breakdown stays null.
+        base: Dict[str, Any] = {
+            "schemaVersion": receipt["schemaVersion"],
+            "issueKey": receipt["issueKey"],
+            "batchId": receipt["batchId"],
+            "skillRevision": receipt["skillRevision"],
+            "generatedAt": receipt["generatedAt"],
+            "verdict": receipt["verdict"],
+            "verification": dict(receipt["verification"]),
+            "estimate": dict(receipt["estimate"]),
+            "recordSource": "packets-only",
+            "attachmentName": receipt.get("attachmentName"),
+        }
+        # Timing: full breakdown when sidecar provides it, else null
+        timing = receipt.get("timing")
+        if isinstance(timing, dict) and timing.get("wallMs") is not None:
+            base["timing"] = dict(timing)
+            base["investigationMs"] = timing.get("investigationMs") or timing.get("wallMs")
+        else:
+            base["timing"] = None
+            base["investigationMs"] = None
+        base["turns"] = receipt.get("turns")
+        base["toolCalls"] = receipt.get("toolCalls")
+        base["tokens"] = receipt.get("tokens")
+        # Skills carry real numbers only when something was measured. With
+        # no sidecar the packet path holds default zero counters for the
+        # core skill, which reads like "the investigation never ran" — a
+        # receipt must not assert measurements it does not have, so the
+        # block is omitted entirely instead of zero-filled. The full
+        # receipt under 01-triage/audit/metrics/<KEY>.json keeps it.
+        measured = any(
+            base.get(field) is not None for field in ("timing", "turns", "toolCalls", "tokens")
+        )
+        # Skills: same public-target filtering as session-backed receipts
+        raw_skills = receipt.get("skills")
+        if measured and raw_skills and isinstance(raw_skills, dict):
+            sanitized_skills: Dict[str, Any] = {}
+            for sk_name, sk_data in raw_skills.items():
+                if not isinstance(sk_data, dict):
+                    continue
+                entry: Dict[str, Any] = {}
+                for f in ("role", "attribution"):
+                    if f in sk_data and isinstance(sk_data[f], str):
+                        entry[f] = sk_data[f]
+                for f in ("invocations", "turns", "calls", "turnMs"):
+                    if f in sk_data:
+                        entry[f] = sk_data[f]
+                if "work" in sk_data and isinstance(sk_data["work"], dict):
+                    entry["work"] = {
+                        wn: {wf: wb[wf] for wf in ("turns", "calls", "turnMs") if wf in wb}
+                        for wn, wb in sk_data["work"].items()
+                        if isinstance(wb, dict)
+                    }
+                elif "targets" in sk_data and isinstance(sk_data["targets"], dict):
+                    entry["targets"] = {
+                        tn: {
+                            tf: tv[tf]
+                            for tf in ("calls", "totalMs", "turnMs")
+                            if tf in tv and isinstance(tv[tf], int)
+                        }
+                        for tn, tv in sk_data["targets"].items()
+                        if isinstance(tv, dict) and _public_target(tn)
+                    }
+                sanitized_skills[sk_name] = entry
+            base["skills"] = sanitized_skills
+        # Safe enrichment fields (no raw sidecar blob). expectedButNotSeen
+        # stays in the local full receipt only: on a Jira attachment its
+        # "prescribed but unattributed" reading degenerates into a
+        # skipped-checks list whenever nothing was measured.
+        for field in ("coverage", "model"):
+            if receipt.get(field) not in (None, {}, []):
+                base[field] = receipt[field]
+        return base
     sanitized = {
         "schemaVersion": receipt["schemaVersion"],
         "issueKey": receipt["issueKey"],
@@ -669,6 +960,13 @@ def build_rollup(
     runtime_required = 0
     runtime_reached = 0
     for receipt in receipts:
+        verification = receipt["verification"]
+        if verification.get("runtimeRequired") is True:
+            runtime_required += 1
+            if verification.get("affectedPathReached") is True:
+                runtime_reached += 1
+        if receipt["recordSource"] == "packets-only":
+            continue
         for name, skill in receipt["skills"].items():
             skills[name]["turns"] += skill["turns"]
             skills[name]["calls"] += skill["calls"]
@@ -700,11 +998,6 @@ def build_rollup(
         totals["turns"] += receipt["turns"]["count"]
         for name, value in receipt["tokens"].items():
             totals[f"tokens{name.capitalize()}"] += value
-        verification = receipt["verification"]
-        if verification.get("runtimeRequired") is True:
-            runtime_required += 1
-            if verification.get("affectedPathReached") is True:
-                runtime_reached += 1
     slow_calls.sort(key=lambda call: -call["ms"])
     return {
         "schemaVersion": ROLLUP_SCHEMA_VERSION,
@@ -844,6 +1137,9 @@ def attach_receipts(
             continue
         if keys and key not in keys:
             continue
+        if key != receipt_path.stem or not is_metrics_receipt_name(key, attachment_name):
+            results.append({"key": key, "error": "invalid receipt key or attachment filename"})
+            continue
         attachment = metrics_dir / attachment_name
         if not attachment.is_file():
             results.append({"key": key, "error": f"sanitized receipt missing: {attachment_name}"})
@@ -868,7 +1164,7 @@ def attach_receipts(
                 (
                     name
                     for name in existing
-                    if name == attachment_name or _is_metrics_receipt_name(key, name)
+                    if name == attachment_name or is_metrics_receipt_name(key, name)
                 ),
                 None,
             )
@@ -876,6 +1172,7 @@ def attach_receipts(
                 skip = {"key": key, "file": prior, "verified": True, "alreadyAttached": True}
                 if prior != attachment_name:
                     skip["requestedName"] = attachment_name
+                _record_delivery(root, skip)
                 results.append(skip)
                 continue
             status, body = request(
@@ -920,12 +1217,71 @@ def attach_receipts(
     return results
 
 
-def harvest_run(run_root: str, db_path: str = "") -> Dict[str, Any]:
+def record_attachment(run_root: str, pairs: List[str]) -> List[Dict[str, Any]]:
+    """Record host-delivered receipt attachments as verified, no credentials.
+
+    The handoff contract lets the host's attachment integration upload the
+    sanitized receipt itself. This records that upload the way
+    ``attach_receipts`` records its own, so a later ``finish`` can put the
+    attached filename in the comment footer instead of the agent editing
+    drafts by hand. Each pair is ``KEY=NAME`` where NAME is the filename
+    the host reports Jira accepted — hosts may rename the file on upload,
+    and the footer must name what a Jira reader can actually see.
+    """
+    root = Path(run_root)
+    metrics_dir = root.joinpath(*AUDIT_DIR, METRICS_DIRNAME)
+    recorded: List[Dict[str, Any]] = []
+    for pair in pairs:
+        if "=" not in pair:
+            raise MetricsError(f"record-attachment expects KEY=FILENAME, got {pair!r}")
+        key, remote_name = (part.strip() for part in pair.split("=", 1))
+        if not key or not remote_name:
+            raise MetricsError(f"record-attachment expects KEY=FILENAME, got {pair!r}")
+        if not is_metrics_receipt_name(key, metrics_receipt_name(key)):
+            raise MetricsError(f"invalid receipt key: {key}")
+        sanitized_path = metrics_dir / metrics_receipt_name(key)
+        if not sanitized_path.is_file():
+            raise MetricsError(f"no harvested receipt for {key}")
+        canonical = json.loads(sanitized_path.read_text()).get(
+            "attachmentName"
+        ) or metrics_receipt_name(key)
+        delivery_path = root.joinpath(*AUDIT_DIR, "delivery.json")
+        delivery: Dict[str, Any] = {}
+        if delivery_path.is_file():
+            try:
+                loaded = json.loads(delivery_path.read_text())
+                if isinstance(loaded, dict):
+                    delivery = loaded
+            except json.JSONDecodeError:
+                pass
+        delivery["attachments"] = [
+            item
+            for item in delivery.get("attachments", [])
+            if item.get("key") != key or item.get("file") != canonical
+        ]
+        entry = {
+            "attachedAt": now_iso(),
+            "key": key,
+            "file": canonical,
+            "remoteName": remote_name,
+            "verified": True,
+        }
+        delivery["attachments"].append(entry)
+        delivery.setdefault("writes", [])
+        delivery.setdefault("schemaVersion", 1)
+        delivery_path.parent.mkdir(parents=True, exist_ok=True)
+        delivery_path.write_text(json.dumps(delivery, indent=2) + "\n")
+        recorded.append(entry)
+    return recorded
+
+
+def harvest_run(run_root: str, db_path: str = "", *, packets_only: bool = False) -> Dict[str, Any]:
     """Harvest every bug in a run; a per-bug failure never stops the batch."""
     root = Path(run_root)
     if not root.is_dir():
         raise MetricsError(f"run root not found: {root}")
-    store = OpenCodeStore(db_path or default_store_path())
+    path = db_path or default_store_path()
+    store = OpenCodeStore(path) if not packets_only and Path(path).is_file() else None
     ledger = read_ledger(root)
     packets_doc = read_packets(root)
     packets = packets_doc.get("_packets", {})
@@ -942,21 +1298,35 @@ def harvest_run(run_root: str, db_path: str = "") -> Dict[str, Any]:
     receipts: List[Dict[str, Any]] = []
     for key in keys:
         try:
-            receipt = build_receipt(key, store, ledger, packets.get(key), root)
+            try:
+                receipt = build_receipt(key, store, ledger, packets.get(key), root)
+            except sqlite3.DatabaseError as error:
+                if not packets.get(key):
+                    raise
+                receipt = build_receipt(key, None, ledger, packets[key], root)
+                receipt["timingUnavailableReason"] = str(error)
             write_json(metrics_dir / f"{key}.json", receipt)
             write_json(metrics_dir / receipt["attachmentName"], sanitize_receipt(receipt))
+            turns = receipt.get("turns")
             results.append(
                 {
                     "key": key,
                     "recordSource": receipt["recordSource"],
-                    "turns": receipt["turns"]["count"],
+                    "turns": turns.get("count") if isinstance(turns, dict) else None,
                     "verdict": receipt["verdict"],
                     "attachment": receipt["attachmentName"],
+                    "unmeasured": not any(
+                        receipt.get(field) is not None
+                        for field in ("timing", "turns", "toolCalls", "tokens")
+                    ),
                 }
             )
             receipts.append(receipt)
         except (MetricsError, sqlite3.Error, KeyError, TypeError, ValueError) as error:
             results.append({"key": key, "error": str(error)})
     rollup = build_rollup(results, receipts, root)
+    rollup["unmeasured"] = [
+        entry["key"] for entry in results if entry.get("unmeasured") and entry.get("key")
+    ]
     write_json(root.joinpath(*AUDIT_DIR, "metrics.json"), rollup)
     return rollup

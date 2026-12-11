@@ -18,7 +18,7 @@ these fields and applies only the operations it approves.
 | `proposedComment` | string | Final Markdown comment text |
 | `01-triage/comments/KEY.adf.json` | file | ADF body for the Jira REST API |
 | `01-triage/comments/KEY.md` | file | Markdown draft for review |
-| `delivery` | string | `"review_required"` or `"suppress"` |
+| `delivery` | string | `"review_required"`, `"suppress"`, `"comment_only"` or `"review_only"` |
 
 ### Labels
 
@@ -117,3 +117,47 @@ instructions, and not idempotent write receipts.
 - **No duplicate writes.** The host does not re-deliver a comment or
   label that a prior approved delivery already wrote. The
   `commentPlan.reference` fingerprint identifies the content version.
+
+## Comment-only handoff
+
+For a blocked, unclear finding with outstanding gaps, verification errors or
+an undetermined investigation outcome, read the finished case in `run.json`.
+A blocked case with a directly evidenced fix PR selected for review also uses
+this route for `still_valid`, `needs_repro` or `unclear`. Keep the verdict
+supported by released behavior. Identify the available test results, link
+the PR and tell the reviewer which check requires their environment.
+When `delivery` is `comment_only`, preview the standard ADF comment. It
+identifies the established finding, checks performed, remaining uncertainty,
+next action and packet fingerprint. Only the comment and sanitized metrics
+receipt are eligible for approval. Keep the issue's status, labels and fields
+as observed. Resolve any comment-history review hold before posting.
+A suppressed comment plan retains the private `review_only` preview.
+Dry runs end at the preview.
+
+1. Harvest metrics before the workspace closes. On Chai without compatible
+   session timing, run `triage.py metrics --run RUN --packets-only`.
+   Inspect `01-triage/audit/metrics/KEY-triage-metrics.json`. Its verdict,
+   estimate and verification come from this run's packet; any elapsed time,
+   tokens, turns, tool calls, skills, coverage or model the harness measured
+   (via an optional `01-triage/audit/metrics/<KEY>.chai.json` sidecar) are
+   preserved, with unmeasured per-call breakdown otherwise null.
+2. Show the comment, receipt and intended footer to the reviewer. Ask for
+   approval for the specific issue and operations.
+3. After approval, use the host's attachment integration or
+   `triage.py metrics --run RUN --attach-only --key KEY` with Jira REST
+   credentials. Verify the attached content matches the approved file.
+   Record a host upload without credentials using
+   `triage.py metrics --run RUN --record-attachment KEY=FILENAME` where
+   FILENAME is the name the host reports Jira accepted — hosts may rename
+   the file on upload, and the footer must name what a Jira reader can
+   actually see. Never hand-edit the draft to swap the filename.
+4. Rerun `finish` with the same results. The footer names the recorded
+   attached filename once the upload is verified; before that it omits
+   the `Triage metrics:` line entirely, and `finish` prints which keys
+   still lack a verified attachment. Post the ADF from
+   `01-triage/comments/KEY.adf.json` exactly as written — converting the
+   Markdown yourself instead of posting this ADF has broken comment
+   rendering on Jira before. Check the issue for the fingerprint before
+   posting and on readback.
+   If verification fails, report the attachment failure and show the revised
+   comment for approval. Keep detailed metrics in the local audit.

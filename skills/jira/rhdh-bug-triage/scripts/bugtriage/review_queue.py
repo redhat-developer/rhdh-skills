@@ -220,7 +220,14 @@ def refresh_review(output_dir: Path):
                     lines.extend(["", "- " + " · ".join(remaining)])
             actions = [link("Triage evidence", f"01-triage/audit/bugs/{key}.md")]
             delivery = current.get("delivery") or packet.get("commentPlan", {}).get("status", "")
-            if current.get("proposedComment", packet.get("proposedComment")):
+            if delivery == "review_only" and current.get("reviewPreview"):
+                actions.append(
+                    link(
+                        "Review-only preview",
+                        f"01-triage/review-only/{key}.md",
+                    )
+                )
+            elif current.get("proposedComment", packet.get("proposedComment")):
                 actions.append(
                     link(
                         f"Jira draft ({delivery.replace('_', ' ')})",

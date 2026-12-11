@@ -767,12 +767,13 @@ def test_finish_requires_consistent_evidence_for_all_selected_issues(inputs, tmp
         in draft
     )
     assert (
-        draft.splitlines()[-3].rstrip()
+        draft.splitlines()[-2].rstrip()
         == "rhdh-agentic-bug-triager · AI-generated. Check for accuracy."
     )
-    assert draft.splitlines()[-2].startswith("Triage metrics: `")
-    assert draft.splitlines()[-2].rstrip().endswith(f"{key}-triage-metrics.json`")
     assert draft.splitlines()[-1].startswith("`v1:")
+    # The footer claims an attached receipt only once a verified upload is
+    # recorded — an unverified plan must not point Jira readers at a file.
+    assert "Triage metrics:" not in draft
     completed = (review / "run.json").read_bytes()
     case = json.loads(completed)["cases"][key]
     assert "@Fixture Reporter, please open a feature request for a new filter option" in draft
@@ -791,6 +792,53 @@ def test_finish_requires_consistent_evidence_for_all_selected_issues(inputs, tmp
     assert case["stage"] == "blocked" and case["blocker"] == row["blocker"]
     assert (review / case["evidence"]).read_bytes() == log.read_bytes()
     assert finish([row]) == 0 and (review / "run.json").read_bytes() == completed
+
+    # A reviewer-audience action is review material: it rides in the case
+    # but never becomes a Jira reader's next step.
+    reviewer_row = {
+        **row,
+        "nextActions": [
+            *row["nextActions"],
+            {
+                "owner": "Reviewer",
+                "action": "Confirm the triage comment draft before posting.",
+                "audience": "reviewer",
+            },
+        ],
+    }
+    assert finish([reviewer_row]) == 0
+    draft = (review / f"01-triage/comments/{key}.md").read_text()
+    assert "Confirm the triage comment draft" not in draft
+    assert "- **Reporter** — Supply the missing identity fixture" in draft
+    actions = json.loads((review / "run.json").read_text())["cases"][key]["nextActions"]
+    assert len(actions) == 2 and actions[-1]["audience"] == "reviewer"
+
+    # Once a host upload is recorded as verified, the footer names the
+    # filename Jira reports — including a host-renamed one.
+    assert cli.main(["metrics", "--run", str(review), "--db", str(tmp_path / "missing.db")]) == 0
+    remote = f"work_{key}-triage-metrics.json-0.txt"
+    assert (
+        cli.main(
+            [
+                "metrics",
+                "--run",
+                str(review),
+                "--db",
+                str(tmp_path / "missing.db"),
+                "--record-attachment",
+                f"{key}={remote}",
+            ]
+        )
+        == 0
+    )
+    recorded = json.loads((review / "01-triage/audit/delivery.json").read_text())
+    assert recorded["attachments"][-1]["key"] == key
+    assert recorded["attachments"][-1]["file"] == f"{key}-triage-metrics.json"
+    assert recorded["attachments"][-1]["remoteName"] == remote
+    assert recorded["attachments"][-1]["verified"] is True
+    assert finish([reviewer_row]) == 0
+    draft = (review / f"01-triage/comments/{key}.md").read_text()
+    assert f"Triage metrics: `{remote}`" in draft
 
     assert "remove the customer name" not in draft
     question = "Which command failed, and what error did it return?"
@@ -1446,3 +1494,219 @@ def test_docs_team_bug_ships_suggested_fix_attachment_and_never_moves_status(inp
     assert "**Attachment.**" in index
     assert "SUGGESTED-FIX.md" in index
     assert "Proposed move to **Review**" not in index
+
+
+def test_unclear_blocked_finish_prepares_only_comment_and_packets_receipt(tmp_path):
+    """Exercise an inconclusive handoff from snapshot through receipt verification."""
+    from bugtriage.model import CANDIDATE_LABEL
+
+    key = "RHDHBUGS-201"
+
+    # --- host-prepared snapshot (the documented entry point) ---
+    snapshot_doc = {
+        "snapshot": {
+            "source": "synthetic test export",
+            "exportedAt": "2026-12-01T00:00:00Z",
+            "scope": "unit test fixture",
+            "freshness": "static fixture",
+            "coverage": "complete for test purposes",
+        },
+        "fieldNames": {"customfield_12345": "Customer Name"},
+        "issues": [
+            {
+                "key": key,
+                "fields": {
+                    "summary": "Catalog refresh loses the active filter",
+                    "description": "Selecting a filter then refreshing loses it.",
+                    "status": {"name": "New", "statusCategory": {"name": "To Do"}},
+                    "issuetype": {"name": "Bug"},
+                    "created": "2025-01-01T00:00:00Z",
+                    "updated": "2026-11-01T00:00:00Z",
+                    "versions": [{"name": "1.9.0"}],
+                    "labels": [CANDIDATE_LABEL],
+                    "issuelinks": [],
+                    "comment": {"comments": [], "total": 0, "startAt": 0},
+                    "customfield_12345": None,
+                },
+            }
+        ],
+    }
+    snapshot_path = tmp_path / "snapshot.json"
+    snapshot_path.write_text(json.dumps(snapshot_doc))
+
+    # 1. fetch --snapshot
+    export_path = tmp_path / "export.json"
+    assert cli.main(["fetch", "--snapshot", str(snapshot_path), "--out", str(export_path)]) == 0
+    assert export_path.is_file()
+
+    # 2. select --all
+    sample_path = tmp_path / "sample.json"
+    assert (
+        cli.main(
+            [
+                "select",
+                "--input",
+                str(export_path),
+                "--current-release",
+                RELEASE,
+                "--all",
+                "--as-of",
+                "2026-11-17",
+                "--out",
+                str(sample_path),
+            ]
+        )
+        == 0
+    )
+
+    # Legitimate blocked investigation with an unknown requirement —
+    # satisfies --require-investigation and --require-fix-plan while
+    # leaving the finding inconclusive (investigationOutcome = not_determined).
+    assessments = tmp_path / "assessments"
+    assessments.mkdir()
+    (assessments / f"{key}.json").write_text(
+        json.dumps(
+            {
+                "key": key,
+                "verdict": "unclear",
+                "evidence": [
+                    {
+                        "type": "jira",
+                        "ref": key,
+                        "strength": "direct",
+                        "why": "The original report describes filter loss on refresh.",
+                    }
+                ],
+                "investigation": {
+                    "status": "blocked",
+                    "release": RELEASE,
+                    "scope": "The reported catalog filter refresh scenario.",
+                    "mechanism": "The report omits which filter type and catalog request lose state.",
+                    "requirements": [
+                        {
+                            "statement": "The selected filter survives refresh.",
+                            "result": "unknown",
+                            "observed": "No reproduction environment available.",
+                            "method": "report",
+                            "refs": [key],
+                        }
+                    ],
+                    "blocker": "No reproduction cluster was available to verify filter persistence.",
+                },
+                "fixPlan": {
+                    "approach": "Investigate and fix filter state persistence in the catalog refresh handler.",
+                    "complexity": "small",
+                    "refs": [key],
+                },
+            }
+        )
+    )
+
+    # 3. run --require-investigation --require-fix-plan
+    review = tmp_path / "review"
+    assert (
+        cli.main(
+            [
+                "run",
+                "--input",
+                str(export_path),
+                "--sample",
+                str(sample_path),
+                "--assessments",
+                str(assessments),
+                "--out",
+                str(review),
+                "--current-release",
+                RELEASE,
+                "--release-evidence",
+                RELEASE_RECORD,
+                "--as-of",
+                "2026-11-17",
+                "--require-investigation",
+                "--require-fix-plan",
+            ]
+        )
+        == 0
+    )
+
+    # Verify the pipeline produced the expected unclear packet
+    packet_file = review / "01-triage/audit/packets.json"
+    audit = json.loads(packet_file.read_text())
+    assert audit["packets"][0]["key"] == key
+    assert audit["packets"][0]["verdict"] == "unclear"
+    assert audit["packets"][0]["investigationOutcome"] == "not_determined"
+    computed_reference = audit["packets"][0]["commentPlan"]["reference"]
+    assert computed_reference.startswith("rhdh-bug-triage:v1:")
+
+    # Stale deliverable comment files exist before cleanup
+    assert (review / "01-triage/comments" / f"{key}.md").is_file()
+    assert (review / "01-triage/comments" / f"{key}.adf.json").is_file()
+
+    # 4. finish with documented analyst blocked disposition
+    log = tmp_path / "evidence.log"
+    log.write_text("Investigation blocked: insufficient evidence for filter reset.\n")
+    analyst_next = "Need runtime reproduction to settle the finding."
+    row = {
+        "key": key,
+        "stage": "blocked",
+        "finding": "Filter behavior is under investigation.",
+        "verification": "Could not verify filter persistence.",
+        "next": analyst_next,
+        "evidence": log.name,
+        "blocker": "Missing runtime access for reproduction.",
+    }
+    source = tmp_path / "results.json"
+    source.write_text(json.dumps([row]))
+    assert cli.main(["finish", "--input", str(source), "--out", str(review)]) == 0
+
+    completed = json.loads((review / "run.json").read_text())
+    case = completed["cases"][key]
+
+    # --- review-only preview exists with required fields ---
+    assert "reviewPreview" in case
+    preview = case["reviewPreview"]
+    assert preview["verdict"] == "unclear"
+    # Exact packet reference equality: computed by the pipeline, not hardcoded
+    assert preview["fingerprint"] == computed_reference
+    # Structured nextStep equals analyst value and matches what the Markdown renders
+    assert preview["nextStep"] == analyst_next
+    assert analyst_next in preview["markdown"]
+    assert row["blocker"] in preview["markdown"]
+    assert "Triage verdict: unclear" in preview["markdown"]
+    assert "### Next steps" in preview["markdown"]
+    assert isinstance(preview["adf"], dict)
+    assert preview["adf"]["type"] == "doc"
+
+    assert case["proposedComment"] == preview["markdown"]
+    assert "Triage metrics:" not in case["proposedComment"]
+    assert "triagedLabelPlan" not in case
+    assert case.get("proposedJiraFields", {}) == {}
+    assert case.get("jiraFieldSummary", []) == []
+    assert case["delivery"] == "comment_only"
+    assert case["jiraTransition"]["state"] == "no_action"
+    assert case["jiraTransition"]["applied"] is False
+    assert "jiraLabelPlan" not in case
+    assert "reporterNextStep" not in case
+    assert "proposedAttachment" not in case
+
+    comments = review / "01-triage/comments"
+    assert (comments / f"{key}.md").read_text().strip() == case["proposedComment"]
+    assert json.loads((comments / f"{key}.adf.json").read_text()) == preview["adf"]
+    assert f"01-triage/comments/{key}.md" in (review / "START-HERE.md").read_text()
+    assert cli.main(["metrics", "--run", str(review), "--db", str(tmp_path / "missing.db")]) == 0
+    name = f"{key}-triage-metrics.json"
+    receipt = json.loads((review / "01-triage/audit/metrics" / name).read_text())
+    assert receipt["recordSource"] == "packets-only"
+    assert receipt["turns"] is None and receipt["verdict"] == "unclear"
+    (review / "01-triage/audit/delivery.json").write_text(
+        json.dumps({"attachments": [{"key": key, "file": name, "verified": True}]})
+    )
+    assert cli.main(["finish", "--input", str(source), "--out", str(review)]) == 0
+    assert f"Triage metrics: `{name}`" in (comments / f"{key}.md").read_text()
+    audit["packets"][0]["commentPlan"]["status"] = "suppress"
+    packet_file.write_text(json.dumps(audit))
+    assert cli.main(["finish", "--input", str(source), "--out", str(review)]) == 0
+    suppressed = json.loads((review / "run.json").read_text())["cases"][key]
+    assert suppressed["delivery"] == "review_only"
+    assert "proposedComment" not in suppressed
+    assert not (comments / f"{key}.adf.json").exists()

@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import quote, urlsplit
 
-from .comments import comment_footer, render_adf
+from .comments import comment_footer, is_metrics_receipt_name, render_adf
 from .cycle import render_cycle_index
 from .events import required
 from .layout import refresh_review
@@ -355,6 +355,15 @@ def command_finish(args):
     run = Path(args.out)
     source = Path(args.input)
     packets = json.loads((run / "01-triage/audit/packets.json").read_bytes())["packets"]
+    delivery_path = run / "01-triage/audit/delivery.json"
+    delivery = json.loads(delivery_path.read_bytes()) if delivery_path.exists() else {}
+    verified_metrics = {
+        item["key"]: item.get("remoteName") or item["file"]
+        for item in delivery.get("attachments", [])
+        if item.get("verified") is True
+        and isinstance(item.get("key"), str)
+        and is_metrics_receipt_name(item["key"], item.get("file"))
+    }
     rows = json.loads(source.read_bytes())
     cases = {}
     proofs = {}
@@ -478,6 +487,10 @@ def command_finish(args):
             case["nextActions"] = []
             for assignment in assignments:
                 action = {field: required(assignment, field) for field in ("owner", "action")}
+                if "audience" in assignment:
+                    if assignment["audience"] not in ("reader", "reviewer"):
+                        raise ValueError(f"{key} nextActions audience must be reader or reviewer")
+                    action["audience"] = assignment["audience"]
                 if "pr" in assignment:
                     action["pr"] = required(assignment, "pr")
                 if "links" in assignment:
@@ -518,10 +531,10 @@ def command_finish(args):
         fields, messages = jira_field_plan(packet, stage, row, proposals, source.parent)
         messages.extend(priority_plan(packet))
         messages.extend(story_points_plan(packet))
-        for path, proposal in zip(proposal_paths, proposals):
+        for proposal_path, proposal in zip(proposal_paths, proposals):
             if not proposal.get("upstream"):
                 continue
-            patch = (path.parent / "change.patch").relative_to(run).as_posix()
+            patch = (proposal_path.parent / "change.patch").relative_to(run).as_posix()
             messages.append(
                 f"Upstream fix belongs in {proposal['repository']}: attach `{patch}` to {key} "
                 "and mention the upstream follow-up in the comment instead of opening a pull request."
@@ -658,6 +671,11 @@ def command_finish(args):
             bullets = []
             pending_prs = dict.fromkeys(public_prs)
             for assignment in case.get("nextActions", []):
+                if assignment.get("audience") == "reviewer":
+                    # A reviewer-audience action instructs the person who
+                    # approves this draft — it is review material and
+                    # never a Jira reader's next step. The case keeps it.
+                    continue
                 text = _linked_text(assignment["action"]).rstrip(".")
                 owner = _linked_text(assignment["owner"])
                 pr = assignment.get("pr")
@@ -681,7 +699,7 @@ def command_finish(args):
                         item = links[0]
                         target = f"[{_linked_text(item['label'])}](../../{quote(item['path'])})"
                 bullets.append(f"- **{owner}** — {text}" + (f": {target}" if target else "."))
-            if not case.get("nextActions"):
+            if not bullets:
                 bullets.append("- " + _linked_text(case["next"]))
             bullets.extend(f"- Review pull request: {ref_link(url)}" for url in pending_prs)
             if packet.get("verdict") == "duplicate":
@@ -726,7 +744,12 @@ def command_finish(args):
                     next_steps,
                     comment_footer(
                         packet["commentPlan"]["reference"],
-                        packet["commentPlan"].get("metricsFile", ""),
+                        # The footer may claim an attached receipt only
+                        # when a verified upload is recorded, so the
+                        # pointer names what a Jira reader can open.
+                        verified_metrics.get(key, "")
+                        if packet["commentPlan"].get("metricsFile")
+                        else "",
                     ),
                 )
             )
@@ -752,6 +775,77 @@ def command_finish(args):
         else:
             transition["state"] = "no_action"
         case["jiraTransition"] = transition
+        verdict = packet.get("verdict")
+        inconclusive = verdict == "unclear" and (
+            packet.get("verificationErrors")
+            or packet.get("gaps")
+            or packet.get("investigationOutcome") == "not_determined"
+        )
+        review_prs = list(public_prs) if original else []
+        if original and row.get("citationRef") in verified_prs and ref not in review_prs:
+            review_prs.append(ref)
+        pending_fix_check = verdict in {"still_valid", "needs_repro", "unclear"} and review_prs
+        if stage == "blocked" and (inconclusive or pending_fix_check):
+            fingerprint = packet.get("commentPlan", {}).get("reference", "")
+            all_gaps = list(
+                dict.fromkeys(packet.get("verificationErrors", []) + packet.get("gaps", []))
+            )
+            # Analyst-supplied next step takes precedence over the generic
+            # packet recommendation — same resolution in structured output
+            # and rendered Markdown so the two never disagree.
+            resolved_next = case.get("next", "") or packet.get("recommendedStep", "")
+            plan = packet["commentPlan"]
+            preview_md = "\n\n".join(
+                (
+                    f"**Re: {ref_link(key)}**",
+                    "### TL;DR",
+                    f"Triage verdict: {verdict.replace('_', ' ')}. "
+                    + _linked_text(case["finding"]),
+                    _linked_text(case["verification"]),
+                    _linked_text(case["blocker"]),
+                    *([] if review_prs else ["Evidence: " + ref_link(ref if original else key)]),
+                    "### Next steps",
+                    "- "
+                    + _linked_text(resolved_next)
+                    + (" — " + ", ".join(ref_link(pr) for pr in review_prs) if review_prs else ""),
+                    comment_footer(
+                        fingerprint,
+                        verified_metrics.get(key, "") if plan.get("metricsFile") else "",
+                    ),
+                )
+            )
+            case["reviewPreview"] = {
+                "verdict": verdict,
+                "gaps": all_gaps,
+                "nextStep": resolved_next,
+                "fingerprint": fingerprint,
+                "markdown": preview_md,
+                "adf": render_adf(preview_md),
+            }
+            eligible = original and plan["status"] in {"propose", "review_required"}
+            case["delivery"] = "comment_only" if eligible else "review_only"
+            if eligible:
+                case["proposedComment"] = preview_md
+            else:
+                case.pop("proposedComment", None)
+            case["jiraTransition"] = {
+                "observed": transition["observed"],
+                "state": "no_action",
+                "applied": False,
+                "reason": "The remaining check is handed to the reviewer.",
+            }
+            for field in (
+                "triagedLabelPlan",
+                "jiraLabelPlan",
+                "proposedJiraFields",
+                "jiraFieldSummary",
+                "reporterNextStep",
+                "reporterMention",
+                "featureRequesterMention",
+                "reproductionSteps",
+                "proposedAttachment",
+            ):
+                case.pop(field, None)
         proofs[path] = data
         cases[key] = case
     if cases.keys() != findings.keys():
@@ -764,8 +858,31 @@ def command_finish(args):
         target.parent.mkdir(parents=True, exist_ok=True)
         atomic_write(target, data)
     atomic_write(summary_path, (json.dumps(summary, indent=2) + "\n").encode())
+    # --- after-validation write boundary ---
+    # Deliverable comment files and review-only artifacts are written here
+    # so that a validation failure in a later case never partially mutates
+    # the output of a successfully validated earlier case.
     for key, case in cases.items():
-        if case.get("proposedComment"):
+        if case.get("delivery") == "review_only" and "reviewPreview" in case:
+            preview = case["reviewPreview"]
+            review_only_dir = run / "01-triage/review-only"
+            review_only_dir.mkdir(parents=True, exist_ok=True)
+            atomic_write(
+                review_only_dir / f"{key}.md",
+                (preview["markdown"] + "\n").encode(),
+            )
+            atomic_write(
+                review_only_dir / f"{key}.adf.json",
+                (json.dumps(preview["adf"], indent=2, ensure_ascii=False) + "\n").encode(),
+            )
+            # Clean stale deliverable comment files from the run phase
+            for suffix in (f"{key}.md", f"{key}.adf.json"):
+                stale = run / "01-triage/comments" / suffix
+                if stale.is_file():
+                    stale.unlink()
+        elif case.get("proposedComment"):
+            for suffix in ("md", "adf.json"):
+                (run / "01-triage/review-only" / f"{key}.{suffix}").unlink(missing_ok=True)
             atomic_write(
                 run / "01-triage/comments" / f"{key}.md", (case["proposedComment"] + "\n").encode()
             )
@@ -780,4 +897,21 @@ def command_finish(args):
     index = render_cycle_index(run)
     if index is not None:
         atomic_write(run.parent / "START-HERE.md", index.encode())
+    metrics_planned = {
+        item.get("key"): (item.get("commentPlan") or {}).get("metricsFile", "")
+        for item in packets
+        if isinstance(item, dict)
+    }
+    unverified = [
+        key
+        for key, case in cases.items()
+        if case.get("proposedComment") and metrics_planned.get(key) and key not in verified_metrics
+    ]
+    if unverified:
+        print(
+            "metrics receipt not recorded as attached for "
+            + ", ".join(sorted(unverified))
+            + "; those footers omit the Triage metrics line. Record a host upload with: "
+            "triage.py metrics --run RUN --record-attachment KEY=<jira attachment name>"
+        )
     return 0
