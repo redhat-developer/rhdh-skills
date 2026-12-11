@@ -33,6 +33,8 @@ if str(_scripts_dir) not in sys.path:
     sys.path.insert(0, str(_scripts_dir))
 
 from _support import (  # noqa: E402
+    EN_SOT_REL,
+    TRANSLATIONS_CLI_BUILD_HINT,
     OutputFormatter,
     apply_rhdh_overrides,
     build_delta_reference,
@@ -391,10 +393,7 @@ def cmd_extract(args: argparse.Namespace, fmt: OutputFormatter) -> None:
     if cli_path is None:
         fmt.error(
             "translations-cli not found",
-            next_steps=[
-                "Build the translations workspace: "
-                "cd rhdh-plugins/workspaces/translations && yarn install && yarn build"
-            ],
+            next_steps=[f"Build translations-cli: {TRANSLATIONS_CLI_BUILD_HINT}"],
         )
         sys.exit(1)
 
@@ -506,13 +505,17 @@ def cmd_delta(args: argparse.Namespace, fmt: OutputFormatter) -> None:
         fmt.error("rhdh repo not found — needed for translated SOT", next_steps=["Run preflight"])
         sys.exit(1)
 
-    # EN SOT: primary in rhdh-plugins/workspaces/translations/sot/,
-    # fallback to rhdh/translations/ for backward compatibility.
-    en_sot_dir = find_en_sot_dir(rhdh_plugins_repo=rhdh_plugins_repo, rhdh_repo=rhdh_repo)
+    # EN SOT: rhdh-plugins/workspaces/cli-modules/packages/translations-cli/sot/
+    # only — never fall back to rhdh/translations/ (no *-en.json baselines).
+    en_sot_dir = find_en_sot_dir(rhdh_plugins_repo=rhdh_plugins_repo)
     if en_sot_dir:
         fmt.log_info(f"EN SOT directory: {en_sot_dir}")
     else:
-        fmt.log_warn("EN SOT directory not found — value comparison disabled")
+        fmt.log_warn(
+            "EN SOT directory not found under "
+            "workspaces/cli-modules/packages/translations-cli/sot/ — "
+            "changed-English detection disabled"
+        )
 
     normalized_sprint = sprint.lower() if sprint.startswith("s") else f"s{sprint}"
 
@@ -830,8 +833,21 @@ def cmd_update_sot(args: argparse.Namespace, fmt: OutputFormatter) -> None:
         fmt.error("rhdh-plugins repo not found", next_steps=["Run preflight"])
         sys.exit(1)
 
-    sot_dir = rhdh_plugins_repo / "workspaces" / "translations" / "sot"
-    sot_dir.mkdir(parents=True, exist_ok=True)
+    package_dir = rhdh_plugins_repo / "workspaces" / "cli-modules" / "packages" / "translations-cli"
+    sot_dir = package_dir / "sot"
+    # Require the post-#5815 package; never mkdir -p a deleted
+    # workspaces/translations/ tree.
+    if not package_dir.is_dir():
+        fmt.error(
+            "translations-cli package not found under "
+            "workspaces/cli-modules/packages/translations-cli",
+            next_steps=[
+                "Ensure rhdh-plugins includes the cli-modules translations-cli "
+                "move (rhdh-plugins#5815)"
+            ],
+        )
+        sys.exit(1)
+    sot_dir.mkdir(exist_ok=True)
 
     normalized_sprint = sprint.lower() if sprint.startswith("s") else f"s{sprint}"
     updated: list[dict[str, str]] = []
@@ -883,9 +899,9 @@ def cmd_update_sot(args: argparse.Namespace, fmt: OutputFormatter) -> None:
             fmt.log_fail(f"Failed to create branch: {result.stderr.strip()}")
             sys.exit(1)
 
-    # Stage the updated EN files
+    # Stage the updated EN files under cli-modules only
     en_files = [
-        f"workspaces/translations/sot/{repo_name}-en.json"
+        str(EN_SOT_REL / f"{repo_name}-en.json")
         for repo_name in ("rhdh-plugins", "rhdh", "community-plugins", "backstage")
     ]
     subprocess.run(
@@ -952,7 +968,8 @@ def cmd_update_sot(args: argparse.Namespace, fmt: OutputFormatter) -> None:
             "--body",
             (
                 f"Updates the English reference baseline in "
-                f"`workspaces/translations/sot/` from the {sprint} extraction.\n\n"
+                f"`workspaces/cli-modules/packages/translations-cli/sot/` "
+                f"from the {sprint} extraction.\n\n"
                 f"These `{{repo}}-en.json` files are used by the translation "
                 f"delta script to detect changed English values between releases."
             ),
