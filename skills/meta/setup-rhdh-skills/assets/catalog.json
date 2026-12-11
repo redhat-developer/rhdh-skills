@@ -471,6 +471,12 @@
       "requiresSkills": []
     },
     {
+      "name": "rhdh-osl-bump",
+      "category": "release",
+      "invocation": "model",
+      "requiresSkills": ["rhdh-pr-mr"]
+    },
+    {
       "name": "mutation-gate",
       "category": "reference",
       "invocation": "model",
