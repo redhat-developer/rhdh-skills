@@ -26,6 +26,20 @@ tmpdir=$(mktemp -d)
 trap 'rm -rf "${tmpdir}"' EXIT
 unset PI_MODEL PI_REASONING_LEVEL RHDH_ATTRIBUTION RHDH_ASSISTED_BY 2>/dev/null || true
 
+# glab keyring token fallback: current glab prefixes status lines with "  ✓ ";
+# the extractor must find the token in both shapes and ignore other lines.
+awk '/^glab_token_from_status\(\) \{$/,/^\}$/' "${SH}" > "${tmpdir}/glab-fn.sh"
+# shellcheck source=/dev/null disable=SC1091
+source "${tmpdir}/glab-fn.sh"
+tok=$(printf '  ✓ Token found in operating system keyring: -Fake.tok-42.0test\n' | glab_token_from_status)
+[ "${tok}" = "-Fake.tok-42.0test" ] || { echo "prefixed keyring line not extracted" >&2; exit 1; }
+tok=$(printf 'Token: -Fake.tok-42.0test\n' | glab_token_from_status)
+[ "${tok}" = "-Fake.tok-42.0test" ] || { echo "plain Token line not extracted" >&2; exit 1; }
+tok=$(printf '  ✓ Git operations for gitlab.cee.redhat.com configured to use ssh protocol.\n  ✓ Token found in operating system keyring: -Fake.tok-42.0test\n' | glab_token_from_status)
+[ "${tok}" = "-Fake.tok-42.0test" ] || { echo "token after status lines not extracted" >&2; exit 1; }
+tok=$(printf '  ✓ REST API Endpoint: https://gitlab.cee.redhat.com/api/v4/\n' | glab_token_from_status)
+[ -z "${tok}" ] || { echo "non-token line extracted a token" >&2; exit 1; }
+
 # Fixture parts. No test below repeats a literal attribution: edit a part and
 # every case, including the commit trailer, follows.
 f_tool='paseo'
