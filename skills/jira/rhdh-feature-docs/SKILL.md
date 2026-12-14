@@ -1,12 +1,7 @@
 ---
 name: rhdh-feature-docs
 description: Generate actual RHDH documentation content (AsciiDoc) and release notes by analyzing Jira tickets, PRs, and existing docs. Produces ready-to-use documentation files following RHDH docs repository structure, drafts release notes for features and bugs (including RHDHBUGS bug-fix notes), or identifies specific updates needed to existing documentation. Use when a user provides a Jira feature or bug link and wants documentation or release-note content generated, or says "write the release note for RHDHBUGS-1234".
-compatibility:
-  requires:
-    - acli (Atlassian CLI) installed and authenticated
-    - git (for cloning RHDH docs repository)
-    - GitHub CLI (gh) for fetching PR details (optional)
-    - Python 3.7+ (standard library only, no external packages needed)
+compatibility: "acli (Atlassian CLI) installed and authenticated; git for cloning the RHDH docs repository; GitHub CLI (gh) for fetching PR details (optional); Python 3.7+ standard library only."
 ---
 
 # RHDH Feature Documentation Generator
