@@ -8,7 +8,7 @@ description: >-
   commits and changesets. Does not open a PR in the upstream backstage repo.
   Use for "deploy RHDH translations", "download translations from TMS", or
   "create translation PRs".
-compatibility: "Node 22+, translations-cli built in rhdh-plugins/workspaces/translations, memsource CLI, gh CLI for PRs, prettier in target repos, sibling clones of rhdh-plugins, rhdh, community-plugins, and backstage."
+compatibility: "Node 22+, translations-cli built in rhdh-plugins/workspaces/cli-modules, memsource CLI, gh CLI for PRs, prettier in target repos, sibling clones of rhdh-plugins, rhdh, community-plugins, and backstage."
 ---
 
 # RHDH Translation Deploy

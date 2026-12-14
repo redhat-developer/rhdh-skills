@@ -193,7 +193,8 @@ class JiraClient:
         The token is read only from the JIRA_API_TOKEN environment variable and
         is never logged. Site and email come from JIRA_BASE_URL / JIRA_EMAIL when
         set, otherwise from `acli jira auth status`. Returns None when the token
-        or identity is unavailable.
+        or identity is unavailable, or when the base URL is not HTTPS — the
+        token is never sent over plaintext.
         """
         token = os.environ.get("JIRA_API_TOKEN")
         if not token:
@@ -206,7 +207,15 @@ class JiraClient:
             email = email or acct
         if not base or not email:
             return None
-        return base.rstrip("/"), email, token
+        base = base.rstrip("/")
+        if not base.startswith("https://"):
+            print(
+                f"Refusing to send the Jira token to non-HTTPS base URL {base!r}; "
+                "set JIRA_BASE_URL to an https:// URL.",
+                file=sys.stderr,
+            )
+            return None
+        return base, email, token
 
     def get_remote_links(self, issue_key: str) -> List[Dict]:
         """Fetch remote (web) links for an issue, such as Git Pull Request links.

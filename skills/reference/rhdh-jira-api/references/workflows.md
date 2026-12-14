@@ -12,7 +12,7 @@ New → Refinement → Backlog → In Progress → Release Pending → Closed
 |--------|----------------------------|
 | New | Assignee, Priority, Team |
 | Refinement | Architect, QA Contact, Doc Contact, Link to Feature Request and/or Design Doc, Size (T-shirt) |
-| Backlog | Candidate Version label (`rhdh-n.n-candidate`), Delivery Epics (Eng, QE, Doc) defined. Optional: `stretch` label for stretch goals. |
+| Backlog | Candidate Version label (`rhdh-n.n-candidate`), Delivery Epics (Eng, QE, Doc) defined. Optional stretch-goal pair: `stretch-goal` label plus the Fix Version being attempted. Fix Version is otherwise required at In Progress. |
 | In Progress | Fix Version set. At least one child Epic is In Progress, Dev Complete, Release Pending, or Closed. |
 | Release Pending | Link to Feature Demo(s). ALL child Epics in Release Pending or Closed. |
 | Closed | Target Version publicly available. |
@@ -40,7 +40,7 @@ New → Planning → To Do → In Progress → Dev Complete → Release Pending 
 | To Do | All expected Stories/Tasks defined within the Epic. |
 | In Progress | Stories are in progress. Fix Version updated. |
 | Dev Complete | All linked stories, spikes, and tasks in Closed. Automation (E2E) may still be in progress. |
-| Release Pending | Release Notes fields updated (Release Notes Text + Release Notes Type). All work (stories, spikes, automation) done. |
+| Release Pending | Demo links recorded. All work (stories, spikes, automation) done. Release-note fields are not set on Epics — they belong on the Feature and on Bugs. |
 | Closed | Release (GA) has happened. |
 
 ---

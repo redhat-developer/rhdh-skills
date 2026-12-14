@@ -5,10 +5,10 @@ description: >-
   backstage, compares against the source of truth to find new keys and changed
   English values, applies RHDH-priority overrides for backstage, and uploads
   delta reference JSON files to TMS (Memsource). English SOT lives in
-  rhdh-plugins/workspaces/translations/sot/. Use for "extract translation
-  strings", "generate translation delta", "upload translations to TMS", or
-  "prepare translations for upload".
-compatibility: "Python 3.9+, Node 22+, yarn, translations-cli built in rhdh-plugins/workspaces/translations, memsource CLI for upload, gh CLI for PR creation, all four repos cloned as siblings."
+  rhdh-plugins/workspaces/cli-modules/packages/translations-cli/sot/. Use for
+  "extract translation strings", "generate translation delta", "upload
+  translations to TMS", or "prepare translations for upload".
+compatibility: "Python 3.9+, Node 22+, yarn, translations-cli built in rhdh-plugins/workspaces/cli-modules, memsource CLI for upload, gh CLI for PR creation, all four repos cloned as siblings."
 ---
 
 # RHDH Translation Upload
@@ -26,7 +26,7 @@ since the previous release, ensuring translators only see what needs work.
 | `delta --sprint S` | Compare against SOT, apply RHDH overrides for backstage, filter to Red Hat-owned plugins, produce delta + full files |
 | `upload --sprint S` | Upload delta files to TMS (requires `source ~/.memsourcerc`) |
 | `upload --sprint S --dry-run` | Preview what would be uploaded |
-| `update-sot --sprint S` | Copy full references to `rhdh-plugins/workspaces/translations/sot/{repo}-en.json`, create branch + PR in rhdh-plugins |
+| `update-sot --sprint S` | Copy full references to `rhdh-plugins/workspaces/cli-modules/packages/translations-cli/sot/{repo}-en.json`, create branch + PR in rhdh-plugins |
 
 ## Route
 

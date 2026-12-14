@@ -1,19 +1,19 @@
 ---
 name: rhdh-package-impact
 description: >-
-  Classifies whether an npm package in a Backstage-style plugins monorepo
-  (rhdh-plugins / community-plugins, workspaces/<name>/), the RHDH core repo
+  Use when assessing Dependabot alerts, CVE bumps on rhdh-plugins,
+  community-plugins, or rhdh core, deciding if a CVE is runner-only vs shipped,
+  interactively closing Dependabot alerts, or doing a downstream catalog
+  Dependabot CVE lockfile bump on release-X.Y (skip-sync workspaces,
+  reexport-dist-dynamic) when alerts come from an upstream GitHub Dependabot
+  host. Classifies whether an npm package in a Backstage-style plugins monorepo
+  (rhdh-plugins / community-plugins, workspaces/WS/), the RHDH core repo
   (redhat-developer/rhdh, root yarn.lock), or a GitLab rhdh-plugin-catalog
   release workspace reaches shipped code (PLUGIN_PROD / CORE_PROD), plugin or
   core dev harnesses, local runners (plugins monorepo only), or workspace root
   (WORKSPACE_DEV). Discovers packages from open Dependabot alerts, classifies
-  impact, checks first_patched_version, and bumps via yarn up -R. Use when
-  assessing Dependabot alerts, CVE bumps on rhdh-plugins, community-plugins,
-  or rhdh core, deciding if a CVE is runner-only vs shipped, interactively
-  closing Dependabot alerts, or doing a downstream catalog Dependabot CVE
-  lockfile bump on release-X.Y (skip-sync workspaces, reexport-dist-dynamic)
-  when alerts come from an upstream GitHub Dependabot host — not for Version
-  Packages / overlay promote into catalog.
+  impact, checks first_patched_version, and bumps via yarn up -R. Not for
+  Version Packages / overlay promote into catalog.
 metadata:
   author: Red Hat Developer Hub
   tags:
@@ -39,33 +39,33 @@ dev harnesses, then bump the right lockfile or dismiss only when policy allows.
 
 1. Resolve `SKILL_DIR` to this skill directory (where `SKILL.md` lives).
 2. Pick a row from **Route** and load that workflow file.
-3. Run the matching script from the **Scripts** table with
-   `node "$SKILL_DIR/scripts/<script>" …`. Prefer `--alerts-json` under Fullsend;
-   otherwise set `GITHUB_TOKEN` or `GH_TOKEN` in the process environment (never
-   `--token`, never commit credentials).
+3. Run the matching script from the **Scripts** table via `node` under
+   `$SKILL_DIR/scripts`. Prefer `--alerts-json` under Fullsend; otherwise set
+   `GITHUB_TOKEN` or `GH_TOKEN` in the process environment (never `--token`,
+   never commit credentials).
 4. Present classification / patch-status as a markdown table before any write.
 5. External writes (dismiss, push, PR) go through `/mutation-gate`.
 
 ## Examples
 
 ```bash
-# Discover open Dependabot packages for a workspace
-GITHUB_TOKEN=… node "$SKILL_DIR/scripts/list-dependabot-packages.js" homepage --json
+# Discover open Dependabot packages for a workspace (run from $SKILL_DIR)
+GITHUB_TOKEN=… node scripts/list-dependabot-packages.js homepage --json
 
 # Classify + patch-status table
-GITHUB_TOKEN=… node "$SKILL_DIR/scripts/check-dependabot-patch-status.js" \
+GITHUB_TOKEN=… node scripts/check-dependabot-patch-status.js \
   --repo-root /path/to/rhdh-plugins homepage
 
 # Bump lockfile packages, then format a PR body
-node "$SKILL_DIR/scripts/bump-workspace-packages.js" --repo-root /path/to/rhdh-plugins \
-  homepage --json | node "$SKILL_DIR/scripts/format-bump-pr.js" --with-title
+node scripts/bump-workspace-packages.js --repo-root /path/to/rhdh-plugins \
+  homepage --json | node scripts/format-bump-pr.js --with-title
 ```
 
 ## Goal
 
 For a plugins monorepo workspace (`rhdh-plugins` / `community-plugins`), the
-RHDH core repo (`redhat-developer/rhdh`), or a catalog midstream workspace on
-`release-X.Y`:
+RHDH core repo (`redhat-developer/rhdh`), or a catalog midstream workspace on a
+z-stream release branch:
 
 1. Discover packages from open Dependabot alerts.
 2. Classify each package (plugin/core prod, plugin/core/workspace dev, runner).
@@ -131,8 +131,9 @@ Command flags, examples, and auth rules:
 
 ## Prerequisites
 
-- Checkout is a plugins monorepo (`workspaces/NAME/yarn.lock`), rhdh core (root
-  `yarn.lock` + `packages/`), or catalog midstream with the same workspace shape
+- Checkout is a plugins monorepo (workspace `yarn.lock` under `workspaces/`),
+  rhdh core (root `yarn.lock` + `packages/`), or catalog midstream with the same
+  workspace shape
 - Prefer `yarn install` in the target workspace before classifying
 - `node` ≥ 18
 - `GITHUB_TOKEN` or `GH_TOKEN` in the process environment, or `--alerts-json`
@@ -143,7 +144,7 @@ Command flags, examples, and auth rules:
 - Does not run Dependabot dismiss under Fullsend (`FULLSEND_OUTPUT_DIR`)
 - Complex dual-major bumps (for example `fast-xml-parser`) stay manual
 - Category path `skills/security/` is intentional for this pack; some
-  SkillEvaluator schema checks expect `skills/<name>/`
+  SkillEvaluator schema checks expect `skills/NAME/`
 
 ## Troubleshooting
 

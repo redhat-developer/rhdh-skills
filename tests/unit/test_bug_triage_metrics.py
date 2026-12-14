@@ -269,6 +269,7 @@ def test_harvest_end_to_end(tmp_path):
     assert "what" not in blob
     assert "sessions" not in blob
     assert "ses_test" not in blob
+    assert "expectedButNotSeen" not in blob
 
     only_packets = json.loads(
         (run_root / "01-triage" / "audit" / "metrics" / "TEST-2.json").read_text()

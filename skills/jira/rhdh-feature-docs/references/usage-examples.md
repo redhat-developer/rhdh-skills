@@ -126,7 +126,7 @@ or removed?
 
 4. **Generates Release Notes**
    ```markdown
-   **Type:** Removed functionality
+   **Type:** Removed Functionality
    
    **Suggested Release Note:**
    
@@ -219,7 +219,7 @@ or removed?
 ```
 
 **Release Notes:**
-- ✅ Type: Removed functionality
+- ✅ Type: Removed Functionality
 - ✅ Notes what's removed
 - ✅ Clarifies partners still supported
 
@@ -410,7 +410,7 @@ Document this enhancement: https://redhat.atlassian.net/browse/RHIDP-16234
 | **Output Focus** | Complete new documentation | Update plan + removal guidance |
 | **Unique Outputs** | Full feature docs (13KB) | Documentation update plan (12KB) |
 | **Screenshots** | New screenshots needed | Replace existing screenshots |
-| **Release Note Type** | Feature | Removed functionality |
+| **Release Note Type** | Feature | Removed Functionality |
 | **Migration Guide** | Alpha → Stable APIs | No migration (backward compatible) |
 | **Files Generated** | 3 (docs, release notes, summary) | 4 (docs, update plan, release notes, summary) |
 
