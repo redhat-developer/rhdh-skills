@@ -5,6 +5,8 @@ This guide explains how to write release notes for RHDH features and bug fixes.
 ## Release Note Types
 
 ### 1. Feature
+**Also called:** New Feature — GA support unless stated otherwise.
+
 **When to use:** New functionality or capabilities added to RHDH
 
 **Format:**
@@ -106,8 +108,9 @@ In some environments with restrictive network policies, the Extensions Catalog m
 
 ---
 
-### 7. CVEs
-**When to use:** Security vulnerabilities addressed
+### 7. CVE - Common Vulnerabilities and Exposures
+**When to use:** Security vulnerabilities addressed (rare — normally an RHIDP
+Vulnerability issue with no release note; see the storing section)
 
 **Format:**
 ```markdown
@@ -148,24 +151,24 @@ Generate software templates using AI assistance. This feature is in Developer Pr
 
 ---
 
-### 9. Tech Preview
+### 9. Technology Preview
 **When to use:** Features available for evaluation with limited support
 
 **Format:**
 ```markdown
-### [Feature Name] (Tech Preview)
+### [Feature Name] (Technology Preview)
 
-[Description]. This feature is in Tech Preview with limited support. [Limitations or known gaps].
+[Description]. This feature is in Technology Preview with limited support. [Limitations or known gaps].
 
 **Example:**
-### Multi-Cluster Support (Tech Preview)
+### Multi-Cluster Support (Technology Preview)
 
-Manage and deploy to multiple Kubernetes clusters from a single RHDH instance. This feature is in Tech Preview with limited support and does not yet support all cluster types.
+Manage and deploy to multiple Kubernetes clusters from a single RHDH instance. This feature is in Technology Preview with limited support and does not yet support all cluster types.
 ```
 
 ---
 
-### 10. Release Notes Not Required
+### 10. Release Note Not Required
 **When to use:** Internal changes, refactoring, or updates that don't impact users
 
 **Examples:**
@@ -176,6 +179,95 @@ Manage and deploy to multiple Kubernetes clusters from a single RHDH instance. T
 - Dependency updates (unless security-related)
 
 **No release note generated** - these changes are transparent to users.
+
+---
+
+## Storing the note on the Jira issue
+
+RHDH release notes live in two custom fields on the issue itself (field IDs,
+JQL, and read mechanics are `/rhdh-jira-api`):
+
+- **Release Note Type** — `customfield_10785`, dropdown, **required on
+  Features and Bugs** by the RHDH release-notes process. Jira itself reports
+  the field as optional; a lint job flags violations. When the change needs no
+  note text, set `Release Note Not Required` rather than leaving it empty.
+
+  Which types apply depends on the issue's level in the hierarchy:
+
+  | Level | Types |
+  |---|---|
+  | Feature (RHDHPLAN) | `Feature` (GA support unless stated otherwise; called "New Feature" in the process doc), `Technology Preview`, `Developer Preview`, `Deprecated Functionality`, `Removed Functionality` (a.k.a. Breaking Change), `Enhancement`, `Rebase` |
+  | Epic (RHIDP) | none — no release-note text is expected |
+  | Bug (RHDHBUGS) | `Bug Fix`, `Known Issue` |
+
+  `Rebase` is a valid option that RHDH has not used yet.
+
+  **CVE notes are the exception.** Security fixes are normally tracked as
+  RHIDP Vulnerability issues, which carry no release note. Occasionally the
+  team opens a clone tracker in RHDHBUGS instead, and that bug gets a
+  CVE-typed note. Confirm the issue really is that BUGS clone tracker before
+  drafting one.
+- **Release Note Text** — `customfield_10783`, ADF. It follows the house shape
+  below in the common case, verified 2026-12-09 against released notes
+  (RHDHBUGS-3463, RHDHBUGS-4157), but the shape is not universal: CVE notes are
+  a plain paragraph — the CVE id, a link to the advisory, and a one-sentence
+  description (RHDHBUGS-1643) — and some version-bump fixes are a single
+  paragraph rather than the Before/With pair (RHIDP-14724).
+
+The common shape is two paragraphs:
+
+```
+paragraph 1:
+  "<Outcome-statement title>::"       (ends with a double colon)
+  hardBreak
+  "+"
+  hardBreak
+  "–"                                 (en dash — AsciiDoc open-block marker)
+  hardBreak
+  "Before this update, <problem>."
+paragraph 2:
+  "With this release, <fix>."
+  hardBreak
+  "–"
+```
+
+Body conventions:
+
+- Open with "Before this update, …" and close with "With this release, …".
+- Backticks around code literals (commands, config keys, signal names).
+- AsciiDoc attributes such as `{product-very-short}` appear in released notes;
+  keep them where precedent uses them.
+- No ticket numbers, no internal jargon.
+
+Setting either field is an external write on a Jira target, which
+`/rhdh-jira-update` owns: hand it both field values and let it state the
+update as one operation through `/mutation-gate`, execute, and read the issue
+back.
+
+---
+
+## Bug-fix fast path
+
+The full skill workflow (child issues, PR tree, docs-repo placement) assumes a
+RHDHPLAN **Feature** with descendants. A bug note — typically RHDHBUGS — needs
+almost none of it: a bug has no doc modules to place. When the issue is a bug,
+fetch the issue itself if it is not already in context, skip the child/PR/docs
+machinery, and take this path:
+
+1. **Classify the type** with the decision tree below. A bug fix is almost
+   always `Bug Fix` on `customfield_10785`.
+2. **Check 2–3 released notes of the same type.** Live precedent beats this
+   guide's static examples for tone, length, and format:
+   ```jql
+   project = RHDHBUGS AND cf[10785] is not EMPTY AND statusCategory = Done ORDER BY updated DESC
+   ```
+   Filter to the type you classified — add `AND cf[10785] = 'Bug Fix'` — then
+   read one with `acli jira workitem view <KEY> --fields '*all' --json` and
+   inspect `customfield_10783` against the house shape above.
+3. **Draft in the house format** — the storage section above plus the
+   quality checklist below.
+4. **Hand both field values to `/rhdh-jira-update`** to set as one gated
+   write and read back.
 
 ---
 
@@ -228,14 +320,15 @@ We've completely refactored the Extensions Catalog backend service using a new m
 
 ```
 Is this a user-facing change?
-├─ No → Release notes not required
+├─ No → Release Note Not Required
 └─ Yes
     ├─ Is it a security fix?
-    │   └─ Yes → CVE
+    │   └─ Yes → normally no release note (it lives in an RHIDP Vulnerability
+    │           issue); only a RHDHBUGS clone tracker gets a CVE-typed note
     │
     ├─ Is it removing something?
-    │   ├─ Removed already → Removed functionality
-    │   └─ Removing soon → Deprecated functionality
+    │   ├─ Removed already → Removed Functionality
+    │   └─ Removing soon → Deprecated Functionality
     │
     ├─ Is it a bug fix?
     │   └─ Yes → Bug Fix
@@ -246,7 +339,7 @@ Is this a user-facing change?
     ├─ Is it new functionality?
     │   ├─ Production-ready → Feature
     │   ├─ For testing only → Developer Preview
-    │   └─ Limited support → Tech Preview
+    │   └─ Limited support → Technology Preview
     │
     └─ Is it improving existing functionality?
         └─ Yes → Enhancement
@@ -275,11 +368,11 @@ Is this a user-facing change?
 - Issue type is "Bug" in Jira
 - Description describes incorrect behavior
 
-**Deprecated functionality:**
+**Deprecated Functionality:**
 - Epic title contains: "Deprecate"
 - Description mentions: "will be removed in", "deprecated in favor of"
 
-**Removed functionality:**
+**Removed Functionality:**
 - Epic title contains: "Remove", "Sunset", "Delete"
 - Description confirms complete removal
 
@@ -287,13 +380,14 @@ Is this a user-facing change?
 - Epic type is "Known Issue" or "Problem"
 - Describes issue without providing fix
 
-**Developer Preview / Tech Preview:**
+**Developer Preview / Technology Preview:**
 - Epic description mentions: "preview", "experimental", "not supported"
 - Labels include: "developer-preview", "tech-preview"
 
-**CVE:**
-- Epic title starts with "CVE-" or mentions security vulnerability
-- Labels include: "security", "cve"
+**CVE (rare):**
+- Normally a security fix lives in an RHIDP Vulnerability issue and gets no
+  release note; only the occasional RHDHBUGS clone tracker carries one
+- That issue's title starts with "CVE-"
 
 ---
 
@@ -308,7 +402,7 @@ Some changes may warrant multiple release note entries:
 
 The New Frontend System (NFS) is now Generally Available. All plugin APIs have graduated from alpha to stable.
 
-### Old Frontend System APIs (Deprecated functionality)
+### Old Frontend System APIs (Deprecated Functionality)
 
 The legacy frontend system APIs are deprecated and will be removed in RHDH 3.0. Migrate to NFS stable APIs.
 ```
@@ -357,9 +451,9 @@ Released: [Date]
 #### [Feature Name] (Developer Preview)
 [Description and how to enable]
 
-### Tech Preview Features
+### Technology Preview Features
 
-#### [Feature Name] (Tech Preview)
+#### [Feature Name] (Technology Preview)
 [Description and limitations]
 
 ### Security Updates
@@ -381,7 +475,7 @@ When generating release notes from Jira epics:
 4. **Check "Release Enablement/Demo" section** for release note text
 5. **Look for "Customer Considerations"** for migration guidance
 6. **Default to "Feature"** if unclear and user-visible
-7. **Default to "Release notes not required"** if purely internal
+7. **Default to `Release Note Not Required`** if purely internal
 
 ---
 
@@ -404,7 +498,9 @@ Before finalizing release notes:
 ## Polishing the prose
 
 After drafting the release note and any narrative documentation, invoke the
-prose-editing skill once on that prose. It returns the same content with grammar,
+prose-editing skill once on that prose, naming the register. Published
+release-note text is operator-facing, so pass `strict`. prose-editing returns
+the same content with grammar,
 tone, and clarity tightened while leaving technical literals untouched — preserve
 attribute names, IDs, AsciiDoc directives, code, YAML, commands, cross-references,
 and CVE identifiers exactly. Run prose-editing before presenting the result to the

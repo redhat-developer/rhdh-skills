@@ -121,6 +121,19 @@ acli jira workitem transition --key ISSUE_KEY --status "TARGET" --yes
 
 If no transition applies, skip this step silently.
 
+## Setting field values
+
+When the request is to set fields rather than comment or transition — including
+release-note fields handed over by `/rhdh-feature-docs` — use the authenticated
+host adapter: custom fields are not writable through `acli`'s edit path
+(`/rhdh-jira-api` has the adapter table and field IDs). Batch every field
+write for the issue into one gated operation, then read back with
+`view --fields '*all'` and report what landed.
+
+For release notes, set `customfield_10785` to the exact dropdown label and
+`customfield_10783` to the drafted ADF. `/rhdh-feature-docs` owns the note's
+type, shape, and wording; do not compose or rewrite it here.
+
 ## Step 5 — Propose links
 
 If the session revealed dependencies not yet tracked, offer them:
@@ -160,7 +173,7 @@ jql: "parent = {feature_key} AND issuetype = Epic"
 ```
 
 If every sibling Epic is in Release Pending or Closed — Dev Complete is not
-enough, since Epics still need Release Notes fields and demo links — do **not**
+enough, since Epics still need demo links — do **not**
 transition the Feature. Say: "All Epics under {feature_key} are complete. The
 Feature Owner is {owner}. Recommend reaching out to {owner} to move it to Release
 Pending." Transitioning a Feature is the Feature Owner's call.
