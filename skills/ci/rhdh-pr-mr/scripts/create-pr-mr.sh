@@ -203,6 +203,13 @@ fi
 # bogus "rebase conflicts" error later. An existing branch is checked out
 # as-is; a branch that does not exist yet is created from the current HEAD
 # (the commit-the-caller-just-made flow).
+# Extract the token from `glab auth status -t` output, tolerating the status
+# prefix current glab releases print on each line ("  ✓ Token found in operating
+# system keyring: <token>") as well as the plain "Token: <token>" shape.
+glab_token_from_status() {
+  sed -nE 's/.*Token found in operating system [^:]*: ([A-Za-z0-9._-]+)[[:space:]]*$/\1/p; s/.*Token:[[:space:]]+([A-Za-z0-9._-]+)[[:space:]]*$/\1/p' | head -1
+}
+
 checkout_head_branch() {
   if git show-ref -q --verify "refs/heads/${1}"; then
     git checkout "${1}" >/dev/null
@@ -333,10 +340,9 @@ else
   if [[ -z "${tok}" ]] && command -v glab >/dev/null 2>&1; then
     # Stored-login fallback: capture inside command substitution only; the
     # credential never crosses stdout of this script. glab prints its value
-    # on the 'Token found in operating system' stderr line.
-    tok=$(glab auth status --hostname "${glab_host}" -t 2>&1 \
-      | sed -nE 's/^Token found in operating system [^:]*: ([A-Za-z0-9._-]+)$/\1/p; s/^Token:[[:space:]]+([A-Za-z0-9._-]+)$/\1/p' \
-      | head -1)
+    # on the 'Token found in operating system' line — status-prefixed in
+    # current releases ("  ✓ Token found in operating system keyring: …").
+    tok=$(glab auth status --hostname "${glab_host}" -t 2>&1 | glab_token_from_status)
   fi
   if [[ -z "${tok}" ]]; then
     echo "[ERROR] PRIVATE_API_TOKEN or PRIVATE_TOKEN required for GitLab MR (or run: glab auth login --hostname ${glab_host})" >&2
