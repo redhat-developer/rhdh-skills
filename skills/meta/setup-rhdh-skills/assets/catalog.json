@@ -92,6 +92,14 @@
       ]
     },
     {
+      "name": "rhdh-team-sprint-summary",
+      "category": "jira",
+      "invocation": "model",
+      "requiresSkills": [
+        "rhdh-jira-api"
+      ]
+    },
+    {
       "name": "rhdh-jira-update",
       "category": "jira",
       "invocation": "model",
