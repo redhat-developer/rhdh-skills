@@ -16,7 +16,7 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-GANGWAY_URL = "https://gangway-ci.apps.ci.l2s4.p1.openshiftapps.com/v1/executions"
+GANGWAY_URL = "https://gangway-ci.apps.master.ci.devcluster.openshift.com/v1/executions"
 SETUP_GUIDANCE = "Run /setup-rhdh-skills openshift-ci, then retry."
 
 
