@@ -56,9 +56,11 @@ is the difference between a fix and a wrong fix.
    its basis.
 6. **Write.** `scripts/apply.py` checks the precondition, writes, reads back, and
    records before and after.
-7. **Comment and report.** One receipt comment per changed issue, mentioning the
-   assignee or the reporter, then a short summary of fixed work and genuine
-   exceptions.
+7. **Comment and report.** At most one consolidated receipt comment per issue,
+   covering what changed with its basis and what remains unresolved — the one
+   question for a blocked finding, the prepared options for an escalated one —
+   mentioning the assignee or the reporter, then a short summary of fixed work
+   and genuine exceptions.
 
 ## Outcomes
 
@@ -147,15 +149,23 @@ go through `/prose-editing`; free-form Release Note Text does.
 
 ## The comment is a receipt
 
-One comment per distinct batch of changes on an issue, opening with
-`[rhdh-jira-lint]` and a short batch hash. A retry of the same batch finds the
-hash and writes nothing; a genuinely different batch gets its own comment. It
-never stacks the same change twice.
+At most one consolidated comment per issue per run, opening with
+`[rhdh-jira-lint]` and a short batch hash. It covers both sections of the run's
+work: what changed, field by field with its basis, and what remains unresolved
+— a blocked finding states the one question that unblocks it, an escalated
+finding presents the prepared options. It never makes an unauthorised change
+alongside them.
 
-The comment records what changed, field by field, with the basis, and mentions
-the assignee, or the reporter when the issue is unassigned. It does not ask for
-the work, because the work was done. A change that needs a person is an
-escalation and goes in the summary, not into the issue as a reminder.
+A write-batch comment is scoped to its run: a retry of the same run finds the
+hash and posts nothing, and a genuinely different batch gets its own comment.
+An unresolved-only comment is content-addressed instead: its hash comes from
+the findings and their explanation, not the run, so a scheduled sweep that
+finds the same violation next week posts nothing new. A materially changed
+finding gets a new comment.
+
+The comment mentions the assignee, or the reporter when the issue is
+unassigned. No comment at all when nothing changed and nothing is unresolved,
+and none for an honoured exemption — those stay silent.
 
 ## Rules that are not negotiable
 

@@ -32,7 +32,8 @@ One marker comment per distinct batch of changes on an issue, written by
 |---|---|
 | A field changed | Yes — every change in that batch, with its basis |
 | A field changed and another finding is blocked or escalated | Yes — separate “what changed” and “what wasn’t changed” sections |
-| Nothing changed on the issue | No comment |
+| Only unresolved findings | Yes — what wasn’t changed, with the one question or the prepared options |
+| Nothing changed and nothing unresolved | No comment |
 | A write failed or a precondition no longer held | No comment; the issue is reported as needs review |
 | A decision needs a person | It is included under “what wasn’t changed” and in the run summary |
 | A person already exempted the issue | No comment; the exemption stands |
@@ -40,6 +41,14 @@ One marker comment per distinct batch of changes on an issue, written by
 Address the assignee. When the issue is unassigned, address the reporter — they
 raised it, so they are the only person with context. When both are absent, post
 without a mention and surface the issue as an escalation.
+
+A comment is also posted when the run resolved nothing on the issue but has
+something unresolved to say: a blocked finding names the one question that
+unblocks it, and an escalated finding presents the prepared options. Those
+comments are content-addressed — a later run that finds the same unresolved
+violation with the same explanation maps to the same comment and posts nothing
+new, so a scheduled sweep does not nag weekly. A materially changed finding
+gets a new comment.
 
 Every comment is restricted to the `Red Hat Employee` Jira group. The comment
 says what was done, why, and what could not be safely decided. It never asks for

@@ -90,8 +90,13 @@ being deterministic.
 A second run with no new work must change nothing.
 
 - Preconditions make a repeat write a skip.
-- The comment carries a batch hash derived from the run ID and canonical
-  operations; a retry finds it and posts nothing.
+- A write-batch comment carries a batch hash derived from the run ID and the
+  canonical operations; a retry finds it and posts nothing.
+- An unresolved-only comment is content-addressed instead: its hash comes from
+  the findings and their explanation, not the run, so a scheduled run that
+  finds the same unresolved violation posts nothing new. A materially changed
+  finding — a new rule, a new decision, or a different explanation — gets a
+  new comment.
 - An existing human exemption is honored, not re-litigated.
 - The receipt records before and after, so a value that flipped back is visible.
 
@@ -100,12 +105,17 @@ A second run with no new work must change nothing.
 The comment is the audit trail: it turns a silent field edit into a record the
 assignee can check. It is also the only place a run generates notifications.
 
-- One comment per distinct batch of changes, never one per field and never a
-  duplicate on retry.
-- No comment when nothing changed.
+- At most one consolidated comment per issue per run — never one per field —
+  covering both the changes that landed and the findings left unresolved.
+- No comment when nothing changed and nothing is unresolved, and none for an
+  issue whose exemption stands.
+- Blocked findings state the one question needed to unblock them; escalated
+  findings present the prepared options. Neither is ever accompanied by an
+  unauthorised change.
 - Mention the assignee, else the reporter; if neither exists, post without a
   mention and escalate the unowned issue.
-- Blocked and escalated findings are reported under “what wasn’t changed”.
+- Unresolved-only comments are content-addressed, so a scheduled sweep does
+  not repeat the same question every week.
 - The hard fifty-issue and fifty-operation caps are also the comment budget.
 
 Jira notifies watchers per comment, so a cap is a notification cap. At the default

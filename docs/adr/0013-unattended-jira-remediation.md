@@ -40,7 +40,10 @@ write:
 - the payload uses a field and value the rule supports;
 - the plan does not exceed fifty issues or fifty operations;
 - every write is read back, and a mismatch is reported as failed;
-- a comment is posted only when every write on that issue verifies;
+- at most one consolidated comment is posted per issue per run: a write receipt
+  only after every write on that issue verifies, and an unresolved-only comment
+  that carries the blocked question or the escalated options and never repeats
+  while the finding is unchanged;
 - comments are restricted to the `Red Hat Employee` Jira group;
 - field writes and comments suppress Jira notifications;
 - the receipt and guarded revert plan are written durably after every issue.

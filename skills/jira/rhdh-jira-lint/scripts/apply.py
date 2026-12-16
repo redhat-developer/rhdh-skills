@@ -736,24 +736,47 @@ def field_is_blank(rule: str, current: Any) -> bool:
 
 
 def batch_id(issue: dict[str, Any], run_id: str) -> str:
-    material = {
-        "run_id": run_id,
+    """One id per distinct batch of changes on an issue.
+
+    A batch that writes fields is a one-time event, so its id is scoped to the
+    run: a retry of the same run maps to the same comment, a genuinely new
+    batch gets its own. A batch that only reports unresolved findings is
+    content-addressed instead, so a scheduled run that finds the same
+    unresolved violation with the same explanation maps to the same comment
+    and posts nothing new, while a materially changed finding — a new rule, a
+    new decision, or a different explanation — gets a new comment.
+    """
+    supported = [finding for finding in issue["findings"] if finding.get("decision") == "supported"]
+    not_changed = [
+        finding for finding in issue["findings"] if finding.get("decision") != "supported"
+    ]
+    material: dict[str, Any] = {
         "key": issue["key"],
-        "supported": [
-            {
-                "rule": finding["rule"],
-                "set": finding.get("set"),
-                "evidence": finding.get("evidence"),
-            }
-            for finding in issue["findings"]
-            if finding.get("decision") == "supported"
-        ],
-        "not_changed": [
-            {"rule": finding["rule"], "decision": finding.get("decision")}
-            for finding in issue["findings"]
-            if finding.get("decision") != "supported"
-        ],
+        "supported": sorted(
+            (
+                {
+                    "rule": finding["rule"],
+                    "set": finding.get("set"),
+                    "evidence": finding.get("evidence"),
+                }
+                for finding in supported
+            ),
+            key=lambda item: str(item["rule"]),
+        ),
+        "not_changed": sorted(
+            (
+                {
+                    "rule": finding["rule"],
+                    "decision": finding.get("decision"),
+                    "reason": finding.get("reason") or (finding.get("evidence") or {}).get("basis"),
+                }
+                for finding in not_changed
+            ),
+            key=lambda item: str(item["rule"]),
+        ),
     }
+    if supported:
+        material["run_id"] = run_id
     return digest(material)[:12]
 
 
@@ -772,16 +795,37 @@ def _bullet(text: str) -> dict[str, Any]:
     }
 
 
+def _not_changed_line(finding: dict[str, Any]) -> str:
+    """One unresolved finding: the violation, then what resolves it.
+
+    `insufficient` findings carry the one question that unblocks them;
+    `human_required` findings carry the prepared options. Both come from the
+    finding's evidence, so the assignee reads what is needed, not a generic
+    request to "fix the field".
+    """
+    evidence = finding.get("evidence") or {}
+    reason = finding.get("reason") or evidence.get("basis")
+    parts = [f"{finding['rule']}: {reason}"]
+    question = evidence.get("question")
+    if isinstance(question, str) and question.strip():
+        parts.append(f"needs from you: {question}")
+    options = evidence.get("options")
+    if isinstance(options, list) and options:
+        numbered = "; ".join(f"{index}. {option}" for index, option in enumerate(options, 1))
+        parts.append(f"options: {numbered}")
+    return " — ".join(str(part) for part in parts)
+
+
 def build_comment_adf(issue: dict[str, Any], run_id: str) -> dict[str, Any]:
     changed = []
     not_changed = []
     for finding in issue["findings"]:
-        label = f"{finding['rule']}: {finding.get('reason') or finding['evidence'].get('basis')}"
         if finding.get("decision") == "supported":
-            changed.append(label)
+            changed.append(
+                f"{finding['rule']}: {finding.get('reason') or finding['evidence'].get('basis')}"
+            )
         else:
-            reason = finding.get("reason") or finding["evidence"].get("basis")
-            not_changed.append(f"{label} — {reason}")
+            not_changed.append(_not_changed_line(finding))
     content = [
         _paragraph(
             [_text_node(f"{COMMENT_MARKER} Automated hygiene update ({batch_id(issue, run_id)}).")]
@@ -793,7 +837,8 @@ def build_comment_adf(issue: dict[str, Any], run_id: str) -> dict[str, Any]:
     if not_changed:
         content.append(_paragraph([_text_node("What wasn’t changed")]))
         content.extend(_bullet(f"- {item}") for item in not_changed)
-    content.append(_paragraph([_text_node("No existing values were overwritten.")]))
+    if changed:
+        content.append(_paragraph([_text_node("No existing values were overwritten.")]))
     mention = issue.get("mention")
     if mention and mention.get("accountId"):
         name = str(mention.get("displayName") or "there")
@@ -985,7 +1030,28 @@ def run_issue(
         elif "human_required" in decisions:
             result["status"] = "escalated"
         else:
+            # An honoured exemption needs no explanation on the issue.
             result["status"] = "waived"
+            return result
+        adf = build_comment_adf(issue, run_id)
+        if dry_run:
+            result["comment"] = {
+                "key": key,
+                "batch": batch_id(issue, run_id),
+                "status": "planned",
+                "body": adf,
+            }
+            return result
+        try:
+            comment_outcome = upsert_comment(credential, issue, run_id, adf)
+        except ApplyError as exc:
+            if exc.status == 401:
+                raise FatalRunError(str(exc)) from exc
+            result.update(status="failed", error=f"comment failed: {exc}")
+            return result
+        result["comment"] = comment_outcome
+        if comment_outcome.get("status") == "failed":
+            result["status"] = "failed"
         return result
 
     for finding in supported:
@@ -1046,6 +1112,12 @@ def run_issue(
     if dry_run:
         result["status"] = "planned"
         result["payload"] = {"fields": payload}
+        result["comment"] = {
+            "key": key,
+            "batch": batch_id(issue, run_id),
+            "status": "planned",
+            "body": build_comment_adf(issue, run_id),
+        }
         return result
 
     try:

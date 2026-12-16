@@ -218,7 +218,11 @@ batch. Other issues and unaffected rules continue.
 
 ## 8. Escalations and blocked findings
 
-Neither is written to the issue. Group them by owner and send one summary:
+Neither is written to the issue as a field change. Each one is carried in that
+issue's consolidated comment — the blocked finding with its one question, the
+escalated one with its options — and, when the issue had nothing to write,
+that comment is the only one posted. Group them by owner as well and send one
+summary:
 
 ```text
 Needs your call (2)

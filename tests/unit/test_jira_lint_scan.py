@@ -1408,3 +1408,237 @@ def test_main_confirm_refuses_an_overlapping_run(scan, apply, monkeypatch, tmp_p
     )
     assert code == 0
     assert len(writes) == 1
+
+
+def _blocked_plan():
+    """A plan whose only finding is insufficient: nothing to write, a question to ask."""
+    plan = valid_plan()
+    issue = plan["issues"][0]
+    issue["findings"] = [
+        finding for finding in issue["findings"] if finding.get("decision") != "supported"
+    ]
+    assert issue["findings"] and all(
+        finding.get("decision") == "insufficient" for finding in issue["findings"]
+    )
+    return plan
+
+
+def _escalated_plan():
+    """A plan whose only finding needs a person: the violation plus prepared options."""
+    plan = valid_plan()
+    issue = plan["issues"][0]
+    issue["findings"] = [
+        {
+            "rule": "LINT-FF-PRIORITY",
+            "action": "escalate",
+            "decision": "human_required",
+            "reason": "Feature Freeze for 1.10.0; priority is Major.",
+            "evidence": {
+                "basis": "After Feature Freeze only Critical or Blocker may stay in progress.",
+                "phase": "Feature Freeze",
+                "options": [
+                    "move the fix version to a later release",
+                    "escalate the priority with the PM and Release Manager",
+                    "descope from the release",
+                ],
+            },
+        }
+    ]
+    return plan
+
+
+def test_batch_id_for_unresolved_findings_ignores_the_run(apply):
+    """Cross-run dedup: the same unresolved violation must not re-comment weekly."""
+    plan = _blocked_plan()
+    issue = plan["issues"][0]
+
+    first = apply.batch_id(issue, "run-2026-12-16")
+    second = apply.batch_id(issue, "run-2026-12-23")
+    assert first == second
+
+    issue["findings"][0]["reason"] = "Scope is ambiguous between the provider change and auth."
+    assert apply.batch_id(issue, "run-2026-12-16") != first
+
+
+def test_run_issue_posts_comment_for_blocked_findings(apply, monkeypatch):
+    plan = _blocked_plan()
+    issue = plan["issues"][0]
+    current = _issue_state(issue)
+    writes = []
+    posted = []
+
+    monkeypatch.setattr(apply, "read_issue", lambda credential, key, fields: current)
+    monkeypatch.setattr(apply, "write_issue", lambda credential, key, fields: writes.append(key))
+    monkeypatch.setattr(
+        apply,
+        "upsert_comment",
+        lambda credential, planned_issue, run_id, adf: (
+            posted.append(adf) or {"key": planned_issue["key"], "status": "created"}
+        ),
+    )
+
+    result = apply.run_issue("credential", issue, plan["fields"], "run-1", set(), False)
+
+    assert result["status"] == "blocked"
+    assert writes == []
+    assert len(posted) == 1
+    text = apply.comment_text(posted[0])
+    assert "What wasn’t changed" in text
+    assert "needs from you: Does this include migration?" in text
+    assert "What changed" not in text
+
+
+def test_run_issue_posts_options_for_escalated_findings(apply, monkeypatch):
+    plan = _escalated_plan()
+    issue = plan["issues"][0]
+    current = _issue_state(issue)
+    writes = []
+    posted = []
+
+    monkeypatch.setattr(apply, "read_issue", lambda credential, key, fields: current)
+    monkeypatch.setattr(apply, "write_issue", lambda credential, key, fields: writes.append(key))
+    monkeypatch.setattr(
+        apply,
+        "upsert_comment",
+        lambda credential, planned_issue, run_id, adf: (
+            posted.append(adf) or {"key": planned_issue["key"], "status": "created"}
+        ),
+    )
+
+    result = apply.run_issue("credential", issue, plan["fields"], "run-1", set(), False)
+
+    assert result["status"] == "escalated"
+    assert writes == []
+    assert len(posted) == 1
+    text = apply.comment_text(posted[0])
+    assert "LINT-FF-PRIORITY" in text
+    assert "options: 1. move the fix version to a later release" in text
+    assert "2. escalate the priority" in text
+
+
+def test_run_issue_waived_issue_gets_no_comment(apply, monkeypatch):
+    plan = valid_plan()
+    issue = plan["issues"][0]
+    issue["findings"] = [
+        {
+            "rule": "LINT-COMPONENT",
+            "action": "review-waiver",
+            "decision": "waived",
+            "reason": "A person exempted the issue.",
+            "evidence": {"basis": "hygiene-waived label present."},
+        }
+    ]
+    current = _issue_state(issue)
+    posted = []
+    monkeypatch.setattr(apply, "read_issue", lambda credential, key, fields: current)
+    monkeypatch.setattr(
+        apply,
+        "upsert_comment",
+        lambda credential, planned_issue, run_id, adf: posted.append(adf),
+    )
+
+    result = apply.run_issue("credential", issue, plan["fields"], "run-1", set(), False)
+
+    assert result["status"] == "waived"
+    assert result["comment"] is None
+    assert posted == []
+
+
+def test_upsert_dedupes_unresolved_comments_across_runs(apply, monkeypatch):
+    """A later scheduled run finds the same violation: the comment is unchanged."""
+    plan = _blocked_plan()
+    issue = plan["issues"][0]
+    adf = apply.build_comment_adf(issue, "run-2026-12-23")
+    existing = {
+        "id": "comment-1",
+        "body": adf,
+        "visibility": apply.COMMENT_VISIBILITY,
+    }
+    monkeypatch.setattr(apply, "all_comments", lambda credential, key: [existing])
+
+    result = apply.upsert_comment("credential", issue, "run-2026-12-23", adf)
+
+    assert result["status"] == "unchanged"
+
+
+def test_dry_run_proposes_unresolved_comment_without_posting(apply, monkeypatch):
+    plan = _blocked_plan()
+    issue = plan["issues"][0]
+    current = _issue_state(issue)
+    writes = []
+    posted = []
+    monkeypatch.setattr(apply, "read_issue", lambda credential, key, fields: current)
+    monkeypatch.setattr(apply, "write_issue", lambda credential, key, fields: writes.append(key))
+    monkeypatch.setattr(
+        apply,
+        "upsert_comment",
+        lambda credential, planned_issue, run_id, adf: posted.append(adf),
+    )
+
+    result = apply.run_issue("credential", issue, plan["fields"], "run-1", set(), True)
+
+    assert result["status"] == "blocked"
+    assert result["comment"]["status"] == "planned"
+    assert "needs from you" in apply.comment_text(result["comment"]["body"])
+    assert writes == []
+    assert posted == []
+
+
+def test_dry_run_proposes_the_write_comment_without_posting(apply, monkeypatch):
+    plan = valid_plan()
+    issue = plan["issues"][0]
+    before = _issue_state(issue)
+    after = {"fields": {**before["fields"], "components": [{"name": "Authentication"}]}}
+    writes = []
+    posted = []
+    reads = [before, after]
+    monkeypatch.setattr(
+        apply, "read_issue", lambda credential, key, fields: reads.pop(0) if reads else after
+    )
+    monkeypatch.setattr(apply, "write_issue", lambda credential, key, fields: writes.append(key))
+    monkeypatch.setattr(
+        apply,
+        "upsert_comment",
+        lambda credential, planned_issue, run_id, adf: posted.append(adf),
+    )
+
+    result = apply.run_issue("credential", issue, plan["fields"], "run-1", set(), True)
+
+    assert result["status"] == "planned"
+    assert result["comment"]["status"] == "planned"
+    body = apply.comment_text(result["comment"]["body"])
+    assert "What changed" in body
+    assert "What wasn’t changed" in body
+    assert writes == []
+    assert posted == []
+
+
+def test_mixed_issue_gets_one_consolidated_comment(apply, monkeypatch):
+    plan = valid_plan()
+    issue = plan["issues"][0]
+    before = _issue_state(issue)
+    after = {"fields": {**before["fields"], "components": [{"name": "Authentication"}]}}
+    writes = []
+    posted = []
+    reads = [before, after]
+    monkeypatch.setattr(
+        apply, "read_issue", lambda credential, key, fields: reads.pop(0) if reads else after
+    )
+    monkeypatch.setattr(apply, "write_issue", lambda credential, key, fields: writes.append(key))
+    monkeypatch.setattr(
+        apply,
+        "upsert_comment",
+        lambda credential, planned_issue, run_id, adf: (
+            posted.append(adf) or {"key": planned_issue["key"], "status": "created"}
+        ),
+    )
+
+    result = apply.run_issue("credential", issue, plan["fields"], "run-1", set(), False)
+
+    assert result["status"] == "completed"
+    assert len(writes) == 1
+    assert len(posted) == 1
+    text = apply.comment_text(posted[0])
+    assert "What changed" in text
+    assert "What wasn’t changed" in text
+    assert "needs from you: Does this include migration?" in text
