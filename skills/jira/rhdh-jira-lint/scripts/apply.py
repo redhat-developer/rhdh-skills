@@ -70,6 +70,7 @@ except ImportError as exc:  # pragma: no cover - exercised only on broken instal
     ) from exc
 
 import scan as scan_mod  # noqa: E402
+from _scan_helpers import FIELD_NAMES  # noqa: E402
 
 COMMENT_MARKER = "[rhdh-jira-lint]"
 COMMENT_VISIBILITY = {"type": "group", "value": "Red Hat Employee"}
@@ -632,11 +633,11 @@ def validate_field_mapping(plan: dict[str, Any], credential: str) -> None:
     resolves the IDs by name itself and requires the plan to agree.
     """
     try:
-        resolved, missing = resolve_custom_fields(credential, scan_mod.FIELD_NAMES)
+        resolved, missing = resolve_custom_fields(credential, FIELD_NAMES)
     except JiraClientError as exc:
         raise ApplyError(str(exc), status=exc.status) from exc
     for logical, planned_id in plan["fields"].items():
-        if logical not in scan_mod.FIELD_NAMES:
+        if logical not in FIELD_NAMES:
             raise ApplyError(f"plan.fields carries unknown field {logical!r}", code=2)
         if logical in missing:
             raise ApplyError(

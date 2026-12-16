@@ -301,7 +301,7 @@ def test_acceptance_criteria_count_reads_adf_and_wiki(scan):
             },
         ],
     }
-    assert scan.acceptance_criteria_count(scan._flatten_adf(adf)) == 2
+    assert scan.acceptance_criteria_count(scan.description_text({"description": adf})) == 2
 
 
 def test_release_calendar_parsing(tmp_path, scan):
