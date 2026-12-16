@@ -294,10 +294,13 @@ Without a ledger the harvest falls back to matching session titles
 
 The `Triage metrics:` footer pointer and the Jira attachment are on by
 default (`ATTACH_METRICS_RECEIPT` in `scripts/bugtriage/comments.py`); the
-footer renders the pointer only when the sanitized receipt is attached, so
-a draft never references a file the ticket does not carry. At delivery
-time, after posting the ADF comment, attach each bug's sanitized receipt
-and verify it landed:
+footer renders the pointer only when a verified upload is recorded in
+`01-triage/audit/delivery.json`, so a draft never references a file the
+ticket does not carry. At delivery time, attach each bug's sanitized
+receipt, then re-run `finish` with the same results before posting the ADF
+comment, so the footer names the receipt a Jira reader can open. `finish`
+prints which keys still lack a verified attachment; those footers omit the
+`Triage metrics:` line until the upload is recorded:
 
 ```bash
 JIRA_SITE=stage-redhat.atlassian.net JIRA_EMAIL=you@example.com \
@@ -307,6 +310,11 @@ JIRA_API_TOKEN=… python3 scripts/triage.py metrics --run review --attach
 The upload uses `POST /rest/api/3/issue/KEY/attachments` (acli has no
 attachment upload command), reads the issue back to confirm the filename,
 and records every verified write in `01-triage/audit/delivery.json`.
+When the issue already carries a receipt — the stable name or a legacy
+dated name — no second file is attached; the existing one is read back and
+compared against this run's harvested receipt, and a stale file from an
+earlier triage stays unverified, so the footer omits the pointer. Delete
+the stale attachment and re-run to replace it.
 Credentials come from the environment or `--site/--email/--token-file`;
 the harvest itself never reads secrets. If the comment was already posted
 without the pointer, update that comment in place rather than posting
