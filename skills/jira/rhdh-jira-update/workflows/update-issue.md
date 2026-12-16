@@ -87,6 +87,13 @@ Confirm before posting: "Proposed comment: {comment}. Post this? [y/N/edit]"
 acli jira workitem comment create --key ISSUE_KEY --body "comment text"
 ```
 
+> If the comment carries customer-identifying detail, SFDC case context, or any
+> "private/internal" note, state `visibility: Red Hat Employee` in the plan and create
+> it via the host adapter, not `acli`/`jira`. A plan that says "private comment" without
+> a `visibility`/`security` field is incomplete — block it. After posting, read back
+> `acli jira workitem comment list --key KEY --json` and assert `visibility.type/value`
+> is set; no `visibility` means it posted public.
+
 ## Step 4 — Propose a transition
 
 | Session activity | Transition |
