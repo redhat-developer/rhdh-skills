@@ -425,6 +425,17 @@ agreeing independent reviews or a human confirmation. The confidence score
 is citation strength, not a probability. Customer names never appear in
 drafts; delivery accuracy is bounded by what the run actually read.
 
+When a proposed fix passes the checks you can run but a required tool or
+environment is unavailable, record the verified PR in `reviewPRs`, the tests
+that passed in `verification`, the missing check in `blocker`, and the
+reviewer’s exact next action in `next`. Use the evidenced verdict.
+
+For a case with `delivery: comment_only`, preview the standard
+triage comment and sanitized receipt for approval. Keep labels, fields and
+status unchanged. On hosts without timing records, harvest from this run with
+`metrics --run RUN --packets-only`. Follow the attachment and comment sequence
+in the [handoff contract](references/handoff-contract.md).
+
 ## Completion
 
 **End-to-end (default)** completes when every selected bug has a

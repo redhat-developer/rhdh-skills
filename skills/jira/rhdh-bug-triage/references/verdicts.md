@@ -33,6 +33,13 @@ package registries, release records. Only when that evidence genuinely does
 not exist may the verdict stay `unclear`, and the draft says what was tried.
 This changes how hard we look — never what counts as proof.
 
+When a draft fix exists, check the released behavior and the proposed change
+separately. For a rendering defect, compare the released page and patched
+page under the same renderer and content security policy when available.
+A reproduced symptom can establish `still_valid` for that symptom. State
+the scope of the check and name any remaining UI or integration checks.
+A passing build alone establishes that the page builds.
+
 ## Duplicate — needs evidence score at least 0.85
 
 - Looking similar only finds and ranks candidates; it is never enough. A
