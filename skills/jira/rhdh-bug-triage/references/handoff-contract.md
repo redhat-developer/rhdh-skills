@@ -149,7 +149,9 @@ Dry runs end at the preview.
    compares it with this run's harvested receipt before recording it as
    verified; a stale file from an earlier triage under the same name
    stays unverified and the footer omits the pointer — delete it and
-   re-run to replace it. Record a host upload without credentials using
+   re-run to replace it. An attachment that cannot be read back clears
+   the earlier verified record the same way, so the footer omits the
+   pointer until a later run verifies it. Record a host upload without credentials using
    `triage.py metrics --run RUN --record-attachment KEY=FILENAME` where
    FILENAME is the name the host reports Jira accepted — hosts may rename
    the file on upload, and the footer must name what a Jira reader can

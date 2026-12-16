@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import sys
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -515,6 +516,65 @@ def test_attach_receipts_marks_stale_same_name_attachment_unverified(tmp_path):
     assert "differs" in by_key["TEST-1"]["note"]
     # The unverified record replaces any earlier verified entry, so the
     # footer cannot keep naming a stale receipt.
+    delivery = json.loads((run_root / "01-triage" / "audit" / "delivery.json").read_text())
+    entries = [item for item in delivery["attachments"] if item["key"] == "TEST-1"]
+    assert len(entries) == 1
+    assert entries[0]["file"] == "TEST-1-triage-metrics.json"
+    assert entries[0]["verified"] is False
+
+
+def test_attach_receipts_clears_prior_verification_when_attachment_unreadable(tmp_path):
+    """An unreadable attachment supersedes an earlier verified record.
+
+    Delivery starts from a receipt an earlier attach verified. The retry
+    can read the attachment listing but the content fetch fails (HTTP
+    404), so the recorded entry flips to verified: false — which is what
+    finish reads when regenerating the footer, so the Triage metrics
+    pointer is omitted.
+    """
+    db = _build_store(tmp_path / "store.db")
+    run_root = tmp_path / "review"
+    _write_run(run_root)
+    harvest_run(run_root=str(run_root), db_path=db)
+    metrics_dir = run_root / "01-triage" / "audit" / "metrics"
+
+    def verified_opener(req, timeout=60):
+        url = req.full_url
+        assert not url.endswith("/attachments"), "must not re-upload an attached receipt"
+        if "/attachment/content/" in url:
+            return _FakeResponse(200, served[url.rsplit("/", 1)[1]])
+        key = url.rsplit("/issue/", 1)[1].split("?")[0]
+        served["10001"] = (metrics_dir / f"{key}-triage-metrics.json").read_bytes()
+        return _FakeResponse(
+            200,
+            {"fields": {"attachment": [{"id": "10001", "filename": f"{key}-triage-metrics.json"}]}},
+        )
+
+    served = {}
+    attach_receipts(
+        str(run_root), site="s.example.com", email="u", token="t", opener=verified_opener
+    )
+    delivery = json.loads((run_root / "01-triage" / "audit" / "delivery.json").read_text())
+    entry = next(item for item in delivery["attachments"] if item["key"] == "TEST-1")
+    assert entry["verified"] is True  # the earlier delivery verified the receipt
+
+    def unreadable_opener(req, timeout=60):
+        url = req.full_url
+        assert not url.endswith("/attachments"), "must not re-upload an attached receipt"
+        if "/attachment/content/" in url:
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+        key = url.rsplit("/issue/", 1)[1].split("?")[0]
+        return _FakeResponse(
+            200,
+            {"fields": {"attachment": [{"id": "10001", "filename": f"{key}-triage-metrics.json"}]}},
+        )
+
+    results = attach_receipts(
+        str(run_root), site="s.example.com", email="u", token="t", opener=unreadable_opener
+    )
+    by_key = {r["key"]: r for r in results}
+    assert "cannot read attached receipt" in by_key["TEST-1"]["error"]
+    assert by_key["TEST-1"]["verified"] is False
     delivery = json.loads((run_root / "01-triage" / "audit" / "delivery.json").read_text())
     entries = [item for item in delivery["attachments"] if item["key"] == "TEST-1"]
     assert len(entries) == 1

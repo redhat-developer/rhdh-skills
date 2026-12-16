@@ -1131,7 +1131,9 @@ def attach_receipts(
     is recorded as verified: a filename match alone does not prove the
     attached content is this run's, so a stale receipt from an earlier
     triage is recorded ``verified: False`` and the footer omits the
-    pointer. Every upload is verified by reading the issue back and
+    pointer. An attachment that cannot be read back clears any earlier
+    verified record the same way — the footer omits the pointer until a
+    later run verifies it. Every upload is verified by reading the issue back and
     confirming the filename; each verified write is recorded in
     ``01-triage/audit/delivery.json``. Credentials come from the
     arguments or the ``JIRA_SITE``/``JIRA_EMAIL``/``JIRA_API_TOKEN``
@@ -1214,16 +1216,39 @@ def attach_receipts(
                 verified = False
                 note = "attached receipt content not verified"
                 if prior.get("id"):
-                    status, remote = request(
-                        f"{site}/rest/api/3/attachment/content/{prior['id']}",
-                        headers={
-                            "Authorization": f"Basic {auth}",
-                            "Accept": "application/json",
-                        },
-                    )
+                    try:
+                        status, remote = request(
+                            f"{site}/rest/api/3/attachment/content/{prior['id']}",
+                            headers={
+                                "Authorization": f"Basic {auth}",
+                                "Accept": "application/json",
+                            },
+                        )
+                    except (urllib.error.HTTPError, OSError) as error:
+                        # The attachment is listed but its content cannot
+                        # be read, so this run cannot attest it: the
+                        # earlier verified record is superseded and the
+                        # footer omits the pointer until it verifies again.
+                        unreadable = {
+                            "key": key,
+                            "file": prior_name,
+                            "verified": False,
+                            "alreadyAttached": True,
+                            "note": f"attached receipt unreadable: {error}",
+                        }
+                        _record_delivery(root, unreadable)
+                        results.append(
+                            {
+                                **unreadable,
+                                "error": f"cannot read attached receipt: {error}",
+                            }
+                        )
+                        continue
                     if status == 200 and _receipts_equivalent(content, remote):
                         verified = True
                         note = ""
+                    elif status != 200:
+                        note = f"attached receipt unreadable (HTTP {status})"
                     else:
                         note = "attached receipt differs from this run's harvested receipt"
                 skip = {

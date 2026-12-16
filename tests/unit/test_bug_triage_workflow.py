@@ -1703,8 +1703,9 @@ def test_unclear_blocked_finish_prepares_only_comment_and_packets_receipt(tmp_pa
     )
     assert cli.main(["finish", "--input", str(source), "--out", str(review)]) == 0
     assert f"Triage metrics: `{name}`" in (comments / f"{key}.md").read_text()
-    # An attachment record that failed content verification (a same-name
-    # receipt from an earlier triage) must not appear in the footer.
+    # An attachment record that failed verification — a same-name receipt
+    # from an earlier triage, or an attach whose content read failed and
+    # cleared an earlier verified record — must not appear in the footer.
     (review / "01-triage/audit/delivery.json").write_text(
         json.dumps({"attachments": [{"key": key, "file": name, "verified": False}]})
     )
