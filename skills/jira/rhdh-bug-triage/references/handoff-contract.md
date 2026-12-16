@@ -18,7 +18,10 @@ these fields and applies only the operations it approves.
 | `proposedComment` | string | Final Markdown comment text |
 | `01-triage/comments/KEY.adf.json` | file | ADF body for the Jira REST API |
 | `01-triage/comments/KEY.md` | file | Markdown draft for review |
+| `commentVisibility` | object | `{"type": "group", "value": "Red Hat Employee"}` — private by default; host posts with this visibility |
 | `delivery` | string | `"review_required"` or `"suppress"` |
+
+Every triage comment is **private by default** — it contains AI-generated analysis, internal tool references and reporter identity. The handoff carries `commentVisibility` and the host must post with `visibility: {"type": "group", "value": "Red Hat Employee"}` (or the Jira-group equivalent on that site). See `CHAI-1123` for the Chai persona's `comment_default_visibility` safeguard.
 
 ### Labels
 
@@ -78,9 +81,8 @@ re-previewed before delivery.
 The workspace produces both formats for every comment:
 
 - **ADF** (`KEY.adf.json`): Post through the Jira REST API
-  (`POST /rest/api/3/issue/{key}/comment` with `body` as the ADF
-  document). Headings, links, code blocks, and lists keep their
-  structure. This is the native delivery path.
+  (`POST /rest/api/3/issue/{key}/comment` with `{"body": <ADF>, "visibility": {"type": "group", "value": "Red Hat Employee"}}`).
+  Headings, links, code blocks, and lists keep their structure. This is the native delivery path. The visibility is private by default — never omit it.
 
 - **Markdown** (`KEY.md`): For host integrations that render Markdown
   natively (Jira Cloud accepts Markdown in some contexts; third-party

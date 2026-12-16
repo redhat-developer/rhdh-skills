@@ -26,6 +26,7 @@ from .policy import (
 )
 
 DEFAULT_COOLDOWN_DAYS = 14
+DEFAULT_COMMENT_VISIBILITY = {"type": "group", "value": "Red Hat Employee"}
 MARKER_PREFIX = "rhdh-bug-triage:v1:"
 ATTRIBUTION = "rhdh-agentic-bug-triager · AI-generated. Check for accuracy."
 # The optional "Triage metrics:" pointer line must not break marker detection
@@ -260,6 +261,7 @@ def plan_comment(
             "reason": reason,
             "reference": marker,
             "cooldownDays": cooldown_days,
+            "commentVisibility": dict(DEFAULT_COMMENT_VISIBILITY),
             **details,
         }
         if ATTACH_METRICS_RECEIPT:

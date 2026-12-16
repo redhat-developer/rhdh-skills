@@ -450,6 +450,7 @@ def run(config: RunConfig) -> RunResult:
     )
     meta["commentPolicy"] = {
         "cooldownDays": config.comment_cooldown_days,
+        "commentVisibility": {"type": "group", "value": "Red Hat Employee"},
         "historySource": "complete Jira comments; local drafting is not posting history",
         "counts": {
             status: sum(packet.comment_plan.get("status") == status for packet in packets)
