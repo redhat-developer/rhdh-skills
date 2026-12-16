@@ -52,6 +52,12 @@ def metrics_receipt_name(key: str) -> str:
     return f"{key}-triage-metrics.json"
 
 
+def is_metrics_receipt_name(key: str, name: object) -> bool:
+    return isinstance(name, str) and bool(
+        re.fullmatch(rf"{re.escape(key)}-triage-metrics(?:-\d{{4}}-\d{{2}}-\d{{2}})?\.json", name)
+    )
+
+
 def comment_footer(reference: str, metrics_file: str = "") -> str:
     footer = ATTRIBUTION
     if metrics_file:
