@@ -145,12 +145,17 @@ Dry runs end at the preview.
    approval for the specific issue and operations.
 3. After approval, use the host's attachment integration or
    `triage.py metrics --run RUN --attach-only --key KEY` with Jira REST
-   credentials. Verify the attached content matches the approved file.
-   Record a host upload without credentials using
+   credentials. `--attach-only` reads an existing attachment back and
+   compares it with this run's harvested receipt before recording it as
+   verified; a stale file from an earlier triage under the same name
+   stays unverified and the footer omits the pointer — delete it and
+   re-run to replace it. Record a host upload without credentials using
    `triage.py metrics --run RUN --record-attachment KEY=FILENAME` where
    FILENAME is the name the host reports Jira accepted — hosts may rename
    the file on upload, and the footer must name what a Jira reader can
-   actually see. Never hand-edit the draft to swap the filename.
+   actually see. The host verifies the uploaded content matches the
+   approved file before recording it. Never hand-edit the draft to swap
+   the filename.
 4. Rerun `finish` with the same results. The footer names the recorded
    attached filename once the upload is verified; before that it omits
    the `Triage metrics:` line entirely, and `finish` prints which keys

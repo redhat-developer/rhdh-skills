@@ -26,6 +26,7 @@ from bugtriage.metrics import (  # noqa: E402
     MetricsError,
     _project_chai_skills,
     _read_chai_metrics,
+    _receipts_equivalent,
     attach_receipts,
     classify,
     harvest_run,
@@ -365,25 +366,160 @@ def test_attach_receipts_records_readback_failure(tmp_path):
     assert not (run_root / "01-triage" / "audit" / "delivery.json").exists()
 
 
+# -- _record_delivery: latest verification wins --
+
+
+def test_record_delivery_replaces_prior_verified_entry(tmp_path):
+    """An entry per (key, file): a later verification replaces an earlier
+    one, so a receipt that stops matching this run's harvest cannot stay
+    marked verified from a previous delivery."""
+    from bugtriage.metrics import _record_delivery
+
+    _record_delivery(
+        tmp_path, {"key": "TEST-1", "file": "TEST-1-triage-metrics.json", "verified": True}
+    )
+    _record_delivery(
+        tmp_path,
+        {"key": "TEST-1", "file": "TEST-1-triage-metrics.json", "verified": False, "note": "stale"},
+    )
+    document = json.loads((tmp_path / "01-triage" / "audit" / "delivery.json").read_text())
+    assert len(document["attachments"]) == 1
+    assert document["attachments"][0]["verified"] is False
+
+
+# -- _receipts_equivalent: content comparison for attachment reuse --
+
+
+def test_receipts_equivalent_ignores_harvest_bookkeeping_only():
+    base = {
+        "issueKey": "TEST-1",
+        "verdict": "still_valid",
+        "estimate": {"storyPoints": 2},
+        "batchId": "review",
+        "generatedAt": "2026-12-16T00:00:00Z",
+    }
+    same = {**base, "batchId": "older-run", "generatedAt": "2000-01-01T00:00:00Z"}
+    assert _receipts_equivalent(json.dumps(base).encode(), json.dumps(same).encode())
+    different = {**base, "verdict": "unclear"}
+    assert not _receipts_equivalent(json.dumps(base).encode(), json.dumps(different).encode())
+    assert not _receipts_equivalent(b"{", b"{}")
+    assert not _receipts_equivalent(json.dumps(base).encode(), b"not json")
+
+
 def test_attach_receipts_skips_already_attached(tmp_path):
     db = _build_store(tmp_path / "store.db")
     run_root = tmp_path / "review"
     _write_run(run_root)
     harvest_run(run_root=str(run_root), db_path=db)
+    served = {}
 
     def fake_opener(req, timeout=60):
         url = req.full_url
         assert not url.endswith("/attachments"), "must not re-upload an attached receipt"
+        if "/attachment/content/" in url:
+            return _FakeResponse(200, served[url.rsplit("/", 1)[1]])
         key = url.rsplit("/issue/", 1)[1].split("?")[0]
+        served["10001"] = (
+            run_root / "01-triage" / "audit" / "metrics" / f"{key}-triage-metrics.json"
+        ).read_bytes()
         return _FakeResponse(
             200,
-            {"fields": {"attachment": [{"filename": f"{key}-triage-metrics.json"}]}},
+            {"fields": {"attachment": [{"id": "10001", "filename": f"{key}-triage-metrics.json"}]}},
         )
 
     results = attach_receipts(
         str(run_root), site="s.example.com", email="u", token="t", opener=fake_opener
     )
     assert all(r.get("alreadyAttached") for r in results), results
+    assert all(r.get("verified") for r in results), results
+    # The verified reuse is recorded so finish can name the receipt.
+    delivery = json.loads((run_root / "01-triage" / "audit" / "delivery.json").read_text())
+    recorded = {item["key"]: item for item in delivery["attachments"]}
+    assert recorded["TEST-1"]["file"] == "TEST-1-triage-metrics.json"
+    assert recorded["TEST-1"]["verified"] is True
+
+
+def test_attach_receipts_reuses_attachment_when_only_harvest_stamp_differs(tmp_path):
+    """Idempotent re-delivery: a receipt re-harvested under a new
+    ``generatedAt``/``batchId`` is still this run's receipt, so the
+    already-attached file stays verified."""
+    db = _build_store(tmp_path / "store.db")
+    run_root = tmp_path / "review"
+    _write_run(run_root)
+    harvest_run(run_root=str(run_root), db_path=db)
+    remote = {}
+
+    def fake_opener(req, timeout=60):
+        url = req.full_url
+        assert not url.endswith("/attachments"), "must not re-upload an attached receipt"
+        if "/attachment/content/" in url:
+            return _FakeResponse(200, remote["bytes"])
+        key = url.rsplit("/issue/", 1)[1].split("?")[0]
+        served = json.loads(
+            (
+                run_root / "01-triage" / "audit" / "metrics" / f"{key}-triage-metrics.json"
+            ).read_text()
+        )
+        served["generatedAt"] = "2000-01-01T00:00:00Z"
+        served["batchId"] = "older-run"
+        remote["bytes"] = json.dumps(served).encode()
+        return _FakeResponse(
+            200,
+            {"fields": {"attachment": [{"id": "10001", "filename": f"{key}-triage-metrics.json"}]}},
+        )
+
+    results = attach_receipts(
+        str(run_root), site="s.example.com", email="u", token="t", opener=fake_opener
+    )
+    by_key = {r["key"]: r for r in results}
+    assert by_key["TEST-1"]["alreadyAttached"] is True
+    assert by_key["TEST-1"]["verified"] is True
+
+
+def test_attach_receipts_marks_stale_same_name_attachment_unverified(tmp_path):
+    """A filename match alone must not put an old receipt in the footer.
+
+    The issue already carries ``KEY-triage-metrics.json`` from an earlier
+    triage whose verdict differs. The skip path reads the attachment
+    back, sees it is not this run's receipt, and records it unverified —
+    so ``finish`` omits the ``Triage metrics:`` pointer.
+    """
+    db = _build_store(tmp_path / "store.db")
+    run_root = tmp_path / "review"
+    _write_run(run_root)
+    harvest_run(run_root=str(run_root), db_path=db)
+
+    stale = json.loads(
+        (run_root / "01-triage" / "audit" / "metrics" / "TEST-1-triage-metrics.json").read_text()
+    )
+    stale["verdict"] = "unclear"  # the earlier triage reached a different verdict
+    stale_bytes = json.dumps(stale).encode()
+
+    def fake_opener(req, timeout=60):
+        url = req.full_url
+        assert not url.endswith("/attachments"), "must not re-upload an attached receipt"
+        if "/attachment/content/" in url:
+            return _FakeResponse(200, stale_bytes)
+        key = url.rsplit("/issue/", 1)[1].split("?")[0]
+        return _FakeResponse(
+            200,
+            {"fields": {"attachment": [{"id": "10001", "filename": f"{key}-triage-metrics.json"}]}},
+        )
+
+    results = attach_receipts(
+        str(run_root), site="s.example.com", email="u", token="t", opener=fake_opener
+    )
+    by_key = {r["key"]: r for r in results}
+    assert by_key["TEST-1"]["alreadyAttached"] is True
+    assert by_key["TEST-1"]["verified"] is False
+    assert "differs" in by_key["TEST-1"]["note"]
+    # The unverified record replaces any earlier verified entry, so the
+    # footer cannot keep naming a stale receipt.
+    delivery = json.loads((run_root / "01-triage" / "audit" / "delivery.json").read_text())
+    entries = [item for item in delivery["attachments"] if item["key"] == "TEST-1"]
+    assert len(entries) == 1
+    assert entries[0]["file"] == "TEST-1-triage-metrics.json"
+    assert entries[0]["verified"] is False
 
 
 def test_attach_receipts_skips_legacy_dated_receipt(tmp_path):
@@ -392,14 +528,26 @@ def test_attach_receipts_skips_legacy_dated_receipt(tmp_path):
     run_root = tmp_path / "review"
     _write_run(run_root)
     harvest_run(run_root=str(run_root), db_path=db)
+    served = {}
 
     def fake_opener(req, timeout=60):
         url = req.full_url
         assert not url.endswith("/attachments"), "must not attach a second receipt"
+        if "/attachment/content/" in url:
+            return _FakeResponse(200, served[url.rsplit("/", 1)[1]])
         key = url.rsplit("/issue/", 1)[1].split("?")[0]
+        served["10001"] = (
+            run_root / "01-triage" / "audit" / "metrics" / f"{key}-triage-metrics.json"
+        ).read_bytes()
         return _FakeResponse(
             200,
-            {"fields": {"attachment": [{"filename": f"{key}-triage-metrics-2026-11-30.json"}]}},
+            {
+                "fields": {
+                    "attachment": [
+                        {"id": "10001", "filename": f"{key}-triage-metrics-2026-11-30.json"}
+                    ]
+                }
+            },
         )
 
     results = attach_receipts(
@@ -407,6 +555,7 @@ def test_attach_receipts_skips_legacy_dated_receipt(tmp_path):
     )
     by_key = {r["key"]: r for r in results}
     assert by_key["TEST-1"]["alreadyAttached"] is True
+    assert by_key["TEST-1"]["verified"] is True
     assert by_key["TEST-1"]["file"] == "TEST-1-triage-metrics-2026-11-30.json"
     assert by_key["TEST-1"]["requestedName"] == "TEST-1-triage-metrics.json"
 

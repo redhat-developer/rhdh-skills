@@ -630,10 +630,19 @@ def command_metrics(args: argparse.Namespace) -> int:
         for entry in attached:
             if entry.get("error"):
                 print(f"  attach {entry.get('key')}: {entry.get('error')}")
-            elif entry.get("alreadyAttached"):
+            elif entry.get("alreadyAttached") and entry.get("verified"):
                 print(f"  {entry.get('key')}: {entry.get('file')} already attached (verified)")
+            elif entry.get("alreadyAttached"):
+                print(
+                    f"  {entry.get('key')}: {entry.get('file')} already attached but"
+                    f" {entry.get('note') or 'was not verified against this run'};"
+                    " the footer omits the metrics pointer - delete the old"
+                    " attachment and re-run to replace it"
+                )
             else:
                 print(f"  attached {entry.get('file')} to {entry.get('key')} (verified)")
+        if (args.attach or args.attach_only) and not attached:
+            print("  no receipts attached (none harvested for this run or none matched --key)")
     if (
         (args.attach or args.attach_only)
         and args.key

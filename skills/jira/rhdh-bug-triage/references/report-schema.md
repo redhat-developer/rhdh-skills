@@ -289,11 +289,13 @@ time and calls went; it never measures correctness. Structure, top to bottom:
   The sidecar is projected through an explicit schema: only documented
   fields are emitted; the raw sidecar is never passed through. Supported
   fields:
-  - `timing` (or top-level `wallMs`): `{wallMs, idleMs, modelMs, toolMs,
-    toolQueueMs}`. When all four decomposition fields are present, their
-    sum must equal `wallMs` within 100 ms (the same reconciliation the
-    session-backed path enforces). Missing components stay `null`; measured
-    zero is preserved as `0`.
+  - `timing` (or a top-level `wallMs`; the aliases `investigationMs`,
+    `investigationElapsedMs`, and `investigationElapsedSeconds` —
+    multiplied by 1000 — are also accepted): `{wallMs, idleMs, modelMs,
+    toolMs, toolQueueMs}`. When all four decomposition fields are present,
+    their sum must equal `wallMs` within 100 ms (the same reconciliation
+    the session-backed path enforces). Missing components stay `null`;
+    measured zero is preserved as `0`.
   - `turns`: `{count}` or a plain integer.
   - `tokens`: `{input, output, cacheRead, cacheWrite}`. Only these four
     keys are accepted; unknown counter names are dropped.

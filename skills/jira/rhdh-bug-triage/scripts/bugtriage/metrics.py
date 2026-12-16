@@ -1053,6 +1053,33 @@ def _multipart(filename: str, content: bytes, boundary: str) -> bytes:
     return header + content + f"\r\n--{boundary}--\r\n".encode()
 
 
+# Receipt fields that change between harvests of the same investigation.
+# Every other field — verdict, estimate, verification, timing, turns,
+# tokens, skills — must match for an existing attachment to count as this
+# run's receipt; these two are harvest bookkeeping, not measurements.
+_VOLATILE_RECEIPT_FIELDS = ("batchId", "generatedAt")
+
+
+def _receipts_equivalent(local: bytes, remote: bytes) -> bool:
+    """True when two sanitized receipts carry the same content.
+
+    ``batchId`` and ``generatedAt`` differ between harvests of the same
+    run, so they are ignored. Unparsable content is never equivalent: a
+    receipt that cannot be read cannot be verified.
+    """
+    try:
+        mine = json.loads(local)
+        theirs = json.loads(remote)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return False
+    if not isinstance(mine, dict) or not isinstance(theirs, dict):
+        return False
+    for name in _VOLATILE_RECEIPT_FIELDS:
+        mine.pop(name, None)
+        theirs.pop(name, None)
+    return mine == theirs
+
+
 def _record_delivery(root: Path, entry: Dict[str, Any]) -> None:
     path = root.joinpath(*AUDIT_DIR, "delivery.json")
     document: Dict[str, Any] = {"schemaVersion": 1, "writes": [], "attachments": []}
@@ -1064,11 +1091,15 @@ def _record_delivery(root: Path, entry: Dict[str, Any]) -> None:
         except json.JSONDecodeError:
             pass
     attachments = document.setdefault("attachments", [])
-    if not any(
-        item.get("key") == entry["key"] and item.get("file") == entry["file"]
+    # One entry per (key, file), and the latest verification wins: a
+    # receipt that stops matching this run's harvest must not stay marked
+    # verified from a previous delivery.
+    attachments[:] = [
+        item
         for item in attachments
-    ):
-        attachments.append(entry)
+        if not (item.get("key") == entry["key"] and item.get("file") == entry["file"])
+    ]
+    attachments.append(entry)
     document.setdefault("writes", [])
     document.setdefault("schemaVersion", 1)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1087,14 +1118,20 @@ def attach_receipts(
 ) -> List[Dict[str, Any]]:
     """Upload each bug's sanitized metrics receipt and verify it landed.
 
-    This is the delivery-time half of the metrics attachment: the drafts
-    carry the ``Triage metrics:`` pointer (see ``ATTACH_METRICS_RECEIPT``),
-    the harvester wrote the sanitized file the pointer names, and this
-    upload makes the pointer true. A bug keeps at most one metrics
-    receipt: when the issue already carries one — the stable name or a
-    legacy dated name from an earlier delivery — no second file is
-    attached and the result reports ``alreadyAttached`` with the existing
-    filename. Every upload is verified by reading the issue back and
+    This is the delivery-time half of the metrics attachment: the harvester
+    wrote the sanitized receipt, and the ``Triage metrics:`` footer pointer
+    (see ``ATTACH_METRICS_RECEIPT``) renders in a comment only once a
+    verified upload is recorded in ``01-triage/audit/delivery.json`` and
+    ``finish`` re-runs, so a draft never names a file the ticket does not
+    carry. A bug keeps at most one metrics receipt: when the issue already
+    carries one — the stable name or a legacy dated name from an earlier
+    delivery — no second file is attached and the result reports
+    ``alreadyAttached`` with the existing filename. The existing file is
+    read back and compared against this run's harvested receipt before it
+    is recorded as verified: a filename match alone does not prove the
+    attached content is this run's, so a stale receipt from an earlier
+    triage is recorded ``verified: False`` and the footer omits the
+    pointer. Every upload is verified by reading the issue back and
     confirming the filename; each verified write is recorded in
     ``01-triage/audit/delivery.json``. Credentials come from the
     arguments or the ``JIRA_SITE``/``JIRA_EMAIL``/``JIRA_API_TOKEN``
@@ -1156,21 +1193,48 @@ def attach_receipts(
                 f"{site}/rest/api/3/issue/{key}?fields=attachment",
                 headers={"Authorization": f"Basic {auth}", "Accept": "application/json"},
             )
-            existing = [
-                item.get("filename")
-                for item in json.loads(body).get("fields", {}).get("attachment", [])
-            ]
+            entries = json.loads(body).get("fields", {}).get("attachment", [])
             prior = next(
                 (
-                    name
-                    for name in existing
-                    if name == attachment_name or is_metrics_receipt_name(key, name)
+                    item
+                    for item in entries
+                    if item.get("filename") == attachment_name
+                    or is_metrics_receipt_name(key, item.get("filename"))
                 ),
                 None,
             )
             if prior is not None:
-                skip = {"key": key, "file": prior, "verified": True, "alreadyAttached": True}
-                if prior != attachment_name:
+                # A matching filename does not prove the attached content
+                # is this run's receipt — an earlier triage under the same
+                # (or legacy dated) name leaves a stale file on the
+                # ticket. Read the attachment back and compare before the
+                # footer may name it; a mismatch stays unverified so the
+                # footer omits the pointer.
+                prior_name = prior.get("filename")
+                verified = False
+                note = "attached receipt content not verified"
+                if prior.get("id"):
+                    status, remote = request(
+                        f"{site}/rest/api/3/attachment/content/{prior['id']}",
+                        headers={
+                            "Authorization": f"Basic {auth}",
+                            "Accept": "application/json",
+                        },
+                    )
+                    if status == 200 and _receipts_equivalent(content, remote):
+                        verified = True
+                        note = ""
+                    else:
+                        note = "attached receipt differs from this run's harvested receipt"
+                skip = {
+                    "key": key,
+                    "file": prior_name,
+                    "verified": verified,
+                    "alreadyAttached": True,
+                }
+                if note:
+                    skip["note"] = note
+                if prior_name != attachment_name:
                     skip["requestedName"] = attachment_name
                 _record_delivery(root, skip)
                 results.append(skip)
@@ -1237,8 +1301,8 @@ def record_attachment(run_root: str, pairs: List[str]) -> List[Dict[str, Any]]:
         key, remote_name = (part.strip() for part in pair.split("=", 1))
         if not key or not remote_name:
             raise MetricsError(f"record-attachment expects KEY=FILENAME, got {pair!r}")
-        if not is_metrics_receipt_name(key, metrics_receipt_name(key)):
-            raise MetricsError(f"invalid receipt key: {key}")
+        if not re.fullmatch(r"[A-Z][A-Z0-9_]*-\d+", key):
+            raise MetricsError(f"invalid receipt key: {key!r}")
         sanitized_path = metrics_dir / metrics_receipt_name(key)
         if not sanitized_path.is_file():
             raise MetricsError(f"no harvested receipt for {key}")
