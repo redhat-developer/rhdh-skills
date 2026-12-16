@@ -16,7 +16,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, Dict, Iterable, List
 
-from .comments import DEFAULT_COOLDOWN_DAYS, attach_comment_plan
+from .comments import DEFAULT_COMMENT_VISIBILITY, DEFAULT_COOLDOWN_DAYS, attach_comment_plan
 from .discovery import discover
 from .duplicates import (
     DUPLICATE_CLOSE_THRESHOLD,
@@ -450,6 +450,7 @@ def run(config: RunConfig) -> RunResult:
     )
     meta["commentPolicy"] = {
         "cooldownDays": config.comment_cooldown_days,
+        "commentVisibility": dict(DEFAULT_COMMENT_VISIBILITY),
         "historySource": "complete Jira comments; local drafting is not posting history",
         "counts": {
             status: sum(packet.comment_plan.get("status") == status for packet in packets)

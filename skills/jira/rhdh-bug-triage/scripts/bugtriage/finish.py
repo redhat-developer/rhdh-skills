@@ -7,7 +7,12 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import quote, urlsplit
 
-from .comments import comment_footer, is_metrics_receipt_name, render_adf
+from .comments import (
+    DEFAULT_COMMENT_VISIBILITY,
+    comment_footer,
+    is_metrics_receipt_name,
+    render_adf,
+)
 from .cycle import render_cycle_index
 from .events import required
 from .layout import refresh_review
@@ -756,6 +761,13 @@ def command_finish(args):
             case["delivery"] = (
                 "suppress" if packet["commentPlan"]["status"] == "suppress" else "review_required"
             )
+            # Private by default: triage comments contain AI-generated analysis,
+            # internal tool references and reporter identity. Restrict to
+            # Red Hat Employee so the host does not need to remember it.
+            case["commentVisibility"] = dict(DEFAULT_COMMENT_VISIBILITY)
+            # Keep the plan's visibility in sync for auditability.
+            if packet.get("commentPlan", {}).get("commentVisibility"):
+                case["commentVisibility"] = dict(packet["commentPlan"]["commentVisibility"])
         observed = packet.get("status") or "Unknown"
         transition = {"observed": observed, "applied": False}
         if docs_issue:

@@ -475,11 +475,13 @@ stays with a human reviewer.
 
 Every draft has a matching `comments/KEY.adf.json`. The host delivers
 through its authorized integration: post the ADF body through the Jira
-REST API so headings, links, code and lists keep their structure, or
+REST API **with private visibility** (`{"type": "group", "value": "Red Hat Employee"}`) so headings, links, code and lists keep their structure, or
 use the Markdown draft for integrations that render Markdown natively.
+Comments are **private by default** — they contain AI-generated analysis, internal tool references and reporter identity. The handoff `commentVisibility` carries the required value; never post or update a comment without it (see `RHDHBUGS-4214`, `CHAI-1123`).
 Never paste the Markdown draft into a plain-text Jira editor — it
 flattens into literal markers and URLs in parentheses. If formatting
 cannot be safely represented, hold the delivery and report the
-limitation. Verify rendered content after actual approved delivery.
+limitation. Verify rendered content and the visibility restriction after
+actual approved delivery.
 See [handoff contract](references/handoff-contract.md) for the full
 payload shape and proposal semantics.
