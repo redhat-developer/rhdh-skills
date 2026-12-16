@@ -49,6 +49,39 @@ The skill never writes transitions, closures, assignments, or exemptions, and
 never derives `Blocker` or `Critical`. Those remain behind `/mutation-gate` and a
 person, in every mode.
 
+## The rule set the authorization covers
+
+An unattended invocation authorizes remediation of exactly these rules, and
+nothing else:
+
+| Rule | What it flags | Skipped when | What the skill does about it |
+|---|---|---|---|
+| `LINT-COMPONENT` | Ticket has no Component/s | never | Copies the component set from the parent; otherwise a human picks |
+| `LINT-PRIORITY` | Priority is empty or literally "Undefined" | never | Inherits the parent's priority; classifies Normal/Major/Minor from stated impact; never sets Blocker/Critical itself |
+| `LINT-SIZE` | Epic or Feature has no T-shirt size (XS–XL) | team is `RHIDP - Documentation` | Estimates from the issue's own scope; blocks (asks a question) when the scope is too vague |
+| `LINT-POINTS` | Story, Task, or Bug has no Story Points (1, 2, 3, 5, or 8) | team is `RHIDP - Documentation` | Estimates from acceptance criteria and scope; blocks rather than guess |
+| `LINT-FIXVERSION-MULTI` | Ticket carries more than one Fix Version | never | Keeps the single active-release version (or the parent's); otherwise a human picks which release owns it |
+| `LINT-FF-PRIORITY` | After **Feature Freeze**, an open ticket's priority is below Critical | component is `Release` | Never writes — escalates with three prepared options: move to a later release, raise priority (needs PM + Release Manager), or descope |
+| `LINT-CF-PRIORITY` | After **Code Freeze**, an open ticket's priority is below Blocker | component is `Release` | Same escalation |
+| `LINT-GA-OPEN` | A ticket is still open after its release has **shipped (GA)** | nothing, not even `Release` | Escalates: close it with the matching resolution, or move it to a follow-up release |
+| `LINT-RN-TYPE` | Feature or Bug after Feature Freeze has no Release Note Type | component is `Release` | Classifies it (e.g. Bug Fix) from the change itself; asks the product owner when two types both fit |
+| `LINT-RN-TEXT` | Release Note Text is empty while the type isn't "Release Note Not Required" | component is `Release` | Drafts the note from the summary and outcome; an empty document counts as empty |
+| `LINT-RN-STATUS` | Release Note Status is empty while the type is set | component is `Release` | Sets it to `Proposed` — this one is mechanical |
+
+**Exclusions that apply to every rule** — these tickets are never flagged at all:
+
+- Status `Closed` or `Release Pending`
+- Subtasks
+- Issue type `Outcome`
+- Summaries containing `[test execution]`
+- Tickets outside `RHIDP`, `RHDHPLAN`, `RHDHBUGS`
+- Tickets not updated in the last 365 days (the scan window)
+- Tickets carrying an active waiver label:
+  - `hygiene-waived` — permanent, never expires
+  - `hygiene-waived-YYYY-MM` — expires at the end of that month, then comes back as a `review-waiver` finding asking a human to renew, fix, or retire it
+
+Two things worth knowing about how they behave: the freeze and release-note rules only run when the skill can resolve a version's dates — a version with TBD dates is reported as "rules skipped" rather than silently passed. And the six writeable rules (component, priority, points, size, fix version, the three release-note fields) are the only ones the executor will ever write; the three freeze/GA rules are strictly human decisions.
+
 Interactive invocations keep the existing gate. Other skills are unchanged: they
 still state their operations and get approval.
 
