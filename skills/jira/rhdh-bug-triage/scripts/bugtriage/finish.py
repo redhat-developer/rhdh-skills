@@ -7,7 +7,12 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import quote, urlsplit
 
-from .comments import comment_footer, is_metrics_receipt_name, render_adf
+from .comments import (
+    DEFAULT_COMMENT_VISIBILITY,
+    comment_footer,
+    is_metrics_receipt_name,
+    render_adf,
+)
 from .cycle import render_cycle_index
 from .events import required
 from .layout import refresh_review

@@ -1683,6 +1683,7 @@ def test_unclear_blocked_finish_prepares_only_comment_and_packets_receipt(tmp_pa
     assert case.get("proposedJiraFields", {}) == {}
     assert case.get("jiraFieldSummary", []) == []
     assert case["delivery"] == "comment_only"
+    assert case["commentVisibility"] == {"type": "group", "value": "Red Hat Employee"}
     assert case["jiraTransition"]["state"] == "no_action"
     assert case["jiraTransition"]["applied"] is False
     assert "jiraLabelPlan" not in case

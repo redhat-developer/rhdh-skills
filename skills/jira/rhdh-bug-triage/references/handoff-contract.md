@@ -18,6 +18,7 @@ these fields and applies only the operations it approves.
 | `proposedComment` | string | Final Markdown comment text |
 | `01-triage/comments/KEY.adf.json` | file | ADF body for the Jira REST API |
 | `01-triage/comments/KEY.md` | file | Markdown draft for review |
+| `commentVisibility` | object | `{"type": "group", "value": "Red Hat Employee"}` — private by default; host posts with this visibility |
 | `delivery` | string | `"review_required"`, `"suppress"`, `"comment_only"` or `"review_only"` |
 
 Every triage comment is **private by default** — it contains AI-generated analysis, internal tool references and reporter identity. The handoff carries `commentVisibility` and the host must post with `visibility: {"type": "group", "value": "Red Hat Employee"}` (or the Jira-group equivalent on that site). See `CHAI-1123` for the Chai persona's `comment_default_visibility` safeguard.
