@@ -95,6 +95,10 @@ def test_first_comment_is_only_a_local_proposal(case):
     ticket, packet, assessment = case
     attach_comment_plan(ticket, packet, assessment, NOW, 14)
     assert packet.comment_plan["status"] == "propose"
+    assert packet.comment_plan["commentVisibility"] == {
+        "type": "group",
+        "value": "Red Hat Employee",
+    }
     assert packet.proposed_comment.endswith(
         f"`v1:{packet.comment_plan['reference'].split(':')[-1]}`"
     )

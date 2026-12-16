@@ -660,6 +660,10 @@ class TestRun:
         assert len(result.packets) == 7
         assert sum(result.manifest["commentPolicy"]["counts"].values()) == 7
         assert result.manifest["commentPolicy"]["cooldownDays"] == 14
+        assert result.manifest["commentPolicy"]["commentVisibility"] == {
+            "type": "group",
+            "value": "Red Hat Employee",
+        }
         # Two phases: the triage decision and the fix handoff.
         assert sorted(path.name for path in out.iterdir()) == [
             "01-triage",

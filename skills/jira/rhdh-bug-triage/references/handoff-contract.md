@@ -18,10 +18,10 @@ these fields and applies only the operations it approves.
 | `proposedComment` | string | Final Markdown comment text |
 | `01-triage/comments/KEY.adf.json` | file | ADF body for the Jira REST API |
 | `01-triage/comments/KEY.md` | file | Markdown draft for review |
-| `commentVisibility` | object | `{"type": "group", "value": "Red Hat Employee"}` — private by default; host posts with this visibility |
+| `commentVisibility` | object | `{"type": "group", "value": "Red Hat Employee"}` — private by default; host posts and updates with this visibility |
 | `delivery` | string | `"review_required"`, `"suppress"`, `"comment_only"` or `"review_only"` |
 
-Every triage comment is **private by default** — it contains AI-generated analysis, internal tool references and reporter identity. The handoff carries `commentVisibility` and the host must post with `visibility: {"type": "group", "value": "Red Hat Employee"}` (or the Jira-group equivalent on that site). See `CHAI-1123` for the Chai persona's `comment_default_visibility` safeguard.
+Every triage comment is **private by default** — it contains AI-generated analysis, internal tool references and reporter identity. The handoff carries `commentVisibility` and the host must post with `visibility: {"type": "group", "value": "Red Hat Employee"}`. Every update to an already-posted comment re-sends the same `visibility` object — an update payload without it can clear the restriction. See `CHAI-1123` for the Chai persona's `comment_default_visibility` safeguard.
 
 ### Labels
 
@@ -82,7 +82,7 @@ The workspace produces both formats for every comment:
 
 - **ADF** (`KEY.adf.json`): Post through the Jira REST API
   (`POST /rest/api/3/issue/{key}/comment` with `{"body": <ADF>, "visibility": {"type": "group", "value": "Red Hat Employee"}}`).
-  Headings, links, code blocks, and lists keep their structure. This is the native delivery path. The visibility is private by default — never omit it.
+  Headings, links, code blocks, and lists keep their structure. This is the native delivery path. The visibility is private by default — never omit it, on create or on update: an update payload without `visibility` can clear the restriction.
 
 - **Markdown** (`KEY.md`): For host integrations that render Markdown
   natively (Jira Cloud accepts Markdown in some contexts; third-party
@@ -164,7 +164,8 @@ Dry runs end at the preview.
    attached filename once the upload is verified; before that it omits
    the `Triage metrics:` line entirely, and `finish` prints which keys
    still lack a verified attachment. Post the ADF from
-   `01-triage/comments/KEY.adf.json` exactly as written — converting the
+   `01-triage/comments/KEY.adf.json` exactly as written, as the `body`
+   value with `visibility` in the payload — converting the
    Markdown yourself instead of posting this ADF has broken comment
    rendering on Jira before. Check the issue for the fingerprint before
    posting and on readback.

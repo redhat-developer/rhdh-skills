@@ -1637,6 +1637,10 @@ def test_unclear_blocked_finish_prepares_only_comment_and_packets_receipt(tmp_pa
     assert audit["packets"][0]["investigationOutcome"] == "not_determined"
     computed_reference = audit["packets"][0]["commentPlan"]["reference"]
     assert computed_reference.startswith("rhdh-bug-triage:v1:")
+    # A checkpoint written before comment visibility existed must still
+    # deliver the private-by-default restriction.
+    del audit["packets"][0]["commentPlan"]["commentVisibility"]
+    packet_file.write_text(json.dumps(audit))
 
     # Stale deliverable comment files exist before cleanup
     assert (review / "01-triage/comments" / f"{key}.md").is_file()
@@ -1712,6 +1716,16 @@ def test_unclear_blocked_finish_prepares_only_comment_and_packets_receipt(tmp_pa
     )
     assert cli.main(["finish", "--input", str(source), "--out", str(review)]) == 0
     assert "Triage metrics:" not in (comments / f"{key}.md").read_text()
+    # The plan's visibility wins over the default, so an override
+    # recorded in the plan propagates to the handoff.
+    audit["packets"][0]["commentPlan"]["commentVisibility"] = {
+        "type": "group",
+        "value": "stage-users",
+    }
+    packet_file.write_text(json.dumps(audit))
+    assert cli.main(["finish", "--input", str(source), "--out", str(review)]) == 0
+    restricted = json.loads((review / "run.json").read_text())["cases"][key]
+    assert restricted["commentVisibility"] == {"type": "group", "value": "stage-users"}
     audit["packets"][0]["commentPlan"]["status"] = "suppress"
     packet_file.write_text(json.dumps(audit))
     assert cli.main(["finish", "--input", str(source), "--out", str(review)]) == 0

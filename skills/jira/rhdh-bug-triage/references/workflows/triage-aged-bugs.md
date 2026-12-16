@@ -318,7 +318,9 @@ the stale attachment and re-run to replace it.
 Credentials come from the environment or `--site/--email/--token-file`;
 the harvest itself never reads secrets. If the comment was already posted
 without the pointer, update that comment in place rather than posting
-again — the repeat-suppression marker matches both footer forms.
+again, re-sending the same `visibility` object so the update cannot clear
+the private restriction, and read the comment back to confirm the
+restriction — the repeat-suppression marker matches both footer forms.
 
 ## Scoring against known answers
 

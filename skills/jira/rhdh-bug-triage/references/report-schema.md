@@ -198,9 +198,10 @@ without this block keep the full proof rules above.
 ## Delivery metadata (`commentPlan`)
 
 Generated, not filled in: `status` (`propose`, `suppress`,
-`review_required`), `reason`, a stable `reference`, `cooldownDays`, and
-prior-comment data when relevant. Where changed advice follows an earlier
-marked request, `followUp` names the prior comment, its completed or
+`review_required`), `reason`, a stable `reference`, `cooldownDays`,
+`commentVisibility` (the restricted-visibility object the host posts and
+updates with), and prior-comment data when relevant. Where changed advice
+follows an earlier marked request, `followUp` names the prior comment, its completed or
 superseded state, and cited proof. Complete Jira comments — not `updated`
 timestamps or local folders — are the posting history. Known but unread
 customer fields block closure advice; the comment stays `review_required`.
