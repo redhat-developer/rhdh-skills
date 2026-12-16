@@ -44,6 +44,17 @@ If a run needs a write outside that set, it stops and escalates. It does not wid
 its own authority. Authentication, evidence, or validation failures exit non-zero
 before any write: the executor fails closed.
 
+## Previews need no credentials
+
+The snapshot route ([snapshot.md](snapshot.md)) lets any host with an
+authenticated Jira integration run the scan and the dry-run preview without
+provisioning anything: the host fetches the query and the field metadata
+through its own integration, writes them as a snapshot, and the scripts work
+offline from the file. A scheduled runner previews this way; the
+`Red Hat Employee`-restricted comments and field writes only exist on the
+`--confirm` path, which requires the executor's token file. `--snapshot`
+cannot be combined with `--confirm`.
+
 ## The loop
 
 1. **Dates.** Discover milestones through `/rhdh-release-schedule` and pass the

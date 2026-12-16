@@ -126,20 +126,20 @@ def request_with_retry(
         return request(path, credential, method=method, body=body)
 
 
-def resolve_custom_fields(
-    credential: str, names: dict[str, tuple[str, ...]]
+def resolve_custom_fields_from_raw(
+    raw: Any, names: dict[str, tuple[str, ...]]
 ) -> tuple[dict[str, str], list[str]]:
-    """Map each logical field to its live custom-field id, by display name.
+    """Map each logical field to its live custom-field id from raw metadata.
 
     Field IDs drift between instances and renaming a field used to leave a
-    hard-coded id reading as empty. Names are resolved against
-    GET /rest/api/3/field at run time; a field that cannot be found is
+    hard-coded id reading as empty. Names are resolved against the
+    ``GET /rest/api/3/field`` response at run time — fetched live, or
+    supplied by a host through a snapshot. A field that cannot be found is
     reported in ``missing`` so its rules are skipped loudly instead of
     silently reading nothing.
     """
-    raw = request("/rest/api/3/field", credential) or []
     by_name: dict[str, str] = {}
-    for field in raw:
+    for field in raw or []:
         name = str(field.get("name") or "").strip().lower()
         field_id = field.get("id")
         if name and isinstance(field_id, str) and field_id.startswith("customfield_"):
@@ -156,3 +156,11 @@ def resolve_custom_fields(
         else:
             missing.append(key)
     return resolved, missing
+
+
+def resolve_custom_fields(
+    credential: str, names: dict[str, tuple[str, ...]]
+) -> tuple[dict[str, str], list[str]]:
+    """Resolve custom-field ids by name against live Jira."""
+    raw = request("/rest/api/3/field", credential) or []
+    return resolve_custom_fields_from_raw(raw, names)

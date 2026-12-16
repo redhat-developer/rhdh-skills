@@ -913,38 +913,20 @@ def test_scan_report_binds_expected_updated_to_the_scan(scan, apply):
         apply.verify_scan_report(plan, report)
 
 
-def test_validate_field_mapping_rejects_a_stale_id(apply, monkeypatch):
+def test_validate_field_mapping_rejects_a_stale_id(apply):
     plan = valid_plan()
-    monkeypatch.setattr(
-        apply, "resolve_custom_fields", lambda credential, names: (dict(plan["fields"]), [])
-    )
-    apply.validate_field_mapping(plan, "credential")
+    apply.validate_field_mapping(plan, dict(plan["fields"]), [])
 
-    monkeypatch.setattr(
-        apply,
-        "resolve_custom_fields",
-        lambda credential, names: ({"story_points": "customfield_99999"}, []),
-    )
     with pytest.raises(apply.ApplyError):
-        apply.validate_field_mapping(plan, "credential")
+        apply.validate_field_mapping(plan, {"story_points": "customfield_99999"}, [])
 
-    monkeypatch.setattr(
-        apply,
-        "resolve_custom_fields",
-        lambda credential, names: ({}, list(plan["fields"])),
-    )
     with pytest.raises(apply.ApplyError):
-        apply.validate_field_mapping(plan, "credential")
+        apply.validate_field_mapping(plan, {}, list(plan["fields"]))
 
     plan_with_unknown = valid_plan()
     plan_with_unknown["fields"]["not_a_field"] = "customfield_1"
-    monkeypatch.setattr(
-        apply,
-        "resolve_custom_fields",
-        lambda credential, names: (dict(plan_with_unknown["fields"]), []),
-    )
     with pytest.raises(apply.ApplyError):
-        apply.validate_field_mapping(plan_with_unknown, "credential")
+        apply.validate_field_mapping(plan_with_unknown, dict(plan_with_unknown["fields"]), [])
 
 
 def test_revert_plan_round_trips_through_validate_plan(apply):
@@ -1642,3 +1624,185 @@ def test_mixed_issue_gets_one_consolidated_comment(apply, monkeypatch):
     assert "What changed" in text
     assert "What wasn’t changed" in text
     assert "needs from you: Does this include migration?" in text
+
+
+RAW_FIELDS = [
+    {"id": "customfield_team", "name": "Team"},
+    {"id": "customfield_size", "name": "Size"},
+    {"id": "customfield_points", "name": "Story point estimate"},
+    {"id": "customfield_rn_type", "name": "Release Note Type"},
+    {"id": "customfield_rn_text", "name": "Release Note Text"},
+    {"id": "customfield_rn_status", "name": "Release Note Status"},
+]
+
+
+def _snapshot_file(tmp_path, issues, jql="project in (RHIDP)", fields=None):
+    payload = {
+        "schema": 1,
+        "generated": "2026-12-16T16:00:00",
+        "jql": jql,
+        "fields": fields if fields is not None else RAW_FIELDS,
+        "issues": issues,
+    }
+    path = tmp_path / "snapshot.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
+
+
+def _snapshot_issue(key="RHIDP-1234", **fields):
+    base = {
+        "summary": "Improve authentication timeout handling",
+        "status": {"name": "In Progress"},
+        "issuetype": {"name": "Story"},
+        "project": {"key": "RHIDP"},
+        "priority": {"name": "Major"},
+        "components": [],
+        "fixVersions": [],
+        "labels": [],
+        "description": "Acceptance Criteria:\n- one\n- two",
+        "updated": "2026-11-19T14:22:03.000-0500",
+    }
+    base.update(fields)
+    return {"key": key, "fields": base}
+
+
+def test_emit_query_prints_the_fetch_spec(scan, capsys):
+    code = scan.main(["--emit-query", "--assignee", "me"])
+    assert code == 0
+    spec = json.loads(capsys.readouterr().out)
+    assert "currentUser()" in spec["jql"]
+    assert spec["search"]["fields"] == ["*all"]
+    assert "field_metadata" in spec
+
+
+def test_snapshot_scan_needs_no_credentials(scan, monkeypatch, tmp_path, capsys):
+    def no_credentials():
+        raise AssertionError("the snapshot path must never read credentials")
+
+    monkeypatch.setattr(scan, "load_email_token", no_credentials)
+    item = _snapshot_issue(components=[], priority={"name": "Undefined"})
+    path = _snapshot_file(tmp_path, [item])
+
+    code = scan.main(["--snapshot", str(path)])
+
+    assert code == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["scope"]["snapshot"]["path"] == str(path)
+    assert report["scope"]["jql"] == "project in (RHIDP)"
+    assert report["fields"]["story_points"] == "customfield_points"
+    rules_found = {finding["rule"] for finding in report["findings"]}
+    assert {"LINT-COMPONENT", "LINT-PRIORITY"} <= rules_found
+
+
+def test_snapshot_scan_reports_missing_parents(scan, tmp_path, capsys):
+    parent = _snapshot_issue("RHIDP-900", components=[{"name": "Catalog"}])
+    child = _snapshot_issue("RHIDP-901", parent={"key": "RHIDP-900"})
+    path = _snapshot_file(tmp_path, [child])
+
+    scan.main(["--snapshot", str(path)])
+    report = json.loads(capsys.readouterr().out)
+    assert any(
+        "RHIDP-900" in warning and "missing from the snapshot" in warning
+        for warning in report["warnings"]
+    )
+
+    path_with_parent = _snapshot_file(tmp_path, [child, parent])
+    scan.main(["--snapshot", str(path_with_parent)])
+    report = json.loads(capsys.readouterr().out)
+    findings = {f["rule"]: f for f in report["findings"] if f["key"] == "RHIDP-901"}
+    assert findings["LINT-COMPONENT"]["action"] == "derive"
+    assert findings["LINT-COMPONENT"]["proposed"] == {
+        "fields": {"components": [{"name": "Catalog"}]}
+    }
+
+
+def test_snapshot_scan_malformed_fails_closed(scan, tmp_path, capsys):
+    path = tmp_path / "broken.json"
+    path.write_text(
+        json.dumps({"schema": 1, "jql": "", "fields": [], "issues": []}), encoding="utf-8"
+    )
+    code = scan.main(["--snapshot", str(path)])
+    assert code == 2
+    assert "snapshot.jql" in json.loads(capsys.readouterr().out)["error"]
+
+
+def test_snapshot_preview_needs_no_credentials(scan, apply, monkeypatch, tmp_path, capsys):
+    plan = valid_plan()
+    report = scan_report_for(scan, plan)
+    plan_path = tmp_path / "plan.json"
+    plan_path.write_text(json.dumps(plan), encoding="utf-8")
+    report_path = tmp_path / "report.json"
+    report_path.write_text(json.dumps(report), encoding="utf-8")
+    snapshot_path = _snapshot_file(tmp_path, [_snapshot_issue()])
+
+    def no_credentials():
+        raise AssertionError("the preview path must never read credentials")
+
+    monkeypatch.setattr(apply, "load_email_token", no_credentials)
+
+    code = apply.main(
+        [
+            "--plan",
+            str(plan_path),
+            "--scan-report",
+            str(report_path),
+            "--snapshot",
+            str(snapshot_path),
+        ]
+    )
+
+    assert code == 0
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["mode"] == "dry-run"
+    assert receipt["snapshot"]["path"] == str(snapshot_path)
+    assert receipt["counts"]["planned"] == 1
+    result = receipt["issues"][0]
+    assert result["status"] == "planned"
+    assert result["payload"]["fields"]["components"] == [{"name": "Authentication"}]
+    assert result["comment"]["status"] == "planned"
+
+
+def test_snapshot_refuses_confirm(apply, tmp_path, capsys):
+    code = apply.main(
+        [
+            "--plan",
+            str(tmp_path / "plan.json"),
+            "--scan-report",
+            str(tmp_path / "report.json"),
+            "--snapshot",
+            str(tmp_path / "snapshot.json"),
+            "--confirm",
+            "--receipt",
+            str(tmp_path / "receipt.json"),
+            "--revert-plan",
+            str(tmp_path / "revert.json"),
+        ]
+    )
+    assert code == 2
+    assert "preview mode" in capsys.readouterr().err
+
+
+def test_snapshot_missing_issue_fails_closed(scan, apply, tmp_path, capsys):
+    plan = valid_plan()
+    report = scan_report_for(scan, plan)
+    plan_path = tmp_path / "plan.json"
+    plan_path.write_text(json.dumps(plan), encoding="utf-8")
+    report_path = tmp_path / "report.json"
+    report_path.write_text(json.dumps(report), encoding="utf-8")
+    snapshot_path = _snapshot_file(tmp_path, [])  # the planned issue is absent
+
+    code = apply.main(
+        [
+            "--plan",
+            str(plan_path),
+            "--scan-report",
+            str(report_path),
+            "--snapshot",
+            str(snapshot_path),
+        ]
+    )
+
+    assert code == 1
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["issues"][0]["status"] == "failed"
+    assert "not present in the snapshot" in receipt["issues"][0]["error"]

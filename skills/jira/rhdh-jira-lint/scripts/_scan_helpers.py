@@ -40,6 +40,7 @@ try:
     from jira_rest import (  # noqa: E402
         JiraClientError,
         resolve_custom_fields,
+        resolve_custom_fields_from_raw,
     )
     from jira_rest import load_email_token as load_jira_email_token  # noqa: E402
     from jira_rest import request_with_retry as jira_request_with_retry  # noqa: E402
@@ -119,6 +120,40 @@ def resolve_fields(credential: str) -> tuple[dict[str, str], list[str]]:
         return resolve_custom_fields(credential, FIELD_NAMES)
     except JiraClientError as exc:
         raise ScanError(str(exc), status=exc.status) from exc
+
+
+def resolve_fields_from_raw(raw: Any) -> tuple[dict[str, str], list[str]]:
+    """Map each logical field to its id from a snapshot's field metadata."""
+    return resolve_custom_fields_from_raw(raw, FIELD_NAMES)
+
+
+def load_snapshot(path: str) -> dict[str, Any]:
+    """Load and validate a host-prepared snapshot. Fail closed on any gap.
+
+    The snapshot is the host's authenticated fetch, written to a file, so the
+    scanner needs no credentials. The contract is in the skill's
+    references/snapshot.md: the exact JQL it answers, the raw
+    ``GET /rest/api/3/field`` metadata, and the aggregated search results.
+    """
+    try:
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ScanError(f"snapshot {path} could not be read: {exc}", code=2) from exc
+    if not isinstance(payload, dict) or payload.get("schema") != 1:
+        raise ScanError("snapshot must be a schema 1 object; see references/snapshot.md", code=2)
+    jql = payload.get("jql")
+    fields = payload.get("fields")
+    issues = payload.get("issues")
+    if not isinstance(jql, str) or not jql.strip():
+        raise ScanError("snapshot.jql must be the exact query this snapshot answers", code=2)
+    if not isinstance(fields, list):
+        raise ScanError(
+            "snapshot.fields must be the raw field-metadata list from GET /rest/api/3/field",
+            code=2,
+        )
+    if not isinstance(issues, list):
+        raise ScanError("snapshot.issues must be the aggregated search results", code=2)
+    return payload
 
 
 def _search_enhanced(

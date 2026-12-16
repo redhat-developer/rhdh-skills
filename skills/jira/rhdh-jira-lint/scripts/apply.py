@@ -70,7 +70,12 @@ except ImportError as exc:  # pragma: no cover - exercised only on broken instal
     ) from exc
 
 import scan as scan_mod  # noqa: E402
-from _scan_helpers import FIELD_NAMES  # noqa: E402
+from _scan_helpers import (  # noqa: E402
+    FIELD_NAMES,  # noqa: E402
+    ScanError,
+    load_snapshot,
+    resolve_fields_from_raw,
+)
 
 COMMENT_MARKER = "[rhdh-jira-lint]"
 COMMENT_VISIBILITY = {"type": "group", "value": "Red Hat Employee"}
@@ -625,17 +630,16 @@ def verify_scan_report(plan: dict[str, Any], report: Any) -> None:
                 )
 
 
-def validate_field_mapping(plan: dict[str, Any], credential: str) -> None:
-    """Re-resolve the custom-field mapping against live Jira. Fail closed.
+def validate_field_mapping(
+    plan: dict[str, Any], resolved: dict[str, str], missing: list[str]
+) -> None:
+    """Require the plan's custom-field map to match the resolved names.
 
     The plan's fields map is agent-built and untrusted: a wrong or hallucinated
-    custom-field id would silently write to an unrelated field. The executor
-    resolves the IDs by name itself and requires the plan to agree.
+    custom-field id would silently write to an unrelated field. The mapping is
+    resolved by name by the executor itself — live, or from the snapshot's
+    field metadata — and the plan must agree.
     """
-    try:
-        resolved, missing = resolve_custom_fields(credential, FIELD_NAMES)
-    except JiraClientError as exc:
-        raise ApplyError(str(exc), status=exc.status) from exc
     for logical, planned_id in plan["fields"].items():
         if logical not in FIELD_NAMES:
             raise ApplyError(f"plan.fields carries unknown field {logical!r}", code=2)
@@ -647,8 +651,8 @@ def validate_field_mapping(plan: dict[str, Any], credential: str) -> None:
             )
         if resolved.get(logical) != planned_id:
             raise ApplyError(
-                f"plan.fields maps {logical!r} to {planned_id!r} but live Jira resolves it "
-                f"to {resolved.get(logical)!r}; rebuild the plan from a current scan",
+                f"plan.fields maps {logical!r} to {planned_id!r} but the resolved field "
+                f"is {resolved.get(logical)!r}; rebuild the plan from a current scan",
                 code=2,
             )
 
@@ -991,7 +995,12 @@ def run_issue(
     run_id: str,
     stopped_rules: set[str],
     dry_run: bool,
+    *,
+    read=None,
 ) -> dict[str, Any]:
+    """Run one planned issue. ``read`` defaults to the live Jira reader;
+    snapshot previews pass a reader that resolves against the snapshot."""
+    read = read or read_issue
     key = issue["key"]
     result: dict[str, Any] = {
         "key": key,
@@ -1001,7 +1010,7 @@ def run_issue(
     }
     field_ids = _issue_fields(issue, fields)
     try:
-        current = read_issue(credential, key, field_ids)
+        current = read(credential, key, field_ids)
     except ApplyError as exc:
         if exc.status in {401, 403}:
             raise FatalRunError(str(exc)) from exc
@@ -1069,7 +1078,7 @@ def run_issue(
             )
             return result
         try:
-            parent_issue = read_issue(credential, str(parent_key), ["priority"])
+            parent_issue = read(credential, str(parent_key), ["priority"])
         except ApplyError as exc:
             if exc.status in {401, 403}:
                 raise FatalRunError(str(exc)) from exc
@@ -1131,7 +1140,7 @@ def run_issue(
         return result
 
     try:
-        after = read_issue(credential, key, field_ids)
+        after = read(credential, key, field_ids)
     except ApplyError as exc:
         if exc.status in {401, 403}:
             raise FatalRunError(str(exc)) from exc
@@ -1172,7 +1181,7 @@ def run_issue(
         return result
     result["comment"] = comment_outcome
     try:
-        post_comment = read_issue(credential, key, field_ids)
+        post_comment = read(credential, key, field_ids)
         result["updated_after"] = (post_comment.get("fields") or {}).get("updated")
     except ApplyError as exc:
         if exc.status in {401, 403}:
@@ -1308,10 +1317,20 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--receipt", help="Required with --confirm.")
     parser.add_argument("--revert-plan", help="Required with --confirm.")
+    parser.add_argument(
+        "--snapshot",
+        help="Host-prepared snapshot JSON: preview against it with no Jira credentials. Implies dry-run.",
+    )
     args = parser.parse_args(argv)
 
     if args.dry_run and args.confirm:
         print("choose either --dry-run or --confirm, not both", file=sys.stderr)
+        return 2
+    if args.snapshot and args.confirm:
+        print(
+            "--snapshot is a preview mode; --confirm requires the live executor",
+            file=sys.stderr,
+        )
         return 2
     dry_run = not args.confirm
     if args.confirm and not args.receipt:
@@ -1324,6 +1343,14 @@ def main(argv: list[str] | None = None) -> int:
     try:
         plan = json.loads(Path(args.plan).read_text(encoding="utf-8"))
         report = json.loads(Path(args.scan_report).read_text(encoding="utf-8"))
+        if args.snapshot:
+            try:
+                snapshot = load_snapshot(args.snapshot)
+            except ScanError as exc:
+                print(str(exc), file=sys.stderr)
+                return exc.code
+        else:
+            snapshot = None
         issues, issue_count, operation_count = validate_plan(plan)
         verify_scan_report(plan, report)
     except (OSError, json.JSONDecodeError) as exc:
@@ -1333,9 +1360,31 @@ def main(argv: list[str] | None = None) -> int:
         print(str(exc), file=sys.stderr)
         return exc.code
 
+    credential: str | None = None
+    snapshot_reader = None
     try:
-        credential = load_email_token()
-        validate_field_mapping(plan, credential)
+        if snapshot is not None:
+            # Preview mode: the host fetched everything; no credentials exist here.
+            resolved, missing = resolve_fields_from_raw(snapshot["fields"])
+            validate_field_mapping(plan, resolved, missing)
+            index = {str(item.get("key")): item for item in snapshot["issues"]}
+
+            def snapshot_reader(credential, key, field_ids):
+                record = index.get(str(key))
+                if record is None:
+                    raise ApplyError(
+                        f"{key} is not present in the snapshot; refetch it to preview this issue",
+                        code=2,
+                    )
+                return record
+
+        else:
+            credential = load_email_token()
+            resolved, missing = resolve_custom_fields(credential, FIELD_NAMES)
+            validate_field_mapping(plan, resolved, missing)
+    except JiraClientError as exc:
+        print(str(exc), file=sys.stderr)
+        return 4
     except ApplyError as exc:
         print(str(exc), file=sys.stderr)
         return exc.code
@@ -1379,6 +1428,8 @@ def main(argv: list[str] | None = None) -> int:
             "stopped_rules": sorted(stopped_rules),
             "issues": results,
         }
+        if snapshot is not None:
+            receipt["snapshot"] = {"path": args.snapshot, "generated": snapshot.get("generated")}
         if fatal_error:
             receipt["fatal_error"] = fatal_error
         return receipt
@@ -1397,6 +1448,7 @@ def main(argv: list[str] | None = None) -> int:
                 plan["run_id"],
                 stopped_rules,
                 dry_run,
+                read=snapshot_reader,
             )
             results.append(result)
             counts[result["status"]] = counts.get(result["status"], 0) + 1

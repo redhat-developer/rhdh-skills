@@ -53,9 +53,11 @@ from _scan_helpers import (  # noqa: E402
     is_release_component,
     load_email_token,
     load_release_calendar,
+    load_snapshot,
     mention_for,
     release_phase,
     resolve_fields,
+    resolve_fields_from_raw,
     search_issues,
     team_names,
     text_nonempty,
@@ -523,9 +525,30 @@ def scan_digest(
 
 
 def collect(args: argparse.Namespace) -> dict[str, Any]:
-    credential = load_email_token()
-    finders, missing = resolve_fields(credential)
     warnings: list[str] = []
+    snapshot: dict[str, Any] | None = None
+    if getattr(args, "snapshot", None):
+        # The host fetched this through its own authorized integration; the
+        # scanner needs no credentials and never contacts Jira.
+        snapshot = load_snapshot(args.snapshot)
+        finders, missing = resolve_fields_from_raw(snapshot["fields"])
+        jql = snapshot["jql"]
+        issues = list(snapshot["issues"])
+        truncated = len(snapshot["issues"]) > args.limit
+        if truncated:
+            issues = issues[: args.limit]
+    else:
+        credential = load_email_token()
+        finders, missing = resolve_fields(credential)
+        search_fields = list(dict.fromkeys([*SEARCH_FIELDS, *finders.values()]))
+        jql = build_jql(args)
+        issues, truncated = search_issues(
+            credential, jql, search_fields, page_size=args.page_size, limit=args.limit
+        )
+    if truncated:
+        warnings.append(
+            f"stopped at the {args.limit}-issue limit; narrow the scope for a full sweep"
+        )
     if missing:
         warnings.append(
             "fields not found by name, their rules are skipped: " + ", ".join(sorted(missing))
@@ -536,15 +559,6 @@ def collect(args: argparse.Namespace) -> dict[str, Any]:
             "so sizing findings may be false positives"
         )
 
-    search_fields = list(dict.fromkeys([*SEARCH_FIELDS, *finders.values()]))
-    jql = build_jql(args)
-    issues, truncated = search_issues(
-        credential, jql, search_fields, page_size=args.page_size, limit=args.limit
-    )
-    if truncated:
-        warnings.append(
-            f"stopped at the {args.limit}-issue limit; narrow the scope for a full sweep"
-        )
     if args.team:
         wanted = args.team.strip().lower()
         team_id = finders.get("team")
@@ -570,7 +584,16 @@ def collect(args: argparse.Namespace) -> dict[str, Any]:
         }
     )
     parents: dict[str, dict[str, Any]] = {}
-    if parent_keys:
+    if snapshot is not None:
+        index = {str(item.get("key")): item for item in snapshot["issues"]}
+        parents = {key: index[key] for key in parent_keys if key in index}
+        missing_parents = [key for key in parent_keys if key not in index]
+        if missing_parents:
+            warnings.append(
+                f"{len(missing_parents)} parent issue(s) missing from the snapshot; "
+                "component and priority inheritance degraded for: " + ", ".join(missing_parents)
+            )
+    elif parent_keys:
         parent_fields = list(
             dict.fromkeys(
                 [
@@ -680,6 +703,11 @@ def collect(args: argparse.Namespace) -> dict[str, Any]:
             "calendar_problems": calendar_problems,
             "calendar_missing_versions": calendar_missing_versions,
             "today": today.isoformat(),
+            **(
+                {"snapshot": {"path": args.snapshot, "generated": snapshot.get("generated")}}
+                if snapshot is not None
+                else {}
+            ),
         },
         "fields": finders,
         "warnings": warnings,
@@ -722,6 +750,28 @@ def render_markdown(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def emit_query(args: argparse.Namespace) -> int:
+    """Print the fetch spec for the host's authorized integration.
+
+    The host (an agent with an authenticated Jira integration, or a runner
+    like chai-bot) runs this query, writes the result as a snapshot, and the
+    scanner works offline from the file. The snapshot contract is in
+    references/snapshot.md.
+    """
+    spec = {
+        "jql": build_jql(args),
+        "search": {
+            "fields": ["*all"],
+            "note": "aggregate every page into snapshot.issues",
+        },
+        "field_metadata": "GET /rest/api/3/field — include the raw response as snapshot.fields",
+        "contract": "references/snapshot.md",
+    }
+    json.dump(spec, sys.stdout, indent=2)
+    sys.stdout.write("\n")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Scan RHDH Jira for lint findings.")
     parser.add_argument("--jql", help="Explicit JQL. Overrides the default scope.")
@@ -733,6 +783,15 @@ def main(argv: list[str] | None = None) -> int:
         "--release-calendar",
         help="Calendar file from /rhdh-release-schedule (YAML or JSON). The sweep writes it; no default is read.",
     )
+    parser.add_argument(
+        "--snapshot",
+        help="Host-prepared snapshot JSON (see references/snapshot.md). No Jira credentials needed.",
+    )
+    parser.add_argument(
+        "--emit-query",
+        action="store_true",
+        help="Print the fetch spec for the host's authorized integration and exit.",
+    )
     parser.add_argument("--today", help="YYYY-MM-DD override for release-phase tests.")
     parser.add_argument("--limit", type=int, default=500, help="Maximum issues to scan.")
     parser.add_argument("--page-size", type=int, default=100)
@@ -741,6 +800,9 @@ def main(argv: list[str] | None = None) -> int:
         "--md", action="store_true", help="Render a Markdown table instead of JSON."
     )
     args = parser.parse_args(argv)
+
+    if args.emit_query:
+        return emit_query(args)
 
     try:
         report = collect(args)

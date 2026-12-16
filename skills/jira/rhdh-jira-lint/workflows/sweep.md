@@ -49,13 +49,36 @@ date-dependent rules are reported as not run.
 
 ## 3. Scan
 
+Two routes. The **snapshot route needs no Jira credentials** — use it whenever
+the host already has an authenticated Jira integration (an agent session, a
+runner like chai-bot). The live route is for environments with the token file;
+see [../references/snapshot.md](../references/snapshot.md) for the contract.
+
+**Snapshot route (preferred for previews):**
+
+```bash
+# 1. Print the fetch spec for the host's authorized integration
+uv run scripts/scan.py --emit-query --assignee me
+
+# 2. Host runs the JQL and the field-metadata fetch, writes snapshot.json
+# 3. Scan offline — no credentials are read
+uv run scripts/scan.py --snapshot snapshot.json \
+  --release-calendar /tmp/release-dates.json > /tmp/lint-scan.json
+```
+
+If the scan warns about parents missing from the snapshot, fetch those keys,
+append them to `snapshot.issues`, and scan again — inheritance degrades to
+`choose` without them.
+
+**Live route (token file present):**
+
 ```bash
 uv run scripts/scan.py --assignee me --release-calendar /tmp/release-dates.json \
   > /tmp/lint-scan.json
 ```
 
-Keep the JSON report: the executor requires it as `--scan-report` and verifies
-the plan against it. Read three things before acting:
+Keep the JSON report either way: the executor requires it as `--scan-report`
+and verifies the plan against it. Read three things before acting:
 
 - `scope.truncated` — a truncated sweep has not seen the backlog; its count is
   not a backlog count.
@@ -168,13 +191,20 @@ Write the plan to the temporary directory, not into a checkout.
 ## 6. Dry run and gate
 
 ```bash
+# Snapshot route — no credentials; preconditions checked against the snapshot
+uv run scripts/apply.py --plan /tmp/lint-plan.json \
+  --scan-report /tmp/lint-scan.json --snapshot snapshot.json
+
+# Live route — token file present
 uv run scripts/apply.py --plan /tmp/lint-plan.json --scan-report /tmp/lint-scan.json
 ```
 
 Dry-run is the default mode; no flag writes to Jira. The executor validates the
 plan against the scan report it was built from (digest, finding correspondence,
-proposals), re-resolves the field mapping against live Jira, and checks every
-precondition — then reports `planned` instead of writing.
+proposals), re-resolves the field mapping (live, or from the snapshot's field
+metadata), and checks every precondition — then reports `planned` instead of
+writing. `--snapshot` implies dry-run and cannot be combined with `--confirm`:
+a confirmed run must recheck and write against live Jira.
 
 A `skipped` outcome means the issue or a field stopped matching the plan. Drop
 that issue from the next attempt. A blocked or escalated finding is not a write

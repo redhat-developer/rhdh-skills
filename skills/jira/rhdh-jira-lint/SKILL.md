@@ -13,7 +13,7 @@ description: >-
   "fix the hygiene violations", "sweep the open issues", or "why is lint still
   flagging this". Reads and remediates existing work; it does not create issues,
   build a sprint, or judge a single issue's readiness.
-compatibility: "JIRA_TOKEN_FILE or `.jira-token` next to acli for the bundled scanner and executor; Python 3.9+. The rhdh-jira-api skill supplies the shared authenticated REST adapter (see that skill) and must be installed alongside. /rhdh-release-schedule and /rhdh-jira-authoring are required. The Jira host is fixed to redhat.atlassian.net."
+compatibility: "No Jira credentials needed to scan or preview: the host fetches a snapshot through its own authenticated integration (see references/snapshot.md). JIRA_TOKEN_FILE or `.jira-token` next to acli is required only for `--confirm` (the live executor), and for live scanning without a snapshot; Python 3.9+. The rhdh-jira-api skill supplies the shared authenticated REST adapter (see that skill) and must be installed alongside. /rhdh-release-schedule and /rhdh-jira-authoring are required. The Jira host is fixed to redhat.atlassian.net."
 ---
 
 # RHDH Jira lint
@@ -32,6 +32,7 @@ what it did, not a to-do list for someone else.
 | Intent | Load |
 |---|---|
 | Run a sweep: dates, findings, investigation, fixes, comments | [workflows/sweep.md](workflows/sweep.md) |
+| Preview without Jira credentials (the host fetches a snapshot) | [references/snapshot.md](references/snapshot.md) |
 | Decide what evidence a finding needs before it is changed | [references/investigation.md](references/investigation.md) |
 | See every rule, its exemption, and its action class | [references/rules.md](references/rules.md) |
 | Follow the procedure for one rule | [references/remediation.md](references/remediation.md) |
@@ -135,6 +136,8 @@ the first write, verifies every write by reading it back, and reports a write
 the API accepted but did not land as failed.
 
 ```bash
+uv run scripts/apply.py --plan /tmp/lint-plan.json --scan-report /tmp/lint-scan.json \
+    --snapshot snapshot.json
 uv run scripts/apply.py --plan /tmp/lint-plan.json --scan-report /tmp/lint-scan.json
 uv run scripts/apply.py --plan /tmp/lint-plan.json --scan-report /tmp/lint-scan.json \
     --confirm --receipt /tmp/lint-receipt.json --revert-plan /tmp/lint-revert.json
