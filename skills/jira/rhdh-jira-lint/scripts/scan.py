@@ -20,9 +20,13 @@ Usage:
   uv run scripts/scan.py --keys RHIDP-1234,RHIDP-1235 --md
   uv run scripts/scan.py --jql "project = RHIDP AND sprint in openSprints()"
 
-The release calendar resolves in this order: --release-calendar, then
-JIRA_LINT_RELEASE_CALENDAR, then ./release_calendar.yaml. Without one, the
-freeze and release-note rules do not run and the report says so.
+The release calendar comes from /rhdh-release-schedule: the sweep writes what
+it returns into a temporary JSON file and passes it with --release-calendar.
+No persistent calendar cache is consulted. Without the file, the freeze and
+release-note rules do not run and the report says so.
+
+The authenticated Jira REST adapter and the name-based field resolution live in
+the rhdh-jira-api skill (a requiresSkills dependency).
 
 Token discovery: JIRA_TOKEN_FILE if set, otherwise `.jira-token` next to the
 real acli binary. Format is one line `email:token`. Never printed.
@@ -36,7 +40,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import re
 import sys
 from datetime import date, datetime, timedelta
@@ -47,16 +50,23 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from jira_client import (  # noqa: E402
-    JIRA_HOST,
-    JiraClientError,
-)
-from jira_client import (  # noqa: E402
-    load_email_token as load_jira_email_token,
-)
-from jira_client import (  # noqa: E402
-    request_with_retry as jira_request_with_retry,
-)
+# Shared adapter lives in rhdh-jira-api (requiresSkills dependency).
+_jira_api_scripts = Path(__file__).resolve().parents[3] / "reference" / "rhdh-jira-api" / "scripts"
+if str(_jira_api_scripts) not in sys.path:
+    sys.path.insert(0, str(_jira_api_scripts))
+
+try:
+    from jira_rest import (  # noqa: E402
+        JiraClientError,
+        resolve_custom_fields,
+    )
+    from jira_rest import load_email_token as load_jira_email_token  # noqa: E402
+    from jira_rest import request_with_retry as jira_request_with_retry  # noqa: E402
+except ImportError as exc:  # pragma: no cover - exercised only on broken installs
+    raise SystemExit(
+        "the shared Jira REST adapter (rhdh-jira-api scripts/jira_rest.py) is "
+        "missing; rhdh-jira-lint requires the rhdh-jira-api skill"
+    ) from exc
 
 PROJECTS = ("RHIDP", "RHDHPLAN", "RHDHBUGS")
 EXCLUDED_STATUSES = ("Closed", "Release Pending")
@@ -64,8 +74,6 @@ DOCS_TEAM = "RHIDP - Documentation"
 WAIVER_LABEL = "hygiene-waived"
 RN_NOT_REQUIRED = "Release Note Not Required"
 SEARCH_BOUND = "updated >= -365d"
-CALENDAR_ENV = "JIRA_LINT_RELEASE_CALENDAR"
-CALENDAR_FILE = "release_calendar.yaml"
 
 # Resolved by name against GET /rest/api/3/field. Alternatives cover the naming
 # drift seen between the Cloud and legacy instances.
@@ -124,31 +132,16 @@ def _request(
         raise ScanError(str(exc), status=exc.status) from exc
 
 
-def resolve_fields(base: str, credential: str) -> tuple[dict[str, str], list[str]]:
+def resolve_fields(credential: str) -> tuple[dict[str, str], list[str]]:
     """Map each logical field to its live custom-field id."""
-    raw = _request("/rest/api/3/field", credential) or []
-    by_name: dict[str, str] = {}
-    for field in raw:
-        name = str(field.get("name") or "").strip().lower()
-        field_id = field.get("id")
-        if name and isinstance(field_id, str) and field_id.startswith("customfield_"):
-            by_name.setdefault(name, field_id)
-
-    resolved: dict[str, str] = {}
-    missing: list[str] = []
-    for key, names in FIELD_NAMES.items():
-        for name in names:
-            field_id = by_name.get(name.lower())
-            if field_id:
-                resolved[key] = field_id
-                break
-        else:
-            missing.append(key)
-    return resolved, missing
+    try:
+        return resolve_custom_fields(credential, FIELD_NAMES)
+    except JiraClientError as exc:
+        raise ScanError(str(exc), status=exc.status) from exc
 
 
 def _search_enhanced(
-    base: str, credential: str, jql: str, fields: list[str], page_size: int, limit: int
+    credential: str, jql: str, fields: list[str], page_size: int, limit: int
 ) -> tuple[list[dict[str, Any]], bool]:
     issues: list[dict[str, Any]] = []
     next_token: str | None = None
@@ -167,7 +160,7 @@ def _search_enhanced(
 
 
 def _search_classic(
-    base: str, credential: str, jql: str, fields: list[str], page_size: int, limit: int
+    credential: str, jql: str, fields: list[str], page_size: int, limit: int
 ) -> tuple[list[dict[str, Any]], bool]:
     issues: list[dict[str, Any]] = []
     start_at = 0
@@ -184,15 +177,15 @@ def _search_classic(
 
 
 def search_issues(
-    base: str, credential: str, jql: str, fields: list[str], page_size: int = 100, limit: int = 500
+    credential: str, jql: str, fields: list[str], page_size: int = 100, limit: int = 500
 ) -> tuple[list[dict[str, Any]], bool]:
     """Prefer the token-paginated endpoint, fall back to startAt on rejection."""
     try:
-        return _search_enhanced(base, credential, jql, fields, page_size, limit)
+        return _search_enhanced(credential, jql, fields, page_size, limit)
     except ScanError as exc:
         if exc.status not in (400, 404, 410):
             raise
-        return _search_classic(base, credential, jql, fields, page_size, limit)
+        return _search_classic(credential, jql, fields, page_size, limit)
 
 
 # --------------------------------------------------------------------------- #
@@ -333,20 +326,14 @@ def mention_for(fields: dict[str, Any]) -> dict[str, str] | None:
 
 
 def discover_calendar(explicit: str | None) -> str | None:
-    """Resolve the release calendar without requiring an argument.
+    """Resolve the release calendar path.
 
-    The lint job reads the file from its own checkout. An autonomous runner has
-    no such checkout, so it names the source in one place: the flag, the
-    environment, or the working directory.
+    The calendar is not a persistent cache. `/rhdh-release-schedule` owns the
+    dates; the sweep writes what it returns into a temporary file and passes it
+    explicitly. Nothing in the environment or the working directory is picked
+    up silently, so a stale file can never stand in for a fresh discovery.
     """
-    if explicit:
-        return explicit
-    from_env = os.environ.get(CALENDAR_ENV)
-    if from_env:
-        return from_env
-    if Path(CALENDAR_FILE).is_file():
-        return CALENDAR_FILE
-    return None
+    return explicit
 
 
 def _iso_date(raw: Any) -> str | None:
@@ -552,16 +539,20 @@ def excluded(issue: dict[str, Any]) -> bool:
 def waiver_for(labels: Any) -> tuple[bool, str | None]:
     """Return (waived, expiry) for the hygiene-waived label family.
 
-    `hygiene-waived` never expires. `hygiene-waived-YYYY-MM` expires at the end
-    of that month, so a deliberate blank is revisited instead of nagged about.
+    `hygiene-waived` never expires; it wins over any month-bound label, so an
+    old `hygiene-waived-YYYY-MM` left beside it cannot resurrect the finding.
+    `hygiene-waived-YYYY-MM` expires at the end of that month, so a deliberate
+    blank is revisited instead of nagged about.
     """
     if not isinstance(labels, list):
         return False, None
     expiry: str | None = None
     waived = False
+    permanent = False
     for label in labels:
         if label == WAIVER_LABEL:
             waived = True
+            permanent = True
         elif isinstance(label, str) and label.startswith(f"{WAIVER_LABEL}-"):
             suffix = label[len(WAIVER_LABEL) + 1 :]
             match = re.fullmatch(r"(\d{4})-(\d{2})", suffix)
@@ -573,6 +564,8 @@ def waiver_for(labels: Any) -> tuple[bool, str | None]:
             ends = (date(year + month // 12, month % 12 + 1, 1) - timedelta(days=1)).isoformat()
             waived = True
             expiry = ends
+    if permanent:
+        return True, None
     return waived, expiry
 
 
@@ -936,10 +929,24 @@ def build_jql(args: argparse.Namespace) -> str:
     return " AND ".join(clauses)
 
 
+def scan_digest(
+    jql: str, fields: dict[str, str], findings: list[dict[str, Any]], waived: list[dict[str, Any]]
+) -> str:
+    """Digest over everything the remediation plan may be built from.
+
+    The executor recomputes this from the saved scan report, so the dumps
+    options are part of the contract: sort_keys, tight separators, default
+    ensure_ascii.
+    """
+    material = {"scope": jql, "fields": fields, "findings": findings, "waived": waived}
+    return hashlib.sha256(
+        json.dumps(material, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
 def collect(args: argparse.Namespace) -> dict[str, Any]:
-    base = JIRA_HOST
     credential = load_email_token()
-    finders, missing = resolve_fields(base, credential)
+    finders, missing = resolve_fields(credential)
     warnings: list[str] = []
     if missing:
         warnings.append(
@@ -954,7 +961,7 @@ def collect(args: argparse.Namespace) -> dict[str, Any]:
     search_fields = list(dict.fromkeys([*SEARCH_FIELDS, *finders.values()]))
     jql = build_jql(args)
     issues, truncated = search_issues(
-        base, credential, jql, search_fields, page_size=args.page_size, limit=args.limit
+        credential, jql, search_fields, page_size=args.page_size, limit=args.limit
     )
     if truncated:
         warnings.append(
@@ -1000,7 +1007,6 @@ def collect(args: argparse.Namespace) -> dict[str, Any]:
             )
         )
         fetched, _ = search_issues(
-            base,
             credential,
             f"key in ({','.join(parent_keys)})",
             parent_fields,
@@ -1017,6 +1023,11 @@ def collect(args: argparse.Namespace) -> dict[str, Any]:
             calendar, calendar_problems = load_release_calendar(calendar_path)
         except (OSError, ScanError) as exc:
             warnings.append(f"release calendar could not be read: {exc}")
+        if not calendar and not calendar_problems:
+            warnings.append(
+                f"release calendar {calendar_path} yielded no usable entries; "
+                "check its format — freeze and release-note rules did not run"
+            )
     for problem in calendar_problems:
         warnings.append(
             f"{problem['version']}: calendar entry {problem['reason']} "
@@ -1025,7 +1036,7 @@ def collect(args: argparse.Namespace) -> dict[str, Any]:
     if not calendar_path or not calendar:
         warnings.append(
             "no usable release calendar; freeze and release-note rules did not run "
-            f"(scoped by --release-calendar, {CALENDAR_ENV}, or {CALENDAR_FILE})"
+            "(pass the dates from /rhdh-release-schedule with --release-calendar)"
         )
 
     scoped_fix_versions = sorted(
@@ -1076,18 +1087,12 @@ def collect(args: argparse.Namespace) -> dict[str, Any]:
         summary[finding["rule"]] = summary.get(finding["rule"], 0) + 1
         by_action[finding["action"]] = by_action.get(finding["action"], 0) + 1
 
-    scan_digest = hashlib.sha256(
-        json.dumps(
-            {"scope": jql, "fields": finders, "findings": findings, "waived": waived},
-            sort_keys=True,
-            separators=(",", ":"),
-        ).encode("utf-8")
-    ).hexdigest()
+    digest_value = scan_digest(jql, finders, findings, waived)
 
     return {
         "schema": 1,
         "generated": datetime.now().isoformat(timespec="seconds"),
-        "scan_digest": scan_digest,
+        "scan_digest": digest_value,
         "scope": {
             "jql": jql,
             "issues_scanned": len(issues),
@@ -1148,7 +1153,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--release", help="Restrict to one fix version.")
     parser.add_argument(
         "--release-calendar",
-        help="release_calendar.yaml path. Defaults to $JIRA_LINT_RELEASE_CALENDAR or ./release_calendar.yaml.",
+        help="Calendar file from /rhdh-release-schedule (YAML or JSON). The sweep writes it; no default is read.",
     )
     parser.add_argument("--today", help="YYYY-MM-DD override for release-phase tests.")
     parser.add_argument("--limit", type=int, default=500, help="Maximum issues to scan.")

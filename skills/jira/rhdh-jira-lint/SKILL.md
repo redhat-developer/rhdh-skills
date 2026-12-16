@@ -13,7 +13,7 @@ description: >-
   "fix the hygiene violations", "sweep the open issues", or "why is lint still
   flagging this". Reads and remediates existing work; it does not create issues,
   build a sprint, or judge a single issue's readiness.
-compatibility: "JIRA_TOKEN_FILE or `.jira-token` next to acli for the bundled scanner and executor; Python 3.9+. /rhdh-release-schedule and /rhdh-jira-authoring are required. The Jira host is fixed to redhat.atlassian.net."
+compatibility: "JIRA_TOKEN_FILE or `.jira-token` next to acli for the bundled scanner and executor; Python 3.9+. The rhdh-jira-api skill supplies the shared authenticated REST adapter (`scripts/jira_rest.py`) and must be installed alongside. /rhdh-release-schedule and /rhdh-jira-authoring are required. The Jira host is fixed to redhat.atlassian.net."
 ---
 
 # RHDH Jira lint
@@ -84,11 +84,12 @@ The skill does not create exemptions. A waiver is a human decision.
 
 ## Release dates
 
-Date discovery is the skill's job, not the runner's. The scanner accepts either
-the YAML `release_calendar.yaml` or the JSON `/rhdh-release-schedule` returns, in
-any of its shapes. Resolution order: `--release-calendar`, then
-`JIRA_LINT_RELEASE_CALENDAR`, then `./release_calendar.yaml`, then a calendar the
-sweep writes into the temporary directory from `/rhdh-release-schedule`.
+Date discovery is the skill's job, not the runner's. Invoke
+`/rhdh-release-schedule`, transcribe what it returns into a temporary JSON
+file, and pass that file to `scripts/scan.py --release-calendar`. There is no
+persistent cache: nothing is picked up from the environment or the working
+directory, so a stale calendar can never silently stand in for a fresh
+discovery.
 
 `ga_push` is the **GA announce** date, never Go/No Go. A version whose dates are
 TBD or incomplete is reported and its date-dependent rules are skipped; unrelated
@@ -119,19 +120,30 @@ and limits in [references/cadence.md](references/cadence.md), and
 invocation is interactive, show the plan and get approval as usual. Nothing
 outside the published procedures is ever authorized.
 
-`scripts/apply.py` refuses a field that is no longer empty, checks the issue has
-not moved out of scope, verifies every write by reading it back, and reports a
-write the API accepted but did not land as failed.
+`scripts/apply.py` is read-only by default. A run with no mode flag — or with
+`--dry-run` — checks everything and writes nothing; only `--confirm` mutates
+Jira. Every run is checked against the scan report it was built from: the
+report's digest is recomputed, every planned finding must exist in the report,
+an actively waived finding is refused, derive-class values must match the
+scanner's proposal, and the field mapping is re-resolved against live Jira
+rather than trusted from the plan. A confirmed run refuses a field that is no
+longer empty, checks the issue has not moved out of scope, takes an exclusive
+lock on the receipt so two runs cannot overlap, persists the full intent before
+the first write, verifies every write by reading it back, and reports a write
+the API accepted but did not land as failed.
 
 ```bash
-uv run scripts/apply.py --plan /tmp/lint-plan.json --dry-run
-uv run scripts/apply.py --plan /tmp/lint-plan.json --confirm --receipt /tmp/lint-receipt.json
+uv run scripts/apply.py --plan /tmp/lint-plan.json --scan-report /tmp/lint-scan.json
+uv run scripts/apply.py --plan /tmp/lint-plan.json --scan-report /tmp/lint-scan.json \
+    --confirm --receipt /tmp/lint-receipt.json --revert-plan /tmp/lint-revert.json
 ```
 
 Human-authored comments, transitions, links, and waivers are not batch field
 writes. Those go through `/rhdh-jira-update` so their prose and workflow rules
 stay in one place. `/rhdh-jira-lint` owns only the automated receipt comments
-that `scripts/apply.py` derives from successful writes.
+that `scripts/apply.py` derives from successful writes. Those comments are
+deterministic audit output assembled from structured evidence, so they do not
+go through `/prose-editing`; free-form Release Note Text does.
 
 ## The comment is a receipt
 

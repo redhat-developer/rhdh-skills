@@ -371,17 +371,27 @@ def test_json_calendar_reports_tbd_versions(tmp_path, scan):
     assert set(problems[0]["missing"]) == {"feature_freeze", "code_freeze", "ga_push"}
 
 
-def test_calendar_discovery_prefers_the_flag_then_the_environment(tmp_path, scan, monkeypatch):
-    explicit = tmp_path / "explicit.yaml"
-    monkeypatch.setenv(scan.CALENDAR_ENV, str(tmp_path / "env.yaml"))
-    assert scan.discover_calendar(str(explicit)) == str(explicit)
-
+def test_calendar_discovery_uses_only_the_explicit_flag(tmp_path, scan, monkeypatch):
+    explicit = tmp_path / "explicit.json"
+    # Ambient env/cwd caches are deliberately not consulted: the calendar comes
+    # from /rhdh-release-schedule via a file the sweep passes explicitly.
+    monkeypatch.setenv("JIRA_LINT_RELEASE_CALENDAR", str(tmp_path / "env.yaml"))
     monkeypatch.chdir(tmp_path)
-    assert scan.discover_calendar(None) == str(tmp_path / "env.yaml")
+    (tmp_path / "release_calendar.yaml").write_text("releases:\n", encoding="utf-8")
 
-    monkeypatch.delenv(scan.CALENDAR_ENV)
-    (tmp_path / scan.CALENDAR_FILE).write_text("releases:\n")
-    assert scan.discover_calendar(None) == scan.CALENDAR_FILE
+    assert scan.discover_calendar(str(explicit)) == str(explicit)
+    assert scan.discover_calendar(None) is None
+
+
+def test_waiver_permanent_label_beats_a_stale_month_label(scan):
+    labels = ["hygiene-waived", "hygiene-waived-2025-12"]
+    assert scan.waiver_for(labels) == (True, None)
+
+    item = issue(components=[], labels=list(labels))
+    findings = scan.evaluate(item, ctx(today=date(2026, 1, 10)))
+    assert findings
+    assert all(finding["waived"] for finding in findings)
+    assert all(finding["action"] != "review-waiver" for finding in findings)
 
 
 def test_mention_prefers_the_assignee_then_the_reporter(scan):
@@ -782,6 +792,161 @@ def test_upsert_comment_rejects_wrong_visibility_on_retry(apply, monkeypatch):
     assert "Red Hat Employee" in result["error"]
 
 
+def scan_report_for(scan, plan, *, rules=None, waived=None, extra_findings=None):
+    """Build a scan report consistent with the plan, sharing its digest."""
+    findings = []
+    for plan_issue in plan["issues"]:
+        for finding in plan_issue["findings"]:
+            if rules is not None and finding["rule"] not in rules:
+                continue
+            entry = {
+                "key": plan_issue["key"],
+                "rule": finding["rule"],
+                "updated": plan_issue["expected_updated"],
+                "proposed": None,
+            }
+            if finding["rule"] == "LINT-COMPONENT" and finding.get("decision") == "supported":
+                entry["proposed"] = {"fields": {"components": [{"name": "Authentication"}]}}
+            findings.append(entry)
+    findings.extend(extra_findings or [])
+    report = {
+        "schema": 1,
+        "scope": {"jql": "project in (RHIDP)"},
+        "fields": dict(FIELDS),
+        "findings": findings,
+        "waived": waived or [],
+    }
+    report["scan_digest"] = scan.scan_digest(
+        report["scope"]["jql"], report["fields"], report["findings"], report["waived"]
+    )
+    plan["scan_digest"] = report["scan_digest"]
+    return report
+
+
+def test_forward_plan_cannot_use_equals_to_overwrite_a_set_field(apply):
+    """The null-write hole: a forward plan must never clear or overwrite."""
+    plan = valid_plan()
+    plan["issues"][0]["findings"][0] = {
+        "rule": "LINT-POINTS",
+        "action": "estimate",
+        "decision": "supported",
+        "reason": "Clearing per a comment.",
+        "evidence": {
+            "basis": "A comment asked for it.",
+            "acceptance_criteria": 2,
+            "affected_areas": ["auth"],
+        },
+        "set": {"fields": {"customfield_points": None}},
+        "precondition": {"field": "customfield_points", "state": "equals", "value": 3},
+    }
+    with pytest.raises(apply.ApplyError):
+        apply.validate_plan(plan)
+
+
+def test_revert_plan_must_use_equals_preconditions(apply):
+    plan = valid_plan()
+    plan["revert"] = True
+    # valid_plan's finding carries an empty precondition: a revert may not.
+    with pytest.raises(apply.ApplyError):
+        apply.validate_plan(plan)
+
+
+def test_undefined_priority_and_empty_adf_count_as_blank(apply):
+    undefined = {"name": "Undefined", "id": "10000"}
+    assert apply.precondition_holds({"state": "empty"}, undefined, "LINT-PRIORITY")
+    assert not apply.precondition_holds({"state": "empty"}, {"name": "Major"}, "LINT-PRIORITY")
+
+    empty_adf = {"type": "doc", "version": 1, "content": []}
+    assert apply.precondition_holds({"state": "empty"}, empty_adf, "LINT-RN-TEXT")
+    full_adf = {
+        "type": "doc",
+        "version": 1,
+        "content": [
+            {"type": "paragraph", "content": [{"type": "text", "text": "Users can now do X."}]}
+        ],
+    }
+    assert not apply.precondition_holds({"state": "empty"}, full_adf, "LINT-RN-TEXT")
+
+
+def test_scan_report_digest_rejects_an_edited_report(scan, apply):
+    plan = valid_plan()
+    report = scan_report_for(scan, plan)
+    apply.verify_scan_report(plan, report)
+
+    report["findings"][0]["detail"] = "edited after the scan"
+    with pytest.raises(apply.ApplyError):
+        apply.verify_scan_report(plan, report)
+
+
+def test_scan_report_rejects_findings_the_scanner_did_not_emit(scan, apply):
+    plan = valid_plan()
+    # The report omits the LINT-POINTS finding the plan carries.
+    report = scan_report_for(scan, plan, rules={"LINT-COMPONENT"})
+    with pytest.raises(apply.ApplyError):
+        apply.verify_scan_report(plan, report)
+
+
+def test_scan_report_rejects_remediating_a_waived_finding(scan, apply):
+    plan = valid_plan()
+    report = scan_report_for(scan, plan, waived=[{"key": "RHIDP-1234", "rule": "LINT-COMPONENT"}])
+    with pytest.raises(apply.ApplyError):
+        apply.verify_scan_report(plan, report)
+
+
+def test_scan_report_binds_derive_values_to_the_scanner_proposal(scan, apply):
+    plan = valid_plan()
+    report = scan_report_for(scan, plan)
+
+    # The scanner proposed Authentication; the plan writes Search instead.
+    plan["issues"][0]["findings"][0]["set"] = {"fields": {"components": [{"name": "Search"}]}}
+    apply.validate_plan(plan)
+    with pytest.raises(apply.ApplyError):
+        apply.verify_scan_report(plan, report)
+
+
+def test_scan_report_binds_expected_updated_to_the_scan(scan, apply):
+    plan = valid_plan()
+    report = scan_report_for(scan, plan)
+
+    plan["issues"][0]["expected_updated"] = "2026-12-25T00:00:00.000-0500"
+    with pytest.raises(apply.ApplyError):
+        apply.verify_scan_report(plan, report)
+
+
+def test_validate_field_mapping_rejects_a_stale_id(apply, monkeypatch):
+    plan = valid_plan()
+    monkeypatch.setattr(
+        apply, "resolve_custom_fields", lambda credential, names: (dict(plan["fields"]), [])
+    )
+    apply.validate_field_mapping(plan, "credential")
+
+    monkeypatch.setattr(
+        apply,
+        "resolve_custom_fields",
+        lambda credential, names: ({"story_points": "customfield_99999"}, []),
+    )
+    with pytest.raises(apply.ApplyError):
+        apply.validate_field_mapping(plan, "credential")
+
+    monkeypatch.setattr(
+        apply,
+        "resolve_custom_fields",
+        lambda credential, names: ({}, list(plan["fields"])),
+    )
+    with pytest.raises(apply.ApplyError):
+        apply.validate_field_mapping(plan, "credential")
+
+    plan_with_unknown = valid_plan()
+    plan_with_unknown["fields"]["not_a_field"] = "customfield_1"
+    monkeypatch.setattr(
+        apply,
+        "resolve_custom_fields",
+        lambda credential, names: (dict(plan_with_unknown["fields"]), []),
+    )
+    with pytest.raises(apply.ApplyError):
+        apply.validate_field_mapping(plan_with_unknown, "credential")
+
+
 def test_revert_plan_round_trips_through_validate_plan(apply):
     plan = valid_plan()
     receipt = {
@@ -833,10 +998,47 @@ def test_validate_plan_binds_fix_version_to_evidence(apply):
         "evidence": {
             "basis": "Exactly one version is active.",
             "chosen_version": "1.10.0",
-            "current_versions": ["1.10.0", "1.11.0"],
+            "current_versions": ["1.9.0", "1.10.0"],
         },
         "set": {"fields": {"fixVersions": [{"name": "1.11.0"}]}},
+        "precondition": {
+            "field": "fixVersions",
+            "state": "equals",
+            "value": [{"name": "1.9.0"}, {"name": "1.10.0"}],
+        },
+    }
+    # The written version must be the one the evidence chose.
+    with pytest.raises(apply.ApplyError):
+        apply.validate_plan(plan)
+
+    plan["issues"][0]["findings"][0]["set"] = {"fields": {"fixVersions": [{"name": "1.10.0"}]}}
+    apply.validate_plan(plan)
+
+
+def test_validate_plan_requires_equals_precondition_for_fix_version(apply):
+    plan = valid_plan()
+    plan["issues"][0]["findings"][0] = {
+        "rule": "LINT-FIXVERSION-MULTI",
+        "action": "derive",
+        "decision": "supported",
+        "reason": "Keep the active release.",
+        "evidence": {
+            "basis": "Exactly one version is active.",
+            "chosen_version": "1.10.0",
+            "current_versions": ["1.9.0", "1.10.0"],
+        },
+        "set": {"fields": {"fixVersions": [{"name": "1.10.0"}]}},
+        # The rule fires on a populated field: an empty precondition would
+        # refuse every legitimate dedup write.
         "precondition": {"field": "fixVersions", "state": "empty"},
+    }
+    with pytest.raises(apply.ApplyError):
+        apply.validate_plan(plan)
+
+    plan["issues"][0]["findings"][0]["precondition"] = {
+        "field": "fixVersions",
+        "state": "equals",
+        "value": [{"name": "1.9.0"}, {"name": "1.12.0"}],  # not the recorded set
     }
     with pytest.raises(apply.ApplyError):
         apply.validate_plan(plan)
@@ -901,3 +1103,308 @@ def test_run_issue_treats_read_401_as_fatal(apply, monkeypatch):
     monkeypatch.setattr(apply, "read_issue", fail_read)
     with pytest.raises(apply.FatalRunError):
         apply.run_issue("credential", issue, plan["fields"], "run-1", set(), False)
+
+
+def test_stopped_rule_marks_the_issue_skipped(apply, monkeypatch):
+    plan = valid_plan()
+    issue = plan["issues"][0]
+    current = {
+        "fields": {
+            "summary": issue["summary"],
+            "project": {"key": "RHIDP"},
+            "status": {"name": "In Progress"},
+            "issuetype": {"name": "Story"},
+            "labels": [],
+            "updated": issue["expected_updated"],
+            "components": [],
+        }
+    }
+    monkeypatch.setattr(apply, "read_issue", lambda credential, key, fields: current)
+    result = apply.run_issue(
+        "credential", issue, plan["fields"], "run-1", {"LINT-COMPONENT"}, False
+    )
+    assert result["status"] == "skipped"
+    stopped = [f for f in result["findings"] if f.get("error") == "rule stopped earlier in run"]
+    assert stopped and stopped[0]["rule"] == "LINT-COMPONENT"
+
+
+def test_run_issue_writes_a_fix_version_dedup_with_equals_precondition(apply, monkeypatch):
+    plan = valid_plan()
+    issue = plan["issues"][0]
+    issue["findings"] = [
+        {
+            "rule": "LINT-FIXVERSION-MULTI",
+            "action": "derive",
+            "decision": "supported",
+            "reason": "Keep the active release.",
+            "evidence": {
+                "basis": "Exactly one version is active.",
+                "chosen_version": "1.10.0",
+                "current_versions": ["1.9.0", "1.10.0"],
+            },
+            "set": {"fields": {"fixVersions": [{"name": "1.10.0"}]}},
+            "precondition": {
+                "field": "fixVersions",
+                "state": "equals",
+                "value": [{"name": "1.9.0"}, {"name": "1.10.0"}],
+            },
+        }
+    ]
+    apply.validate_plan(plan)
+    before = {
+        "fields": {
+            "summary": issue["summary"],
+            "project": {"key": "RHIDP"},
+            "status": {"name": "In Progress"},
+            "issuetype": {"name": "Story"},
+            "labels": [],
+            "updated": issue["expected_updated"],
+            "fixVersions": [{"name": "1.9.0"}, {"name": "1.10.0"}],
+        }
+    }
+    after = {
+        "fields": {
+            **before["fields"],
+            "fixVersions": [{"name": "1.10.0"}],
+        }
+    }
+    reads = [before, after]
+    monkeypatch.setattr(
+        apply, "read_issue", lambda credential, key, fields: reads.pop(0) if reads else after
+    )
+    monkeypatch.setattr(apply, "write_issue", lambda credential, key, fields: None)
+    monkeypatch.setattr(
+        apply,
+        "upsert_comment",
+        lambda credential, planned_issue, run_id, adf: {
+            "key": planned_issue["key"],
+            "status": "created",
+        },
+    )
+    result = apply.run_issue("credential", issue, plan["fields"], "run-1", set(), False)
+    assert result["status"] == "completed"
+    assert result["findings"][0]["before"] == [{"name": "1.9.0"}, {"name": "1.10.0"}]
+
+
+def test_fix_version_revert_restores_both_versions(apply):
+    """Regression: the revert used to be refused as a second lint violation."""
+    plan = valid_plan()
+    plan["issues"][0]["findings"][0] = {
+        "rule": "LINT-FIXVERSION-MULTI",
+        "action": "derive",
+        "decision": "supported",
+        "reason": "Keep the active release.",
+        "evidence": {
+            "basis": "Exactly one version is active.",
+            "chosen_version": "1.10.0",
+            "current_versions": ["1.9.0", "1.10.0"],
+        },
+        "set": {"fields": {"fixVersions": [{"name": "1.10.0"}]}},
+        "precondition": {
+            "field": "fixVersions",
+            "state": "equals",
+            "value": [{"name": "1.9.0"}, {"name": "1.10.0"}],
+        },
+    }
+    receipt = {
+        "issues": [
+            {
+                "key": "RHIDP-1234",
+                "updated_after": "2026-11-20T10:00:00.000-0500",
+                "findings": [
+                    {
+                        "rule": "LINT-FIXVERSION-MULTI",
+                        "status": "completed",
+                        "before": [{"name": "1.9.0"}, {"name": "1.10.0"}],
+                        "after": [{"name": "1.10.0"}],
+                    }
+                ],
+            }
+        ]
+    }
+    revert = apply.build_revert_plan(plan, receipt)
+    assert revert["revert"] is True
+    apply.validate_plan(revert)
+    finding = revert["issues"][0]["findings"][0]
+    assert sorted(item["name"] for item in finding["set"]["fields"]["fixVersions"]) == [
+        "1.10.0",
+        "1.9.0",
+    ]
+    assert finding["precondition"]["value"] == [{"name": "1.10.0"}]
+
+
+def _wire_executor(apply, monkeypatch, plan, before, after, writes):
+    """Fake the Jira boundary for main()-level tests."""
+    monkeypatch.setattr(apply, "load_email_token", lambda: "credential")
+    monkeypatch.setattr(
+        apply, "resolve_custom_fields", lambda credential, names: (dict(plan["fields"]), [])
+    )
+    reads = [before, after]
+
+    def fake_read(credential, key, fields):
+        return reads.pop(0) if reads else after
+
+    def fake_write(credential, key, fields):
+        writes.append((key, fields))
+
+    def fake_comment(credential, planned_issue, run_id, adf):
+        return {"key": planned_issue["key"], "status": "created", "comment_id": "1"}
+
+    monkeypatch.setattr(apply, "read_issue", fake_read)
+    monkeypatch.setattr(apply, "write_issue", fake_write)
+    monkeypatch.setattr(apply, "upsert_comment", fake_comment)
+
+
+def _issue_state(issue):
+    return {
+        "fields": {
+            "summary": issue["summary"],
+            "project": {"key": "RHIDP"},
+            "status": {"name": "In Progress"},
+            "issuetype": {"name": "Story"},
+            "labels": [],
+            "updated": issue["expected_updated"],
+            "components": [],
+        }
+    }
+
+
+def test_main_defaults_to_dry_run_and_writes_nothing(scan, apply, monkeypatch, tmp_path, capsys):
+    plan = valid_plan()
+    report = scan_report_for(scan, plan)
+    plan_path = tmp_path / "plan.json"
+    plan_path.write_text(json.dumps(plan), encoding="utf-8")
+    report_path = tmp_path / "report.json"
+    report_path.write_text(json.dumps(report), encoding="utf-8")
+
+    writes = []
+    comments = []
+    before = _issue_state(plan["issues"][0])
+    after = {"fields": {**before["fields"], "components": [{"name": "Authentication"}]}}
+    _wire_executor(apply, monkeypatch, plan, before, after, writes)
+    monkeypatch.setattr(
+        apply,
+        "upsert_comment",
+        lambda credential, planned_issue, run_id, adf: comments.append(planned_issue["key"]),
+    )
+
+    code = apply.main(["--plan", str(plan_path), "--scan-report", str(report_path)])
+
+    assert code == 0
+    assert writes == []
+    assert comments == []
+    out = capsys.readouterr().out
+    assert '"mode": "dry-run"' in out
+    assert '"status": "planned"' in out
+
+
+def test_main_confirm_persists_intent_then_writes_and_unlocks(scan, apply, monkeypatch, tmp_path):
+    plan = valid_plan()
+    report = scan_report_for(scan, plan)
+    plan_path = tmp_path / "plan.json"
+    plan_path.write_text(json.dumps(plan), encoding="utf-8")
+    report_path = tmp_path / "report.json"
+    report_path.write_text(json.dumps(report), encoding="utf-8")
+    receipt_path = tmp_path / "receipt.json"
+    revert_path = tmp_path / "revert.json"
+
+    writes = []
+    before = _issue_state(plan["issues"][0])
+    after = {"fields": {**before["fields"], "components": [{"name": "Authentication"}]}}
+    _wire_executor(apply, monkeypatch, plan, before, after, writes)
+
+    def write_and_check_intent(credential, key, fields):
+        # The intent (plan embedded in the receipt) must already be on disk
+        # before the first mutation.
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        assert receipt["mode"] == "apply"
+        assert receipt["plan"]["run_id"] == "run-1"
+        writes.append((key, fields))
+
+    monkeypatch.setattr(apply, "write_issue", write_and_check_intent)
+
+    code = apply.main(
+        [
+            "--plan",
+            str(plan_path),
+            "--scan-report",
+            str(report_path),
+            "--confirm",
+            "--receipt",
+            str(receipt_path),
+            "--revert-plan",
+            str(revert_path),
+        ]
+    )
+
+    assert code == 0
+    assert len(writes) == 1
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    assert receipt["counts"]["completed"] == 1
+    assert receipt["plan"]["run_id"] == "run-1"
+    assert not receipt_path.with_suffix(".json.lock").exists()
+    revert = json.loads(revert_path.read_text(encoding="utf-8"))
+    assert revert["revert"] is True
+    assert revert["issues"]
+
+
+def test_main_confirm_refuses_an_overlapping_run(scan, apply, monkeypatch, tmp_path, capsys):
+    plan = valid_plan()
+    report = scan_report_for(scan, plan)
+    plan_path = tmp_path / "plan.json"
+    plan_path.write_text(json.dumps(plan), encoding="utf-8")
+    report_path = tmp_path / "report.json"
+    report_path.write_text(json.dumps(report), encoding="utf-8")
+    receipt_path = tmp_path / "receipt.json"
+
+    lock = tmp_path / "receipt.json.lock"
+    lock.write_text(
+        json.dumps({"run_id": "someone-else", "pid": 1, "started": "2026-01-01T00:00:00"}),
+        encoding="utf-8",
+    )
+
+    writes = []
+    before = _issue_state(plan["issues"][0])
+    after = {"fields": {**before["fields"], "components": [{"name": "Authentication"}]}}
+    _wire_executor(apply, monkeypatch, plan, before, after, writes)
+
+    code = apply.main(
+        [
+            "--plan",
+            str(plan_path),
+            "--scan-report",
+            str(report_path),
+            "--confirm",
+            "--receipt",
+            str(receipt_path),
+            "--revert-plan",
+            str(tmp_path / "revert.json"),
+        ]
+    )
+
+    assert code == 2
+    assert writes == []
+    assert "another lint run holds" in capsys.readouterr().err
+    assert lock.exists()
+
+    # A retry with the same run ID is the documented recovery and proceeds.
+    writes.clear()
+    lock.write_text(
+        json.dumps({"run_id": "run-1", "pid": 1, "started": "2026-01-01T00:00:00"}),
+        encoding="utf-8",
+    )
+    code = apply.main(
+        [
+            "--plan",
+            str(plan_path),
+            "--scan-report",
+            str(report_path),
+            "--confirm",
+            "--receipt",
+            str(receipt_path),
+            "--revert-plan",
+            str(tmp_path / "revert.json"),
+        ]
+    )
+    assert code == 0
+    assert len(writes) == 1

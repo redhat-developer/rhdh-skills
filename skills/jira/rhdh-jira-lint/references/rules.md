@@ -55,16 +55,13 @@ Release Note rules begin at Feature Freeze and stay on through GA Push.
 `ga_push` is the **GA announce** date, never Go/No Go.
 
 The skill discovers dates itself rather than requiring a file prepared outside
-it. The scanner accepts:
-
-- the YAML `release_calendar.yaml` mapping;
-- the JSON `/rhdh-release-schedule` returns, either
-  `{"releases": [{version, feature_freeze, code_freeze, ga_announce, ...}]}` or a
-  `{version: {...}}` mapping.
-
-Resolution order: `--release-calendar`, then `JIRA_LINT_RELEASE_CALENDAR`, then
-`./release_calendar.yaml`, then a calendar the sweep writes from
-`/rhdh-release-schedule`. A version whose dates are TBD or incomplete is reported
+it. `/rhdh-release-schedule` owns the milestone truth; the sweep writes what it
+returns into a temporary file and passes it with `--release-calendar`. There is
+no persistent cache and nothing is read from the environment or the working
+directory. The scanner accepts the JSON `/rhdh-release-schedule` returns, either
+`{"releases": [{version, feature_freeze, code_freeze, ga_announce, ...}]}` or a
+`{version: {...}}` mapping, and the deployed job's `release_calendar.yaml`
+shape. A version whose dates are TBD or incomplete is reported
 in `scope.calendar_problems` and its date-dependent rules are skipped. A version
 in scope with no usable entry is listed in `scope.calendar_missing_versions`.
 The skill never estimates a milestone date.

@@ -9,12 +9,23 @@ The plan is schema 2. It carries the scanner result, the evidence behind every
 decision, and the exact field writes that are authorized. Comments are derived
 from successful writes; they are never supplied as a separate free-form list.
 
+Dry-run is the default. Nothing is written to Jira unless --confirm is passed,
+and a confirmed run additionally requires the scan report, a durable receipt
+path, and a revert-plan path. The plan is untrusted input: the executor
+re-resolves the custom-field mapping against live Jira, verifies the scan
+report's digest, and checks that every planned mutation corresponds to an
+actual scanner finding before any write.
+
 Usage:
-  uv run scripts/apply.py --plan /tmp/lint-plan.json --dry-run
-  uv run scripts/apply.py --plan /tmp/lint-plan.json --confirm --receipt /tmp/lint-receipt.json
+  uv run scripts/apply.py --plan /tmp/lint-plan.json --scan-report /tmp/lint-scan.json
+  uv run scripts/apply.py --plan /tmp/lint-plan.json --scan-report /tmp/lint-scan.json \
+      --confirm --receipt /tmp/lint-receipt.json --revert-plan /tmp/lint-revert.json
 
 Token discovery: JIRA_TOKEN_FILE, else `.jira-token` next to acli. The Jira host
 is fixed to the Red Hat instance; arbitrary base URLs are not accepted.
+
+Exit codes: 0 run finished; 1 run stopped on a failure; 2 validation or setup;
+3 no credentials; 4 Jira request failed.
 """
 
 from __future__ import annotations
@@ -22,6 +33,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 import urllib.parse
@@ -33,16 +45,31 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from jira_client import (  # noqa: E402
-    JIRA_HOST,
-    JiraClientError,
-)
-from jira_client import (  # noqa: E402
-    load_email_token as load_jira_email_token,
-)
-from jira_client import (  # noqa: E402
-    request_with_retry as jira_request_with_retry,
-)
+# Shared adapter and the scanner's field-name aliases live in sibling skills
+# (requiresSkills dependencies).
+_jira_api_scripts = Path(__file__).resolve().parents[3] / "reference" / "rhdh-jira-api" / "scripts"
+if str(_jira_api_scripts) not in sys.path:
+    sys.path.insert(0, str(_jira_api_scripts))
+
+try:
+    from jira_rest import (  # noqa: E402
+        JIRA_HOST,
+        JiraClientError,
+        resolve_custom_fields,
+    )
+    from jira_rest import (
+        load_email_token as load_jira_email_token,
+    )
+    from jira_rest import (
+        request_with_retry as jira_request_with_retry,
+    )
+except ImportError as exc:  # pragma: no cover - exercised only on broken installs
+    raise SystemExit(
+        "the shared Jira REST adapter (rhdh-jira-api scripts/jira_rest.py) is "
+        "missing; rhdh-jira-lint requires the rhdh-jira-api skill"
+    ) from exc
+
+import scan as scan_mod  # noqa: E402
 
 COMMENT_MARKER = "[rhdh-jira-lint]"
 COMMENT_VISIBILITY = {"type": "group", "value": "Red Hat Employee"}
@@ -53,6 +80,7 @@ PRIORITIES_DIRECT = {"Normal", "Major", "Minor"}
 PRIORITIES_INHERITED = {"Blocker", "Critical"}
 POINTS = {1, 2, 3, 5, 8}
 SIZES = {"XS", "S", "M", "L", "XL"}
+UNDEFINED_PRIORITY = "Undefined"
 RULES = {
     "LINT-COMPONENT",
     "LINT-PRIORITY",
@@ -86,7 +114,7 @@ ACTIONS = {
     "choose",
     "review-waiver",
 }
-PLAN_KEYS = {"schema", "run_id", "scan_digest", "scope", "fields", "issues"}
+PLAN_KEYS = {"schema", "run_id", "scan_digest", "scope", "fields", "issues", "revert"}
 ISSUE_KEYS = {
     "key",
     "summary",
@@ -308,7 +336,18 @@ def _validate_value(
         if not isinstance(value, str) or value not in SIZES:
             raise ApplyError("LINT-SIZE: size must be XS, S, M, L, or XL", code=2)
     elif rule == "LINT-FIXVERSION-MULTI":
-        if value == [] and revert:
+        if revert:
+            names = [item.get("name") for item in value if isinstance(item, dict)]
+            if (
+                not isinstance(value, list)
+                or len(names) != len(value)
+                or sorted(str(name) for name in names)
+                != sorted(str(name) for name in evidence.get("current_versions", []))
+            ):
+                raise ApplyError(
+                    "LINT-FIXVERSION-MULTI: revert must restore the recorded current_versions",
+                    code=2,
+                )
             return
         if not isinstance(value, list) or len(value) != 1:
             raise ApplyError("LINT-FIXVERSION-MULTI: exactly one fix version is allowed", code=2)
@@ -348,6 +387,10 @@ def validate_plan(plan: dict[str, Any]) -> tuple[list[dict[str, Any]], int, int]
     _require_keys(plan, PLAN_KEYS, "plan")
     if plan.get("schema") != 2:
         raise ApplyError("plan.schema must be 2", code=2)
+    revert_flag = plan.get("revert", False)
+    if not isinstance(revert_flag, bool):
+        raise ApplyError("plan.revert must be a boolean", code=2)
+    plan_revert = revert_flag
     if not _nonempty_str(plan.get("run_id")):
         raise ApplyError("plan.run_id is required", code=2)
     if not isinstance(plan.get("scan_digest"), str) or not re.fullmatch(
@@ -459,12 +502,44 @@ def validate_plan(plan: dict[str, Any]) -> tuple[list[dict[str, Any]], int, int]
                 )
             if precondition.get("state") == "equals" and "value" not in precondition:
                 raise ApplyError(f"{key}/{rule}: equals precondition needs a value", code=2)
+            if plan_revert:
+                if precondition.get("state") != "equals":
+                    raise ApplyError(
+                        f"{key}/{rule}: a revert restores a recorded value, "
+                        "so its precondition must be equals",
+                        code=2,
+                    )
+            elif rule == "LINT-FIXVERSION-MULTI":
+                # The rule fires on a populated field: the write removes the
+                # duplicate version. The authorized precondition is that the
+                # field still equals the scanner-recorded set, so a newer human
+                # edit is never overwritten.
+                if precondition.get("state") != "equals":
+                    raise ApplyError(
+                        f"{key}/{rule}: precondition must be equals; the rule fires on a "
+                        "populated field",
+                        code=2,
+                    )
+                if normalize(precondition.get("value")) != normalize(
+                    finding["evidence"].get("current_versions")
+                ):
+                    raise ApplyError(
+                        f"{key}/{rule}: precondition value must be the scanner-recorded "
+                        "current_versions",
+                        code=2,
+                    )
+            elif precondition.get("state") != "empty":
+                raise ApplyError(
+                    f"{key}/{rule}: a remediation write may only fill an empty field; "
+                    "its precondition must be empty",
+                    code=2,
+                )
             _validate_value(
                 rule,
                 field,
                 payload_fields[field],
                 finding["evidence"],
-                revert=precondition.get("state") == "equals",
+                revert=plan_revert,
             )
             operation_count += 1
     if issue_count > 50:
@@ -472,6 +547,109 @@ def validate_plan(plan: dict[str, Any]) -> tuple[list[dict[str, Any]], int, int]
     if operation_count > 50:
         raise ApplyError(f"plan has {operation_count} operations; the hard limit is 50", code=2)
     return issues, issue_count, operation_count
+
+
+def verify_scan_report(plan: dict[str, Any], report: Any) -> None:
+    """Bind the plan to the scanner's own output. Fail closed on any drift.
+
+    The plan is agent-built; the report is the scanner's. The executor
+    recomputes the report digest from its contents, requires the plan to carry
+    the same digest, requires every planned finding to exist in the report,
+    refuses to remediate an actively waived finding, binds derive-class values
+    to the scanner's proposal, and binds each issue's expected `updated` to the
+    scan. A plan that invents, edits, or ages out of its scan is refused.
+    """
+    if not isinstance(report, dict) or report.get("schema") != 1:
+        raise ApplyError("scan report must be the scanner's schema 1 JSON output", code=2)
+    findings = report.get("findings")
+    waived = report.get("waived")
+    fields = report.get("fields")
+    jql = (report.get("scope") or {}).get("jql")
+    if (
+        not isinstance(findings, list)
+        or not isinstance(waived, list)
+        or not isinstance(fields, dict)
+        or not _nonempty_str(jql)
+    ):
+        raise ApplyError("scan report is missing findings, waived, fields, or scope.jql", code=2)
+    if scan_mod.scan_digest(jql, fields, findings, waived) != report.get("scan_digest"):
+        raise ApplyError(
+            "scan report digest does not match its contents; the report was edited or truncated",
+            code=2,
+        )
+    if plan["scan_digest"] != report.get("scan_digest"):
+        raise ApplyError(
+            "plan.scan_digest does not match the scan report; rebuild the plan from a current scan",
+            code=2,
+        )
+
+    report_findings: dict[tuple[str, str], dict[str, Any]] = {}
+    for finding in findings:
+        report_findings[(str(finding.get("key")), str(finding.get("rule")))] = finding
+    waived_keys = {(str(f.get("key")), str(f.get("rule"))) for f in waived}
+
+    for issue in plan["issues"]:
+        for finding in issue["findings"]:
+            handle = (issue["key"], finding["rule"])
+            if handle in waived_keys and finding.get("decision") == "supported":
+                raise ApplyError(
+                    f"{issue['key']}/{finding['rule']}: the scanner reported this finding as "
+                    "actively waived; a human exemption is not remediated",
+                    code=2,
+                )
+            report_finding = report_findings.get(handle)
+            if report_finding is None:
+                raise ApplyError(
+                    f"{issue['key']}/{finding['rule']}: no such finding in the scan report; "
+                    "the plan may only remediate what the scanner found",
+                    code=2,
+                )
+            if finding.get("decision") == "supported" and report_finding.get("proposed"):
+                proposed_fields = (report_finding.get("proposed") or {}).get("fields") or {}
+                if len(proposed_fields) == 1:
+                    proposed_value = next(iter(proposed_fields.values()))
+                    planned_value = finding["set"]["fields"][list(finding["set"]["fields"])[0]]
+                    if normalize(proposed_value) != normalize(planned_value):
+                        raise ApplyError(
+                            f"{issue['key']}/{finding['rule']}: planned value diverges from "
+                            "the scanner's proposed value",
+                            code=2,
+                        )
+            updated = report_finding.get("updated")
+            if _nonempty_str(updated) and issue.get("expected_updated") != updated:
+                raise ApplyError(
+                    f"{issue['key']}: expected_updated does not match the scan report; "
+                    "the plan was not built from this scan",
+                    code=2,
+                )
+
+
+def validate_field_mapping(plan: dict[str, Any], credential: str) -> None:
+    """Re-resolve the custom-field mapping against live Jira. Fail closed.
+
+    The plan's fields map is agent-built and untrusted: a wrong or hallucinated
+    custom-field id would silently write to an unrelated field. The executor
+    resolves the IDs by name itself and requires the plan to agree.
+    """
+    try:
+        resolved, missing = resolve_custom_fields(credential, scan_mod.FIELD_NAMES)
+    except JiraClientError as exc:
+        raise ApplyError(str(exc), status=exc.status) from exc
+    for logical, planned_id in plan["fields"].items():
+        if logical not in scan_mod.FIELD_NAMES:
+            raise ApplyError(f"plan.fields carries unknown field {logical!r}", code=2)
+        if logical in missing:
+            raise ApplyError(
+                f"plan.fields carries {logical!r} but Jira has no field by that name; "
+                "the rule cannot run",
+                code=2,
+            )
+        if resolved.get(logical) != planned_id:
+            raise ApplyError(
+                f"plan.fields maps {logical!r} to {planned_id!r} but live Jira resolves it "
+                f"to {resolved.get(logical)!r}; rebuild the plan from a current scan",
+                code=2,
+            )
 
 
 def _issue_fields(issue: dict[str, Any], fields: dict[str, str]) -> list[str]:
@@ -532,13 +710,28 @@ def issue_in_scope(current: dict[str, Any], planned: dict[str, Any]) -> tuple[bo
     return True, ""
 
 
-def precondition_holds(precondition: dict[str, Any], current: Any) -> bool:
+def precondition_holds(precondition: dict[str, Any], current: Any, rule: str = "") -> bool:
     state = precondition.get("state")
     if state == "empty":
-        return not has_value(current)
+        return field_is_blank(rule, current)
     if state == "equals":
         return values_match(precondition.get("value"), current)
     raise ApplyError(f"unknown precondition state {state!r}", code=2)
+
+
+def field_is_blank(rule: str, current: Any) -> bool:
+    """The scanner's definition of empty, not has_value's.
+
+    An empty ADF document is a blank release note, and a priority set to the
+    literal `Undefined` option is a blank priority; the scanner flags both as
+    missing, so the executor must treat both as fillable. Everything else uses
+    has_value, so a value a person set is never overwritten.
+    """
+    if rule == "LINT-RN-TEXT" and is_adf(current):
+        return not adf_nonempty(current)
+    if rule == "LINT-PRIORITY":
+        return current is None or normalize(current) == UNDEFINED_PRIORITY
+    return not has_value(current)
 
 
 def batch_id(issue: dict[str, Any], run_id: str) -> str:
@@ -831,12 +1024,12 @@ def run_issue(
             result["findings"].append(
                 _finding_outcome(finding, "skipped", error="rule stopped earlier in run")
             )
-            result["status"] = "failed"
+            result["status"] = "skipped"
             return result
         field = list(finding["set"]["fields"])[0]
         current_value = (current.get("fields") or {}).get(field)
         before_values[field] = current_value
-        if not precondition_holds(finding["precondition"], current_value):
+        if not precondition_holds(finding["precondition"], current_value, rule):
             result["findings"].append(
                 _finding_outcome(
                     finding,
@@ -954,11 +1147,65 @@ def build_revert_plan(plan: dict[str, Any], receipt: dict[str, Any]) -> dict[str
     return {
         "schema": 2,
         "run_id": f"revert-{plan['run_id']}",
+        "revert": True,
         "scan_digest": plan["scan_digest"],
         "scope": plan["scope"],
         "fields": plan["fields"],
         "issues": issues,
     }
+
+
+def lock_path_for(receipt_path: str) -> Path:
+    return Path(f"{receipt_path}.lock")
+
+
+def acquire_run_lock(receipt_path: str, run_id: str) -> Path:
+    """Fail closed when another run holds the receipt.
+
+    A single-host advisory lock: an automated runner must not run two confirmed
+    sweeps against the same receipt at once. A retry with the same run_id — the
+    documented recovery after an interrupted run — re-takes the lock; a
+    different run_id is refused until the stale lock is removed by hand. There
+    is no cross-host coordination; see references/cadence.md.
+    """
+    lock = lock_path_for(receipt_path)
+    payload = json.dumps(
+        {
+            "run_id": run_id,
+            "pid": os.getpid(),
+            "started": datetime.now().isoformat(timespec="seconds"),
+        }
+    )
+    try:
+        descriptor = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        try:
+            existing = json.loads(lock.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            existing = {}
+        if existing.get("run_id") != run_id:
+            raise ApplyError(
+                f"another lint run holds {lock} (run_id {existing.get('run_id', 'unknown')}); "
+                "wait for it to finish, or remove the file if that run is dead",
+                code=2,
+            )
+        try:
+            lock.write_text(payload + "\n", encoding="utf-8")
+        except OSError as exc:
+            raise ApplyError(f"could not refresh the run lock {lock}: {exc}", code=2) from exc
+        return lock
+    except OSError as exc:
+        raise ApplyError(f"could not create the run lock {lock}: {exc}", code=2) from exc
+    with os.fdopen(descriptor, "w") as handle:
+        handle.write(payload + "\n")
+    return lock
+
+
+def release_run_lock(lock: Path) -> None:
+    try:
+        lock.unlink()
+    except OSError:
+        pass
 
 
 def write_json_atomic(path: str, value: Any) -> None:
@@ -972,29 +1219,28 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Apply a hardened Jira lint remediation plan.")
     parser.add_argument("--plan", required=True, help="Path to the schema 2 plan JSON.")
     parser.add_argument(
-        "--dry-run", action="store_true", help="Check preconditions, write nothing."
+        "--scan-report",
+        required=True,
+        help="Path to the scan.py JSON report the plan was built from.",
     )
-    parser.add_argument("--confirm", action="store_true", help="Required to write.")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Check everything and write nothing. This is the default mode.",
+    )
+    parser.add_argument(
+        "--confirm",
+        action="store_true",
+        help="Write to Jira. Without this flag nothing is written.",
+    )
     parser.add_argument("--receipt", help="Required with --confirm.")
-    parser.add_argument("--revert-plan", help="Optional path for the guarded revert plan.")
+    parser.add_argument("--revert-plan", help="Required with --confirm.")
     args = parser.parse_args(argv)
-
-    try:
-        plan = json.loads(Path(args.plan).read_text(encoding="utf-8"))
-        issues, issue_count, operation_count = validate_plan(plan)
-    except (OSError, json.JSONDecodeError) as exc:
-        print(f"cannot read plan: {exc}", file=sys.stderr)
-        return 2
-    except ApplyError as exc:
-        print(str(exc), file=sys.stderr)
-        return exc.code
 
     if args.dry_run and args.confirm:
         print("choose either --dry-run or --confirm, not both", file=sys.stderr)
         return 2
-    if not args.dry_run and not args.confirm:
-        print("refusing to write without --confirm (or use --dry-run)", file=sys.stderr)
-        return 2
+    dry_run = not args.confirm
     if args.confirm and not args.receipt:
         print("--receipt is required with --confirm", file=sys.stderr)
         return 2
@@ -1003,10 +1249,31 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     try:
-        credential = load_email_token()
+        plan = json.loads(Path(args.plan).read_text(encoding="utf-8"))
+        report = json.loads(Path(args.scan_report).read_text(encoding="utf-8"))
+        issues, issue_count, operation_count = validate_plan(plan)
+        verify_scan_report(plan, report)
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"cannot read plan or scan report: {exc}", file=sys.stderr)
+        return 2
     except ApplyError as exc:
         print(str(exc), file=sys.stderr)
         return exc.code
+
+    try:
+        credential = load_email_token()
+        validate_field_mapping(plan, credential)
+    except ApplyError as exc:
+        print(str(exc), file=sys.stderr)
+        return exc.code
+
+    lock: Path | None = None
+    if args.confirm:
+        try:
+            lock = acquire_run_lock(args.receipt, plan["run_id"])
+        except ApplyError as exc:
+            print(str(exc), file=sys.stderr)
+            return exc.code
 
     stopped_rules: set[str] = set()
     results: list[dict[str, Any]] = []
@@ -1029,9 +1296,10 @@ def main(argv: list[str] | None = None) -> int:
             "scan_digest": plan["scan_digest"],
             "jira_host": JIRA_HOST,
             "generated": datetime.now().isoformat(timespec="seconds"),
-            "mode": "dry-run" if args.dry_run else "apply",
+            "mode": "dry-run" if dry_run else "apply",
             "scope": plan["scope"],
             "fields": plan["fields"],
+            "plan": plan,
             "counts": counts,
             "issue_count": issue_count,
             "operation_count": operation_count,
@@ -1042,6 +1310,11 @@ def main(argv: list[str] | None = None) -> int:
             receipt["fatal_error"] = fatal_error
         return receipt
 
+    if args.confirm:
+        # Persist the mutation intent before the first write: an interrupted
+        # run leaves the plan, its hash, and every result already applied.
+        write_json_atomic(args.receipt, render_receipt())
+
     for issue in issues:
         try:
             result = run_issue(
@@ -1050,7 +1323,7 @@ def main(argv: list[str] | None = None) -> int:
                 plan["fields"],
                 plan["run_id"],
                 stopped_rules,
-                args.dry_run,
+                dry_run,
             )
             results.append(result)
             counts[result["status"]] = counts.get(result["status"], 0) + 1
@@ -1064,6 +1337,9 @@ def main(argv: list[str] | None = None) -> int:
             revert = build_revert_plan(plan, render_receipt())
             if revert["issues"]:
                 write_json_atomic(args.revert_plan, revert)
+
+    if lock is not None:
+        release_run_lock(lock)
 
     if args.receipt:
         write_json_atomic(args.receipt, render_receipt())

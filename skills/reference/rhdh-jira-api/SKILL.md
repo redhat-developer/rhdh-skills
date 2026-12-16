@@ -36,6 +36,7 @@ here.
 | I need a relationship-heavy bulk read or a team roster | [references/graphql-queries.md](references/graphql-queries.md) |
 | `acli` cannot read or set this field | [references/rest-api-fallback.md](references/rest-api-fallback.md) |
 | Sprint report or burndown-chart numbers | [references/rest-api-fallback.md](references/rest-api-fallback.md), then `uv run scripts/greenhopper.py` |
+| A bundled skill script needs authenticated Jira REST or live custom-field IDs | [references/auth.md](references/auth.md) (`scripts/jira_rest.py`) |
 
 Load the one branch the question needs.
 

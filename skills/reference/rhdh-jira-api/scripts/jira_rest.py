@@ -1,8 +1,28 @@
-"""Authenticated Jira client for the RHDH lint skill.
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.9"
+# dependencies = []
+# ///
+"""Shared authenticated Jira REST adapter for RHDH skills.
 
-This is the skill-local authenticated adapter. It owns token discovery and
-authenticated HTTP requests; callers never handle credentials directly. The
-Jira host is fixed to the Red Hat instance.
+This is the importable module behind the token-file adapter boundary: it owns
+token discovery and authenticated HTTP, and resolves custom-field IDs by name
+at run time. Callers never handle credentials directly. The Jira host is fixed
+to the Red Hat instance; arbitrary base URLs are not accepted, and redirects
+are refused.
+
+Token discovery: JIRA_TOKEN_FILE if set, otherwise `.jira-token` next to the
+real acli binary. Format is one line `email:token`. The file must not be group
+or world readable. Never printed.
+
+Import from another skill's script (declared in that skill's requiresSkills):
+
+    _jira_api_scripts = Path(__file__).resolve().parents[3] / "reference" / "rhdh-jira-api" / "scripts"
+    if str(_jira_api_scripts) not in sys.path:
+        sys.path.insert(0, str(_jira_api_scripts))
+
+    from jira_rest import JiraClientError, load_email_token, request_with_retry
+    from jira_rest import resolve_custom_fields
 """
 
 from __future__ import annotations
@@ -49,7 +69,7 @@ def load_email_token() -> str:
     if path is None:
         raise JiraClientError(
             "Jira token file not found next to acli (or JIRA_TOKEN_FILE); "
-            "run /setup-rhdh-skills atlassian-mcp or authenticate acli."
+            "run /setup-rhdh-skills jira or authenticate acli."
         )
     try:
         line = path.read_text(encoding="utf-8").strip().splitlines()[0].strip()
@@ -104,3 +124,35 @@ def request_with_retry(
             raise
         time.sleep(1)
         return request(path, credential, method=method, body=body)
+
+
+def resolve_custom_fields(
+    credential: str, names: dict[str, tuple[str, ...]]
+) -> tuple[dict[str, str], list[str]]:
+    """Map each logical field to its live custom-field id, by display name.
+
+    Field IDs drift between instances and renaming a field used to leave a
+    hard-coded id reading as empty. Names are resolved against
+    GET /rest/api/3/field at run time; a field that cannot be found is
+    reported in ``missing`` so its rules are skipped loudly instead of
+    silently reading nothing.
+    """
+    raw = request("/rest/api/3/field", credential) or []
+    by_name: dict[str, str] = {}
+    for field in raw:
+        name = str(field.get("name") or "").strip().lower()
+        field_id = field.get("id")
+        if name and isinstance(field_id, str) and field_id.startswith("customfield_"):
+            by_name.setdefault(name, field_id)
+
+    resolved: dict[str, str] = {}
+    missing: list[str] = []
+    for key, alternatives in names.items():
+        for name in alternatives:
+            field_id = by_name.get(name.lower())
+            if field_id:
+                resolved[key] = field_id
+                break
+        else:
+            missing.append(key)
+    return resolved, missing

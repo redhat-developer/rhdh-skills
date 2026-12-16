@@ -43,16 +43,19 @@ Transcribe what it returns into a temporary JSON file:
 Freeze, or an inferred date. A version the skill reports as TBD is omitted from
 the file; the scanner will list it under `calendar_missing_versions`.
 
-If a canonical `release_calendar.yaml` is already available and current, pass it
-instead. The scanner accepts both shapes.
+There is no persistent calendar cache. Nothing is read from the environment or
+the working directory: the file is passed with `--release-calendar` or the
+date-dependent rules are reported as not run.
 
 ## 3. Scan
 
 ```bash
-uv run scripts/scan.py --assignee me --release-calendar /tmp/release-dates.json
+uv run scripts/scan.py --assignee me --release-calendar /tmp/release-dates.json \
+  > /tmp/lint-scan.json
 ```
 
-Read three things before acting:
+Keep the JSON report: the executor requires it as `--scan-report` and verifies
+the plan against it. Read three things before acting:
 
 - `scope.truncated` — a truncated sweep has not seen the backlog; its count is
   not a backlog count.
@@ -151,16 +154,27 @@ One uncertain field does not block other supported fields on the same issue.
 
 Use the API field name for standard fields (`components`, `priority`,
 `fixVersions`) and the resolved ID from the scan's `fields` map for custom ones.
-The precondition is always the same field the finding writes, and normal writes
-always use `state: "empty"`.
+The precondition is always the same field the finding writes. A remediation
+write uses `state: "empty"` — the field must still be blank, where blank means
+what the scanner means: an empty ADF document and a priority of `Undefined`
+count as blank. The one exception is `LINT-FIXVERSION-MULTI`, which fires on a
+populated field: its write uses `state: "equals"` with the scanner-recorded
+`current_versions`, so it only removes the duplicate when nothing newer has
+landed. `state: "equals"` is otherwise reserved for revert plans, which
+`scripts/apply.py` generates with `"revert": true`.
 
 Write the plan to the temporary directory, not into a checkout.
 
 ## 6. Dry run and gate
 
 ```bash
-uv run scripts/apply.py --plan /tmp/lint-plan.json --dry-run
+uv run scripts/apply.py --plan /tmp/lint-plan.json --scan-report /tmp/lint-scan.json
 ```
+
+Dry-run is the default mode; no flag writes to Jira. The executor validates the
+plan against the scan report it was built from (digest, finding correspondence,
+proposals), re-resolves the field mapping against live Jira, and checks every
+precondition — then reports `planned` instead of writing.
 
 A `skipped` outcome means the issue or a field stopped matching the plan. Drop
 that issue from the next attempt. A blocked or escalated finding is not a write
@@ -176,6 +190,7 @@ mechanical checks.
 ```bash
 uv run scripts/apply.py \
   --plan /tmp/lint-plan.json \
+  --scan-report /tmp/lint-scan.json \
   --confirm \
   --receipt /tmp/lint-receipt.json \
   --revert-plan /tmp/lint-revert.json
@@ -186,11 +201,20 @@ issue once, reads every field back, and only then posts one comment. If any
 write on an issue fails, that issue gets no comment. Comments are restricted to
 the `Red Hat Employee` Jira group.
 
+A confirmed run takes an exclusive lock next to the receipt, so two automated
+runs cannot overlap; a retry with the same run ID re-takes it. The receipt
+embeds the validated plan and is written before the first mutation, so an
+interrupted run leaves the intent and every result already applied. The run
+lock is single-host: a killed run leaves the lock and the next run with a
+different ID refuses until it is removed.
+
 The executor stops a rule or field class after a `400`, `403`, repeated `429`,
-or read-back mismatch. It stops the whole run on `401` or a permission failure
-while reading an issue. If any supported rule on an issue is stopped, the whole
-issue is skipped so the run never leaves a partial field batch. Other issues and
-unaffected rules continue.
+or read-back mismatch. A `400` on a grouped update stops every rule in that
+payload — the failing field cannot be identified — and those rules stay
+stopped for the rest of the run. It stops the whole run on `401` or a
+permission failure while reading an issue. If any supported rule on an issue is
+stopped, the whole issue is skipped so the run never leaves a partial field
+batch. Other issues and unaffected rules continue.
 
 ## 8. Escalations and blocked findings
 

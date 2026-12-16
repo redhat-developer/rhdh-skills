@@ -16,8 +16,10 @@ following this is guessing with write access. Every procedure starts with
    number and never becomes a waiver the bot grants itself.
 4. **Read back.** A write is complete when the issue is re-fetched and the field
    holds the value.
-5. **Prose gets one pass.** Release Note Text and comment bodies go through
-   `/prose-editing` once for the whole batch, in the **flavored** register.
+5. **Prose gets one pass.** Release Note Text goes through `/prose-editing`
+   once for the whole batch, in the **flavored** register. The receipt
+   comments `apply.py` derives from structured evidence do not: they are
+   deterministic audit output, not free-form prose.
 6. **Order matters.** Derive parent-dependent values before estimating children,
    so a child inherits the corrected parent rather than the old one.
 
