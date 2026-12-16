@@ -13,7 +13,7 @@ description: >-
   "fix the hygiene violations", "sweep the open issues", or "why is lint still
   flagging this". Reads and remediates existing work; it does not create issues,
   build a sprint, or judge a single issue's readiness.
-compatibility: "JIRA_TOKEN_FILE or `.jira-token` next to acli for the bundled scanner and executor; Python 3.9+. The rhdh-jira-api skill supplies the shared authenticated REST adapter (`scripts/jira_rest.py`) and must be installed alongside. /rhdh-release-schedule and /rhdh-jira-authoring are required. The Jira host is fixed to redhat.atlassian.net."
+compatibility: "JIRA_TOKEN_FILE or `.jira-token` next to acli for the bundled scanner and executor; Python 3.9+. The rhdh-jira-api skill supplies the shared authenticated REST adapter (see that skill) and must be installed alongside. /rhdh-release-schedule and /rhdh-jira-authoring are required. The Jira host is fixed to redhat.atlassian.net."
 ---
 
 # RHDH Jira lint
