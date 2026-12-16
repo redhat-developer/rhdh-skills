@@ -1,0 +1,15 @@
+# Audited SkillSpector suppression baseline for skills/ci/rhdh-pr-mr.
+# Each rule suppresses one reviewed, intentional pattern by rule id, with
+# the reason it was audited; the ids are specific rules, so a rule cannot
+# broaden to other findings.
+version: 2
+scanner_version: "2.13.7"
+rules:
+  - id: TM1
+    reason: >
+      The flagged push is git push --force-with-lease, scoped to the
+      script's own topic branch after a rebase onto the base tip, with the
+      lease pinned to the exact remote tip that was fetched; a first push
+      of a new branch stays a plain git push -u. The scanner matches the
+      --force prefix of --force-with-lease only, the same false positive
+      audited for rhdh-base-images in .skillevaluator/rhdh-base-images.yaml.

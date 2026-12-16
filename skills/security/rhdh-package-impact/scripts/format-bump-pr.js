@@ -19,8 +19,10 @@ import { createRequire } from 'module';
 import { existsSync } from 'fs';
 import { readFile } from 'fs/promises';
 import { resolve as resolvePath } from 'path';
+import { fileURLToPath } from 'url';
 
 import {
+  advisoriesStillOpen,
   compactAlerts,
   formatAdvisoryId,
   formatRemainingLabel,
@@ -28,44 +30,57 @@ import {
 } from './cve-version-status.js';
 
 function usage() {
-  console.error(`Usage: format-bump-pr.js [options] [bump.json]
-
-Reads bump-workspace-packages.js --json (file, or stdin) and prints PR
-markdown: Fully fixed / Partial leftovers / Unchanged tables.
-
-Skipped denylist packages (@backstage/* / @backstage-community/*) are omitted.
-
-Options:
-  --title        Print only the PR title
-  --with-title   Print title, then the PR body
-  -h, --help     Show this help
-
-Examples:
-  node bump-workspace-packages.js --repo-root /path/to/plugins-repo <ws> --json \\
-    | node format-bump-pr.js
-  node format-bump-pr.js --with-title bump.json
-`);
+  console.error(
+    [
+      'Usage: format-bump-pr.js [options] [bump.json]',
+      '',
+      'Reads bump-workspace-packages.js --json (file, or stdin) and prints PR',
+      'markdown: Fully fixed / Partial leftovers / Unchanged tables.',
+      'Partial leftovers rows include a CVEs remaining column.',
+      '',
+      'Skipped denylist packages (@backstage/* / @backstage-community/*) are omitted.',
+      '',
+      'Options:',
+      '  --with-title        Print markdown title then body',
+      '  --title             Print title only',
+      '  --base <branch>     Override base branch for the title (default: main;',
+      '                      also read from bump JSON `base` when omitted)',
+      '  -h, --help           Show this help',
+      '',
+      'Examples:',
+      '  node bump-workspace-packages.js --repo-root /path/to/plugins-repo WS --json \\',
+      '    | node format-bump-pr.js',
+      '  node format-bump-pr.js --with-title --base release-1.10 bump.json',
+    ].join('\n'),
+  );
 }
 
 function parseArgs(argv) {
   const flags = new Set();
+  const options = { base: undefined };
   const positional = [];
 
-  for (const arg of argv) {
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
     if (arg === '--title') {
       flags.add('title');
     } else if (arg === '--with-title') {
       flags.add('with-title');
+    } else if (arg === '--base') {
+      options.base = argv[++i];
+      if (!options.base) {
+        throw new Error('--base requires a branch name');
+      }
     } else if (arg === '-h' || arg === '--help') {
       flags.add('help');
     } else if (arg.startsWith('-')) {
-      throw new Error(`Unknown option: ${arg}`);
+      throw new Error('Unknown option: ' + arg);
     } else {
       positional.push(arg);
     }
   }
 
-  return { flags, positional };
+  return { flags, options, positional };
 }
 
 function loadSemver(repoRoot) {
@@ -107,20 +122,41 @@ function escapeMarkdownCell(value) {
     .replace(/\n/g, ' ');
 }
 
-function printMarkdownTable(headers, rows) {
-  console.log(`| ${headers.join(' | ')} |`);
-  console.log(`| ${headers.map(() => '---').join(' | ')} |`);
+function markdownTable(headers, rows) {
+  const lines = [
+    '| ' + headers.join(' | ') + ' |',
+    '| ' + headers.map(() => '---').join(' | ') + ' |',
+  ];
   for (const row of rows) {
-    console.log(`| ${row.map(escapeMarkdownCell).join(' | ')} |`);
+    lines.push('| ' + row.map(escapeMarkdownCell).join(' | ') + ' |');
   }
+  return lines.join('\n');
+}
+
+function printMarkdownTable(headers, rows) {
+  console.log(markdownTable(headers, rows));
 }
 
 function versionsCell(versions) {
   return (versions || []).join(', ') || '-';
 }
 
-function prTitle(workspace) {
-  return `fix(${workspace}): bump yarn.lock packages for Dependabot CVEs`;
+/**
+ * PR titles for main stay conventional-commit style. Release bases get a
+ * "[release-X.Y] " prefix (release-1.10 Dependabot bump convention).
+ */
+export function prTitle(workspace, layoutKind, base) {
+  const release =
+    base && /^release-\d+\.\d+/.test(base)
+      ? base.match(/^release-\d+\.\d+/)[0]
+      : null;
+  const releasePrefix = release ? '[' + release + '] ' : '';
+  if (layoutKind === 'rhdh-core' || workspace === 'rhdh' || workspace === '.') {
+    return releasePrefix + 'fix(deps): bump yarn.lock packages for Dependabot CVEs';
+  }
+  return (
+    releasePrefix + 'fix(' + workspace + '): bump yarn.lock packages for Dependabot CVEs'
+  );
 }
 
 function remainingForRow(row, semver) {
@@ -131,9 +167,8 @@ function remainingForRow(row, semver) {
 }
 
 function remainingCell(row, semver) {
-  if (row.status === 'error' && row.yarnError) {
-    return row.yarnError;
-  }
+  // Always show CVE leftover context (e.g. "needs 10.4.16"), not yarn stderr.
+  // yarnError stays on bump JSON for debugging; bump script logs failures to stderr.
   return formatRemainingLabel({
     semver,
     versionsBefore: row.versionsBefore,
@@ -146,6 +181,26 @@ function remainingCell(row, semver) {
 function cvesClearedCell(row) {
   const alerts = row.alerts || [];
   const labels = (row.cvesFixed || []).map(id => formatAdvisoryId(id, alerts));
+  return labels.join(', ') || '-';
+}
+
+function cvesRemainingIds(row, semver) {
+  const alerts = row.alerts || [];
+  if (semver && alerts.length) {
+    return advisoriesStillOpen(semver, alerts, row.versionsAfter || []);
+  }
+  if (Array.isArray(row.cvesRemaining)) {
+    return row.cvesRemaining;
+  }
+  const fixed = new Set(row.cvesFixed || []);
+  return (row.openCves || []).filter(id => id && !fixed.has(id));
+}
+
+function cvesRemainingCell(row, semver) {
+  const alerts = row.alerts || [];
+  const labels = cvesRemainingIds(row, semver).map(id =>
+    formatAdvisoryId(id, alerts),
+  );
   return labels.join(', ') || '-';
 }
 
@@ -200,18 +255,71 @@ function leftoverTableRows(rows, semver) {
   ]);
 }
 
-function printSection(heading, headers, rows) {
-  console.log(`## ${heading}`);
-  console.log('');
+function partialTableRows(rows, semver) {
+  return rows.map(row => [
+    row.package,
+    versionsCell(row.versionsBefore),
+    versionsCell(row.versionsAfter),
+    remainingCell(row, semver),
+    cvesRemainingCell(row, semver),
+  ]);
+}
+
+function sectionMarkdown(heading, headers, rows) {
   if (!rows.length) {
-    console.log('None.');
-    return;
+    return '## ' + heading + '\n\nNone.';
   }
-  printMarkdownTable(headers, rows);
+  return '## ' + heading + '\n\n' + markdownTable(headers, rows);
+}
+
+function printSection(heading, headers, rows) {
+  console.log(sectionMarkdown(heading, headers, rows));
+}
+
+/**
+ * Build the Fully fixed / Partial leftovers / Unchanged markdown body for tests
+ * and callers that do not want to spawn the CLI.
+ *
+ * @param {{ results?: object[] }} output
+ * @param {object | null} semver
+ * @returns {string}
+ */
+export function formatBumpPrBody(output, semver = null) {
+  const rows = (output.results || [])
+    .filter(row => row.status !== 'skipped' && row.status !== 'dry-run')
+    .map(row => ({
+      ...row,
+      alerts: compactAlerts(row.alerts),
+    }));
+  const fullyFixed = rows.filter(row => isFullyFixed(row, semver));
+  const partial = rows.filter(row => isPartialLeftover(row, semver));
+  const unchanged = rows.filter(row => isUnchangedLeftover(row, semver));
+  return [
+    sectionMarkdown(
+      'Fully fixed',
+      ['package', 'before', 'after', 'CVEs cleared'],
+      fullyFixed.map(row => [
+        row.package,
+        versionsCell(row.versionsBefore),
+        versionsCell(row.versionsAfter),
+        cvesClearedCell(row),
+      ]),
+    ),
+    sectionMarkdown(
+      'Partial leftovers',
+      ['package', 'before', 'after', 'remaining', 'CVEs remaining'],
+      partialTableRows(partial, semver),
+    ),
+    sectionMarkdown(
+      'Unchanged',
+      ['package', 'before', 'after', 'remaining'],
+      leftoverTableRows(unchanged, semver),
+    ),
+  ].join('\n\n');
 }
 
 async function main() {
-  const { flags, positional } = parseArgs(process.argv.slice(2));
+  const { flags, options, positional } = parseArgs(process.argv.slice(2));
   if (flags.has('help')) {
     usage();
     process.exit(0);
@@ -233,7 +341,12 @@ async function main() {
   }
 
   const workspace = output.workspace || 'workspace';
-  const title = prTitle(workspace);
+  const layoutKind = output.layout;
+  const lockfileRel =
+    output.lockfileRel ||
+    (layoutKind === 'rhdh-core' ? 'yarn.lock' : 'workspaces/' + workspace);
+  const base = options.base || output.base || null;
+  const title = prTitle(workspace, layoutKind, base);
 
   if (flags.has('title')) {
     console.log(title);
@@ -264,19 +377,43 @@ async function main() {
 
   console.log('## Summary');
   console.log('');
+  const skipDedupe =
+    output.dedupeRequested === false ||
+    (output.dedupeRequested == null && output.layout === 'rhdh-core');
+  const installTail = skipDedupe
+    ? 'then `yarn install` (no `yarn dedupe`; rhdh-core default).'
+    : 'then `yarn install` and `yarn dedupe`.';
   console.log(
-    `- \`yarn up -R\` on \`workspaces/${workspace}\` for open Dependabot alert packages, then \`yarn install\` and \`yarn dedupe\`.`,
+    '- `yarn up -R` on `' +
+      lockfileRel +
+      '` for open Dependabot alert packages, ' +
+      installTail,
   );
+  if (output.dualLockfile?.enabled) {
+    const attempted = output.dualLockfile.bump?.attempted || [];
+    const attemptedNote = attempted.length
+      ? ' (' + attempted.join(', ') + ')'
+      : '';
+    console.log(
+      '- release-1.10 dual lockfile: also `yarn up -R` under `dynamic-plugins/yarn.lock` for the same Dependabot package list' +
+        attemptedNote +
+        ' (no dedupe; REMOVE WHEN release-1.10 EOL).',
+    );
+  }
   const pairAdded = Array.isArray(output.reactRouterPairAdded)
     ? output.reactRouterPairAdded
     : [];
   if (pairAdded.length || output.reactRouterPairAlign?.aligned) {
+    const included = pairAdded.length
+      ? '; auto-included ' + pairAdded.join(', ')
+      : '';
+    const aligned = output.reactRouterPairAlign?.aligned
+      ? '; aligned via yarn set resolution'
+      : '';
     console.log(
-      `- Keep \`react-router\` / \`react-router-dom\` on the same patch (co-bump` +
-        (pairAdded.length ? `; auto-included ${pairAdded.join(', ')}` : '') +
-        (output.reactRouterPairAlign?.aligned
-          ? '; aligned via yarn set resolution'
-          : '') +
+      '- Keep `react-router` / `react-router-dom` on the same patch (co-bump' +
+        included +
+        aligned +
         ').',
     );
   }
@@ -295,8 +432,8 @@ async function main() {
   console.log('');
   printSection(
     'Partial leftovers',
-    ['package', 'before', 'after', 'remaining'],
-    leftoverTableRows(partial, semver),
+    ['package', 'before', 'after', 'remaining', 'CVEs remaining'],
+    partialTableRows(partial, semver),
   );
   console.log('');
   printSection(
@@ -306,7 +443,13 @@ async function main() {
   );
 }
 
-main().catch(error => {
-  console.error(`Error: ${error.message}`);
-  process.exit(1);
-});
+const isMain =
+  process.argv[1] &&
+  resolvePath(fileURLToPath(import.meta.url)) === resolvePath(process.argv[1]);
+
+if (isMain) {
+  main().catch(error => {
+    console.error('Error: ' + error.message);
+    process.exit(1);
+  });
+}

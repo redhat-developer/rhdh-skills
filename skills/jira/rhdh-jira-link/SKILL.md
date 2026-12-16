@@ -3,7 +3,8 @@ name: rhdh-jira-link
 description: >-
   Ties a GitHub pull request or GitLab merge request to an RHDH Jira issue in
   RHIDP, RHDHPLAN, RHDHBUGS, or RHDHSUPP: attach the Jira Web link titled
-  `repo #N: <title>`, post or update the structured comment, fill empty issue
+  `repo #N: <title>` for GitHub PRs and `repo !N: <title>` for GitLab MRs,
+  post or update the structured comment, fill empty issue
   fields, move an RHDHPLAN Epic, Story, or Task to RHIDP, and mark a Web link
   merged or closed. Raises the PR or MR first when one does not exist yet. Use
   for "link this PR to RHIDP-1234", "attach the MR to the Jira issue", "mark the
@@ -118,6 +119,9 @@ line is the PR/MR title (the same string as the Web link) linking to the URL:
 [org/repo #123: fix: widget [main]](https://github.com/org/repo/pull/123)
 ```
 
+```
+[org/repo !123: fix: widget [main]](https://gitlab.example.com/org/repo/-/merge_requests/123)
+
 or, for GitLab:
 
 ```
@@ -134,7 +138,8 @@ Adjusted fields:
 * Status: In Progress
 ```
 
-The Web link title remains `repo #N: <title>` (unchanged).
+The Web link title keeps its forge marker (`repo #N:` GitHub PRs,
+`repo !N:` GitLab MRs; unchanged by the prefix).
 
 ### Mark merged / closed
 
@@ -159,11 +164,12 @@ When summarizing to the user, use markdown links (`[<title>](<url>)`).
 ## Title format (for `link --title`)
 
 ```
-<repo-short-name> #<id>: <full PR/MR title>
+<repo-short-name> #<id>: <full PR title>        (GitHub)
+<repo-short-name> !<id>: <full MR title>        (GitLab)
 ```
 
-Merged: `[x] merged: <repo-short-name> #<id>: <full PR/MR title>`
-Closed (not merged): `[!] closed: <repo-short-name> #<id>: <full PR/MR title>`
+Merged: `[x] merged: <repo-short-name> <marker><id>: <full title>`
+Closed (not merged): `[!] closed: <repo-short-name> <marker><id>: <full title>`
 
 ## Defaults `link` applies (only if empty)
 

@@ -58,7 +58,7 @@ import urllib.request
 from gangway_adapter import GANGWAY_URL, GangwayAdapter, GangwayAdapterError
 
 # --- Constants ---
-CI_SERVER = "https://api.ci.l2s4.p1.openshiftapps.com:6443"
+CI_SERVER = "https://api.master.ci.devcluster.openshift.com:6443"
 
 RHDH_REPO = "redhat-developer/rhdh"
 OVERLAY_REPO = "redhat-developer/rhdh-plugin-export-overlays"

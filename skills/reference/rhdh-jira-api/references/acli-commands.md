@@ -6,7 +6,7 @@ Cheat sheet for `acli jira` commands. For full flag details, run `acli jira <sub
 
 1. **`view` takes a positional arg.** Everything else uses `--key`.
 2. **Always pass `--yes`** on mutating commands (`edit`, `transition`, `assign`, `link create`) to skip interactive prompts.
-3. **Use `--json`** when you need fields beyond `key`, `summary`, `status`, `assignee`, `issuetype`, `priority`, `description`. The `--fields` flag rejects `components`, `sprint`, `labels`, `fixVersions`, `storypoints`, and `parent`. Custom fields such as Story Points (`customfield_10028`) and Sprint (`customfield_10020`) are not on that allowlist — search with allowed fields, then enrich with `view --fields '*all'` or `parse_issues.py --enrich`.
+3. **Use `--json`** when you need fields beyond `key`, `summary`, `status`, `assignee`, `issuetype`, `priority`, `description`. The `--fields` flag rejects `components`, `sprint`, `labels`, `fixVersions`, `storypoints`, and `parent`. Custom fields such as Story Points (`customfield_10028`) and Sprint (`customfield_10020`) are not on that allowlist — `search --fields` rejects a `customfield_*` name outright with empty output and exit 1. Search with allowed fields, then enrich with `view --fields '*all'` or `parse_issues.py --enrich`.
 4. **Use `--csv`** for search results you want to pipe or parse.
 5. **Use `--paginate`** to fetch all results beyond the default page size.
 
@@ -65,6 +65,12 @@ acli jira workitem view RHIDP-123 --web
 > payload — do **not** combine `--from-json` with `--description-file` on the same create.
 > `acli jira workitem create --generate-json` prints a starter shape. Create without `versions`
 > fails with `Affects versions is required`.
+>
+> **`--from-json` can fail on valid JSON.** `create --from-json` sometimes rejects a
+> payload that matches its own `--generate-json` scaffold with only a bare
+> `failed to create a work item` and no diagnostic. When that happens, create
+> through the host adapter (`createJiraIssue`) or post the same fields to REST
+> `POST /rest/api/3/issue` — both accepted what `--from-json` rejected.
 >
 > **Private issue exception:** On public projects (RHIDP, RHDHPLAN, RHDHBUGS),
 > put `security` on create when the issue must stay private

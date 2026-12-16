@@ -1,0 +1,10 @@
+# Reviewed SkillSpector security baselines, consumed by the Skill checks
+# gate (.github/workflows/skill-checks.yml, security-baselines: true).
+# Maps a skill directory to the baseline file that suppresses its audited,
+# intentional security findings. Read from the PR's base commit — a baseline
+# never applies to the PR that adds it, and a changed rule id, file, or
+# message stops matching, so real regressions still fail the gate.
+version: 1
+baselines:
+  skills/ci/rhdh-base-images: .skillevaluator/rhdh-base-images.yaml
+  skills/ci/rhdh-pr-mr: .skillevaluator/rhdh-pr-mr.yaml

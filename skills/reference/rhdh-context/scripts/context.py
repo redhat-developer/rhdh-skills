@@ -6,74 +6,176 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+from urllib.request import urlopen
 
 SKILL_ROOT = Path(__file__).parent.parent
-VERSIONS_FILE = SKILL_ROOT / "references" / "versions.md"
 sys.path.insert(0, str(SKILL_ROOT))
 
 from rhdh import config  # noqa: E402
 
+RHDH_RAW = "https://raw.githubusercontent.com/redhat-developer/rhdh/{branch}/{path}"
+BACKSTAGE_RAW = "https://raw.githubusercontent.com/backstage/backstage/v{version}/{path}"
+MANIFESTS = {
+    "frontend": "packages/app/package.json",
+    "backend": "packages/backend/package.json",
+}
+CREATE_APP_MANIFEST = "packages/create-app/package.json"
+EXACT_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?")
+PATCHED_VERSION = re.compile(r"npm%3A([0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?)")
 
-def _version_matrix() -> list[dict[str, str]]:
-    """Read the checked-in RHDH/Backstage compatibility table."""
-    rows: list[dict[str, str]] = []
+
+def _pin(data: str | bytes) -> str | None:
     try:
-        lines = VERSIONS_FILE.read_text(encoding="utf-8").splitlines()
+        document = json.loads(data)
+    except ValueError:
+        return None
+    version = document.get("version") if isinstance(document, dict) else None
+    return version if isinstance(version, str) and version else None
+
+
+def _branch(requested_rhdh: str | None) -> str | None:
+    """Map a requested RHDH release onto the Git ref that carries its manifests."""
+    if requested_rhdh == "next":
+        return "main"
+    if requested_rhdh and re.fullmatch(r"[0-9]+\.[0-9]+", requested_rhdh):
+        return f"release-{requested_rhdh}"
+    return None
+
+
+def _read_ref(rhdh_repo: str | None, branch: str, path: str) -> bytes | None:
+    """Read one file from a release ref, preferring a configured clone over HTTP."""
+    if rhdh_repo and shutil.which("git"):
+        for ref in (f"refs/remotes/origin/{branch}", f"refs/heads/{branch}"):
+            read = subprocess.run(
+                ["git", "-C", str(rhdh_repo), "show", f"{ref}:{path}"],
+                capture_output=True,
+            )
+            if read.returncode == 0 and read.stdout:
+                return read.stdout
+    try:
+        with urlopen(RHDH_RAW.format(branch=branch, path=path), timeout=10) as response:
+            return response.read()
     except OSError:
-        return rows
-    for line in lines:
-        if not line.startswith("|"):
-            continue
-        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-        if len(cells) != 4 or cells[0] in {"RHDH Version", ""} or set(cells[0]) <= set("-: "):
-            continue
-        rows.append({"rhdh": cells[0], "backstage": cells[1], "status": cells[3]})
-    return rows
+        return None
 
 
-def _repository_backstage_version(project_root: Path) -> str | None:
-    """Read `backstage.json` when the checkout pins its own Backstage version."""
-    pinned = project_root / "backstage.json"
-    if not pinned.is_file():
+def _resolve_spec(spec: str) -> tuple[str | None, str | None]:
+    """Return the shipping version of one dependency spec, and how it was obtained."""
+    if EXACT_VERSION.fullmatch(spec):
+        return spec, "manifest"
+    patched = PATCHED_VERSION.search(spec)
+    if patched:
+        return patched.group(1), "patch-spec"
+    return None, None
+
+
+def _create_app_version(backstage: str | None) -> str | None:
+    """Read the create-app version published alongside a Backstage release."""
+    if not backstage:
         return None
     try:
-        version = json.loads(pinned.read_text(encoding="utf-8")).get("version")
-    except (OSError, ValueError):
+        with urlopen(
+            BACKSTAGE_RAW.format(version=backstage, path=CREATE_APP_MANIFEST),
+            timeout=10,
+        ) as response:
+            return _pin(response.read())
+    except OSError:
         return None
-    return version if isinstance(version, str) else None
 
 
-def resolve_versions(project_root: Path, requested_rhdh: str | None) -> dict[str, Any]:
-    """Resolve the target RHDH and Backstage versions and where they came from."""
-    matrix = _version_matrix()
-
-    if requested_rhdh:
-        row = next((entry for entry in matrix if entry["rhdh"] == requested_rhdh), None)
-        return {
-            "targetRhdh": requested_rhdh,
-            "targetBackstage": row["backstage"] if row else None,
-            "source": "user",
-        }
-
-    pinned = _repository_backstage_version(project_root)
-    if pinned:
-        row = next((entry for entry in matrix if entry["backstage"] == pinned), None)
-        return {
-            "targetRhdh": row["rhdh"] if row else None,
-            "targetBackstage": pinned,
-            "source": "repository",
-        }
-
-    current = next((entry for entry in matrix if entry["status"].lower() == "current"), None)
-    return {
-        "targetRhdh": current["rhdh"] if current else None,
-        "targetBackstage": current["backstage"] if current else None,
-        "source": "rhdh-context",
+def resolve_packages(branch: str, rhdh_repo: str | None) -> dict[str, Any]:
+    """Read the `@backstage/*` package versions RHDH ships on one release ref."""
+    result: dict[str, Any] = {
+        "ref": branch,
+        "backstage": None,
+        "createApp": None,
+        "frontend": {},
+        "backend": {},
+        "unresolved": [],
+        "errors": [],
     }
+    for side, path in MANIFESTS.items():
+        raw = _read_ref(rhdh_repo, branch, path)
+        if raw is None:
+            result["errors"].append(f"{path}: not found on {branch}")
+            continue
+        try:
+            document = json.loads(raw)
+        except ValueError:
+            result["errors"].append(f"{path}: not valid JSON")
+            continue
+        dependencies = {
+            **document.get("dependencies", {}),
+            **document.get("devDependencies", {}),
+        }
+        for name, spec in sorted(dependencies.items()):
+            if not name.startswith("@backstage/"):
+                continue
+            version, origin = _resolve_spec(str(spec))
+            if version is None:
+                result["unresolved"].append(f"{side}: {name} {spec}")
+                continue
+            result[side][name] = {
+                "spec": spec,
+                "version": version,
+                "resolvedFrom": origin,
+            }
+    return result
+
+
+def resolve_versions(
+    project_root: Path, requested_rhdh: str | None, rhdh_repo: str | None
+) -> dict[str, Any]:
+    result: dict[str, Any] = {
+        "targetRhdh": requested_rhdh,
+        "targetBackstage": None,
+        "source": None,
+        "errors": [],
+    }
+    if not requested_rhdh:
+        try:
+            pin = _pin((project_root / "backstage.json").read_bytes())
+        except OSError:
+            return result
+        if pin:
+            result.update(targetBackstage=pin, source="repository")
+        return result
+
+    result["source"] = "user"
+    branch = _branch(requested_rhdh)
+    if not branch:
+        result["errors"].append(f"{requested_rhdh}: expected X.Y or next")
+        return result
+    result["ref"] = branch
+
+    if rhdh_repo and shutil.which("git"):
+        for ref in (f"refs/remotes/origin/{branch}", f"refs/heads/{branch}"):
+            read = subprocess.run(
+                ["git", "-C", str(rhdh_repo), "show", f"{ref}:backstage.json"],
+                capture_output=True,
+            )
+            if read.returncode == 0 and (pin := _pin(read.stdout)):
+                result.update(targetBackstage=pin, source=ref)
+                return result
+
+    url = f"https://raw.githubusercontent.com/redhat-developer/rhdh/{branch}/backstage.json"
+    try:
+        with urlopen(url, timeout=5) as response:
+            pin = _pin(response.read())
+    except OSError:
+        result["errors"].append(f"{branch}: backstage.json unreadable in the clone and at {url}")
+        return result
+    if pin:
+        result.update(targetBackstage=pin, source=url)
+    else:
+        result["errors"].append(f"{branch}: backstage.json carries no version")
+    return result
 
 
 def _tool_status(probe: bool) -> dict[str, str]:
@@ -84,7 +186,10 @@ def _tool_status(probe: bool) -> dict[str, str]:
 
 
 def build_context(
-    project_root: Path, probe_tools: bool, requested_rhdh: str | None = None
+    project_root: Path,
+    probe_tools: bool,
+    requested_rhdh: str | None = None,
+    with_packages: bool = False,
 ) -> dict[str, Any]:
     previous_cwd = Path.cwd()
     try:
@@ -94,20 +199,36 @@ def build_context(
             {"name": name, "path": str(Path(value).resolve()) if value else None}
             for name, value in sorted(info["resolved"].items())
         ]
+        versions = resolve_versions(project_root, requested_rhdh, info["resolved"].get("rhdh"))
         configuration = {
             "dataDirectory": str(config.get_data_dir().resolve()),
             "projectConfig": str(config.get_project_config_path().resolve()),
             "userConfig": str(config.get_user_config_path().resolve()),
-            **resolve_versions(project_root, requested_rhdh),
+            **versions,
         }
+        packages = None
+        if with_packages:
+            branch = _branch(requested_rhdh)
+            if branch is None:
+                packages = {
+                    "ref": None,
+                    "errors": ["--packages needs --target-rhdh in X.Y or next form"],
+                }
+            else:
+                packages = resolve_packages(branch, info["resolved"].get("rhdh"))
+                packages["backstage"] = versions["targetBackstage"]
+                packages["createApp"] = _create_app_version(versions["targetBackstage"])
     finally:
         os.chdir(previous_cwd)
 
-    return {
+    context: dict[str, Any] = {
         "repositories": repositories,
         "tools": _tool_status(probe_tools),
         "configuration": configuration,
     }
+    if packages is not None:
+        context["packages"] = packages
+    return context
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -122,17 +243,28 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--target-rhdh",
-        help="Explicit target RHDH version; otherwise read backstage.json or the version matrix",
+        help="Explicit target RHDH version; otherwise read backstage.json from the checkout",
     )
     parser.add_argument("--json", action="store_true", help="Emit structured JSON output")
+    parser.add_argument(
+        "--packages",
+        action="store_true",
+        help="Also emit the @backstage/* package versions shipped on the target ref",
+    )
     args = parser.parse_args(argv)
 
     try:
         context = build_context(
-            args.project_root.resolve(), not args.no_tool_probes, args.target_rhdh
+            args.project_root.resolve(),
+            not args.no_tool_probes,
+            args.target_rhdh,
+            args.packages,
         )
     except (OSError, ValueError) as exc:
-        error = {"valid": False, "errors": [{"code": "CONTEXT_ERROR", "message": str(exc)}]}
+        error = {
+            "valid": False,
+            "errors": [{"code": "CONTEXT_ERROR", "message": str(exc)}],
+        }
         json.dump(error, sys.stdout, indent=2 if args.json else None)
         sys.stdout.write("\n")
         return 1
@@ -149,6 +281,12 @@ def main(argv: list[str] | None = None) -> int:
             f"target RHDH {versions['targetRhdh']} on Backstage {versions['targetBackstage']} "
             f"({versions['source']})"
         )
+        packages = context.get("packages")
+        if packages and packages.get("frontend"):
+            print(
+                f"Packages on {packages['ref']}: {len(packages['frontend'])} frontend, "
+                f"{len(packages['backend'])} backend; create-app {packages['createApp']}"
+            )
     return 0
 
 

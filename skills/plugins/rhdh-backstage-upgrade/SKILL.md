@@ -23,9 +23,9 @@ release it should move to, and everything that breaks in between.
 
 1. Read `package.json` and `backstage.json` before changing any dependency.
 2. Establish the target RHDH version. Prefer an explicit user or repository
-   value; otherwise invoke `/rhdh-context` for the checked-in compatibility
-   matrix. If it is unavailable, ask the user for the target RHDH and Backstage
-   versions rather than guessing.
+   value; otherwise invoke `/rhdh-context` with `--target-rhdh X.Y` to read that
+   release's `backstage.json`. If it is unavailable, ask the user for the target
+   RHDH and Backstage versions rather than guessing.
 3. Report current versions and the proposed target before running a bump.
 
 ## Route by outcome
@@ -53,7 +53,8 @@ release it should move to, and everything that breaks in between.
   and the current GA surface. Invoke it by name when an upgrade breaks NFS code
   — a removed `NavItemBlueprint`, a `config.schema` block that must become
   `configSchema`, or a renamed blueprint param.
-- `/rhdh-context` owns the RHDH-to-Backstage compatibility matrix.
+- `/rhdh-context` resolves the Backstage pin for an RHDH release from that
+  release's own `backstage.json`; pass `--target-rhdh X.Y`.
 - `/rhdh-plugin-authoring` owns non-mechanical source changes the upgrade
   exposes.
 - `/rhdh-pr-create` owns staging, commits, and pull requests.

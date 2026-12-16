@@ -32,6 +32,7 @@ from _fixversions_core import (  # noqa: E402
     LIFECYCLE_RELEASED,
     LIFECYCLE_VALUES,
     PROJECTS,
+    SUPP_PROJECT,
     close_out_report,
     collect_names,
     collect_orphan_decisions,
@@ -42,15 +43,20 @@ from _fixversions_core import (  # noqa: E402
     filter_names_unreleased,
     index_by_name,
     next_z_stream_follow_up,
+    orphan_names_from_diff,
+    prior_release_name,
     recent_filter_meta,
     status_report,
     summarize_operations,
+    supp_only_names,
     version_summary,
     versions_needing_release_docs,
+    versions_needing_start_dates,
 )
 from _release_dates import lookup_release_doc, lookup_release_feature  # noqa: E402
 from _stream_lifecycle import lookup_rhdh_stream_support  # noqa: E402
 from _stream_versions import (  # noqa: E402
+    expand_stream_name,
     next_z_stream_version,
     release_feature_summary,
     y_stream_key,
@@ -192,12 +198,27 @@ class JiraVersionClient:
         return flags
 
 
-def load_by_project(client: JiraVersionClient) -> dict[str, dict[str, dict[str, Any]]]:
+def load_by_project(
+    client: JiraVersionClient,
+) -> tuple[dict[str, dict[str, dict[str, Any]]], str | None]:
+    """Load versions per project; degrade instead of failing on RHDHSUPP.
+
+    Managed-project failures still raise — the managed sync is the primary
+    contract. An unreadable RHDHSUPP (missing project on staging, no Browse
+    permission) yields an empty map plus the error so commands can proceed
+    with the managed projects and report the gap.
+    """
     by_project: dict[str, dict[str, dict[str, Any]]] = {}
     for project in PROJECTS:
         versions = client.list_versions(project)
         by_project[project] = index_by_name(versions)
-    return by_project
+    supp_error: str | None = None
+    try:
+        by_project[SUPP_PROJECT] = index_by_name(client.list_versions(SUPP_PROJECT))
+    except RuntimeError as exc:
+        supp_error = str(exc)
+        by_project[SUPP_PROJECT] = {}
+    return by_project, supp_error
 
 
 def _client(args: argparse.Namespace) -> JiraVersionClient:
@@ -205,7 +226,12 @@ def _client(args: argparse.Namespace) -> JiraVersionClient:
 
 
 def _write_access_report(client: JiraVersionClient) -> dict[str, Any]:
-    """Per-project browse + Administer Projects flags for check/apply preflight."""
+    """Per-project browse + Administer Projects flags for check/apply preflight.
+
+    RHDHSUPP is reported separately: it only receives derived stream versions,
+    so missing Administer Projects there skips its operations instead of
+    blocking the managed projects.
+    """
     projects: dict[str, Any] = {}
     can_write = True
     for project in PROJECTS:
@@ -226,7 +252,22 @@ def _write_access_report(client: JiraVersionClient) -> dict[str, Any]:
                 "administer_projects": False,
                 "error": str(exc),
             }
-    return {"can_write": can_write, "projects": projects}
+    supp: dict[str, Any] = {"project": SUPP_PROJECT}
+    try:
+        flags = client.my_permissions(SUPP_PROJECT)
+        supp["browse_projects"] = flags.get("BROWSE_PROJECTS", False)
+        supp["administer_projects"] = flags.get("ADMINISTER_PROJECTS", False)
+        supp["status"] = "pass" if supp["administer_projects"] else "read_only"
+    except RuntimeError as exc:
+        supp.update(
+            {
+                "browse_projects": False,
+                "administer_projects": False,
+                "status": "fail",
+                "error": str(exc),
+            }
+        )
+    return {"can_write": can_write, "projects": projects, "supp": supp}
 
 
 def _is_permission_error(message: str) -> bool:
@@ -280,6 +321,25 @@ def _refuse_apply_outcomes(operations: list[dict[str, Any]]) -> list[dict[str, A
     ]
 
 
+def _build_check_supp_row(supp_access: dict[str, Any]) -> dict[str, Any]:
+    """Build the RHDHSUPP check row — read_only never fails the check."""
+    row: dict[str, Any] = {
+        "project": SUPP_PROJECT,
+        "status": supp_access["status"],
+        "browse_projects": supp_access["browse_projects"],
+        "administer_projects": supp_access["administer_projects"],
+        "derived": True,
+    }
+    if supp_access["status"] == "fail" and supp_access.get("error"):
+        row["error"] = supp_access["error"]
+    if not supp_access["administer_projects"]:
+        row["warning"] = (
+            "Missing Administer Projects on RHDHSUPP — stream version operations "
+            "are skipped; managed-project sync still applies"
+        )
+    return row
+
+
 def cmd_check(args: argparse.Namespace) -> int:
     auth = resolve_jira_auth(staging=args.staging)
     client = JiraVersionClient(auth)
@@ -305,6 +365,16 @@ def cmd_check(args: argparse.Namespace) -> int:
         except RuntimeError as exc:
             ok = False
             projects.append({"project": project, "status": "fail", "error": str(exc)})
+    supp_row = _build_check_supp_row(write_access["supp"])
+    try:
+        supp_versions = client.list_versions(SUPP_PROJECT)
+        supp_row["count"] = len(supp_versions)
+        supp_row["lifecycle_counts"] = count_by_lifecycle(index_by_name(supp_versions))
+    except RuntimeError as exc:
+        supp_row["status"] = "fail"
+        supp_row["error"] = str(exc)
+        ok = False
+    projects.append(supp_row)
     if not write_access["can_write"]:
         ok = False
     payload = {
@@ -313,6 +383,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         "deployment": auth.deployment,
         "auth_source": auth.auth_source,
         "can_write": write_access["can_write"],
+        "supp_can_write": write_access["supp"]["administer_projects"],
         "projects": projects,
     }
     print(json.dumps(payload, indent=2))
@@ -334,10 +405,16 @@ def _recency_names(
     """Resolve version name scope for list/diff/plan.
 
     Default: unreleased only. --include-released: recent GA window.
-    --all-versions: full inventory. Named ensure/plan --name bypasses this.
+    --all-versions: full managed inventory (RHDHSUPP-only names never enter
+    scope — they have no canonical release to plan). Named ensure/plan --name
+    bypasses this.
     """
     if getattr(args, "all_versions", False):
-        names = collect_names(by_project)
+        names = {
+            name
+            for name in collect_names(by_project)
+            if any(name in by_project.get(project, {}) for project in PROJECTS)
+        }
         return names, {"scope": "all", "matching_versions": str(len(names))}
 
     lifecycle = getattr(args, "lifecycle", None)
@@ -385,9 +462,15 @@ def _add_recency_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _note_supp_error(payload: dict[str, Any], supp_error: str | None) -> None:
+    """Surface an unreadable RHDHSUPP on every command payload."""
+    if supp_error is not None:
+        payload["supp_access_error"] = supp_error
+
+
 def cmd_list(args: argparse.Namespace) -> int:
     client = _client(args)
-    by_project = load_by_project(client)
+    by_project, supp_error = load_by_project(client)
     scoped_names, filter_meta = _recency_names(args, by_project)
     out: dict[str, Any] = {"filter": filter_meta, "projects": {}}
     for project in PROJECTS:
@@ -399,14 +482,17 @@ def cmd_list(args: argparse.Namespace) -> int:
             ),
             "versions": _filter_by_lifecycle(summaries, args.lifecycle),
         }
+    _note_supp_error(out, supp_error)
     print(json.dumps(out, indent=2))
     return 0
 
 
 def cmd_status(args: argparse.Namespace) -> int:
     client = _client(args)
-    by_project = load_by_project(client)
-    print(json.dumps(status_report(by_project, args.version), indent=2))
+    by_project, supp_error = load_by_project(client)
+    report = status_report(by_project, args.version)
+    _note_supp_error(report, supp_error)
+    print(json.dumps(report, indent=2))
     return 0
 
 
@@ -434,33 +520,33 @@ def _next_z_stream_follow_up(
 
 def cmd_close_check(args: argparse.Namespace) -> int:
     client = _client(args)
-    by_project = load_by_project(client)
-    release_feature = lookup_release_feature(client, args.version)
+    by_project, supp_error = load_by_project(client)
+    version = expand_stream_name(args.version)
+    release_feature = lookup_release_feature(client, version)
     next_z_stream = None
     if not args.skip_next_stream:
-        next_z_stream = _next_z_stream_follow_up(client, by_project, args.version)
+        next_z_stream = _next_z_stream_follow_up(client, by_project, version)
     report = close_out_report(
         by_project,
-        args.version,
+        version,
         release_feature,
         next_z_stream=next_z_stream,
     )
+    _note_supp_error(report, supp_error)
     print(json.dumps(report, indent=2))
     return 0 if report["ok"] else 1
 
 
 def cmd_diff(args: argparse.Namespace) -> int:
     client = _client(args)
-    by_project = load_by_project(client)
+    by_project, supp_error = load_by_project(client)
     scoped_names, filter_meta = _recency_names(args, by_project)
     report = diff_report(by_project, names=scoped_names)
     payload: dict[str, Any] = {"filter": filter_meta, "drift": report}
     if args.prune:
-        payload["orphans"] = [
-            row["name"]
-            for row in report
-            if sum(1 for view in row["projects"].values() if view["present"]) == 1
-        ]
+        payload["orphans"] = orphan_names_from_diff(report)
+    payload["supp_only_versions"] = supp_only_names(by_project)
+    _note_supp_error(payload, supp_error)
     print(json.dumps(payload, indent=2))
     return 0
 
@@ -481,17 +567,23 @@ def _override_from_args(args: argparse.Namespace) -> dict[str, Any] | None:
 
 
 def _parse_named_versions(args: argparse.Namespace) -> set[str] | None:
-    """Collect explicit version names from --name, --names, or ensure VERSION."""
+    """Collect explicit version names from --name, --names, or ensure VERSION.
+
+    Bare stream names ("2.1") expand to the stream release ("2.1.0") so a
+    named plan covers the managed projects and the RHDHSUPP mirror together
+    (the mirror operation appears once the stream has shipped, or when the
+    plan itself marks the release released).
+    """
     names: set[str] = set()
     single = getattr(args, "name", None)
     if isinstance(single, str) and single.strip():
-        names.add(single.strip())
+        names.add(expand_stream_name(single))
     multi = getattr(args, "names", None)
     if isinstance(multi, str) and multi.strip():
         for part in multi.split(","):
             part = part.strip()
             if part:
-                names.add(part)
+                names.add(expand_stream_name(part))
     return names or None
 
 
@@ -521,7 +613,7 @@ def _lookup_release_docs(
 def cmd_plan(args: argparse.Namespace) -> int:
     auth = resolve_jira_auth(staging=args.staging)
     client = JiraVersionClient(auth)
-    by_project = load_by_project(client)
+    by_project, supp_error = load_by_project(client)
     named = _parse_named_versions(args)
     if named:
         filter_meta: dict[str, Any] = {
@@ -534,10 +626,31 @@ def cmd_plan(args: argparse.Namespace) -> int:
 
     plan_names = _plan_version_names(args, by_project, named)
     release_docs: dict[str, dict[str, Any]] = {}
+    prior_release_docs: dict[str, dict[str, Any]] = {}
     if not args.no_release_doc:
         needing_docs = versions_needing_release_docs(by_project, plan_names)
         release_docs = _lookup_release_docs(client, needing_docs)
-        filter_meta["release_doc_lookups"] = str(len(needing_docs))
+        # startDate comes from the prior release's code freeze — look up the
+        # prior release Feature only for versions whose startDate is still
+        # empty. A prior that is also planned (2.1.0 prior to 2.2.0) reuses
+        # the doc already fetched instead of searching for it twice.
+        needing_start = versions_needing_start_dates(by_project, needing_docs)
+        prior_names = {
+            version: prior_release_name(by_project, version) for version in needing_start
+        }
+        prior_lookup_names = {
+            name for name in prior_names.values() if name and name not in release_docs
+        }
+        prior_docs_by_name = {
+            **release_docs,
+            **_lookup_release_docs(client, prior_lookup_names),
+        }
+        prior_release_docs = {
+            version: prior_docs_by_name[name]
+            for version, name in prior_names.items()
+            if name in prior_docs_by_name
+        }
+        filter_meta["release_doc_lookups"] = str(len(needing_docs) + len(prior_lookup_names))
         if release_docs:
             filter_meta["release_docs"] = {
                 version: {
@@ -547,6 +660,16 @@ def cmd_plan(args: argparse.Namespace) -> int:
                     "milestones": doc["milestones"],
                 }
                 for version, doc in release_docs.items()
+            }
+        if prior_release_docs:
+            filter_meta["prior_release_docs"] = {
+                version: {
+                    "issue_key": doc["issue_key"],
+                    "issue_url": doc["issue_url"],
+                    "has_usable_dates": doc["has_usable_dates"],
+                    "milestones": doc["milestones"],
+                }
+                for version, doc in prior_release_docs.items()
             }
 
     operations = compute_plan(
@@ -558,22 +681,24 @@ def cmd_plan(args: argparse.Namespace) -> int:
         all_versions=getattr(args, "all_versions", False) or bool(named),
         include_released=bool(getattr(args, "include_released", False)),
         release_docs=release_docs,
+        prior_release_docs=prior_release_docs,
     )
+    if supp_error is not None:
+        # RHDHSUPP is unreadable — its mirrors cannot be verified, so a plan
+        # must not claim to create or update them.
+        operations = [op for op in operations if op["project"] != SUPP_PROJECT]
     summary = summarize_operations(operations)
     decisions = collect_orphan_decisions(operations)
-    print(
-        json.dumps(
-            {
-                "deployment": auth.deployment,
-                "server": auth.server,
-                "filter": filter_meta,
-                "summary": summary,
-                "decisions": decisions,
-                "operations": operations,
-            },
-            indent=2,
-        )
-    )
+    payload = {
+        "deployment": auth.deployment,
+        "server": auth.server,
+        "filter": filter_meta,
+        "summary": summary,
+        "decisions": decisions,
+        "operations": operations,
+    }
+    _note_supp_error(payload, supp_error)
+    print(json.dumps(payload, indent=2))
     return 0
 
 
@@ -598,6 +723,29 @@ def _resolve_move_target_id(
     raise RuntimeError(
         f"moveFixIssuesTo version {move_to_name!r} not found in any in-scope project"
     )
+
+
+def _preflight_skip_reason(
+    op: dict[str, Any],
+    *,
+    supp_admin: bool,
+    skip_supp: str | None,
+    skip_remaining: str | None,
+) -> str | None:
+    """Why this operation must be skipped before execution, if any."""
+    if op.get("project") == SUPP_PROJECT:
+        if skip_supp:
+            return skip_supp
+        if not supp_admin:
+            return "Missing Administer Projects on RHDHSUPP; RHDHSUPP operations skipped"
+    if skip_remaining:
+        return skip_remaining
+    return None
+
+
+def _permission_skip_scope(op: dict[str, Any]) -> str:
+    """Whether a permission failure blocks everything or only RHDHSUPP operations."""
+    return "supp" if op.get("project") == SUPP_PROJECT else "all"
 
 
 def cmd_apply(args: argparse.Namespace) -> int:
@@ -625,19 +773,27 @@ def cmd_apply(args: argparse.Namespace) -> int:
         )
         return 1
 
-    by_project = load_by_project(client)
+    supp_admin = bool(write_access["supp"].get("administer_projects"))
+    by_project, supp_error = load_by_project(client)
     outcomes: list[dict[str, Any]] = []
     skip_remaining: str | None = None
+    skip_supp: str | None = None
 
     for op in operations:
-        if skip_remaining:
+        reason = _preflight_skip_reason(
+            op,
+            supp_admin=supp_admin,
+            skip_supp=skip_supp,
+            skip_remaining=skip_remaining,
+        )
+        if reason:
             outcomes.append(
                 {
                     "action": op.get("action"),
                     "project": op.get("project"),
                     "name": op.get("name"),
                     "status": "skipped",
-                    "reason": skip_remaining,
+                    "reason": reason,
                 }
             )
             continue
@@ -712,26 +868,28 @@ def cmd_apply(args: argparse.Namespace) -> int:
                 }
             )
             if _is_permission_error(message):
-                skip_remaining = "Skipped after permission failure on an earlier operation"
+                if _permission_skip_scope(op) == "supp":
+                    skip_supp = "Skipped remaining RHDHSUPP operations after permission failure"
+                else:
+                    skip_remaining = "Skipped after permission failure on an earlier operation"
 
-    print(
-        json.dumps(
-            {
-                "deployment": auth.deployment,
-                "server": auth.server,
-                "can_write": True,
-                "outcomes": outcomes,
-            },
-            indent=2,
-        )
-    )
+    payload = {
+        "deployment": auth.deployment,
+        "server": auth.server,
+        "can_write": True,
+        "outcomes": outcomes,
+    }
+    _note_supp_error(payload, supp_error)
+    print(json.dumps(payload, indent=2))
     failed = any(o.get("status") == "failed" for o in outcomes)
     return 1 if failed else 0
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="RHDH fix version sync across RHIDP, RHDHPLAN, RHDHBUGS"
+        description=(
+            f"RHDH fix version sync across RHIDP, RHDHPLAN, RHDHBUGS ({SUPP_PROJECT} stream mirror)"
+        )
     )
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument(

@@ -25,6 +25,20 @@ def y_stream_key(version: str) -> str | None:
     return None
 
 
+def is_major_release(version: str) -> bool:
+    """True for x.y.0 names — the releases that open a support stream."""
+    parsed = parse_z_stream(version)
+    return parsed is not None and parsed[2] == 0
+
+
+def expand_stream_name(version: str) -> str:
+    """Bare stream names ("2.1") address the stream release ("2.1.0")."""
+    stripped = version.strip()
+    if stripped and y_stream_key(stripped) == stripped:
+        return f"{stripped}.0"
+    return stripped
+
+
 def next_z_stream_version(version: str) -> str | None:
     """Bump the patch segment: 1.9.8 -> 1.9.9."""
     parsed = parse_z_stream(version)

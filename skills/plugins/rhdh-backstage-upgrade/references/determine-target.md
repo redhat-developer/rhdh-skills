@@ -3,8 +3,8 @@
 ## For RHDH plugins
 
 RHDH pins a specific Backstage version per release. Use the compatibility
-answer established in `SKILL.md`, or invoke `/rhdh-context` by name for the
-checked-in matrix.
+answer established in `SKILL.md`, or invoke `/rhdh-context` by name with
+`--target-rhdh X.Y`, which reads that release's own `backstage.json`.
 
 > **Dependency:** RHDH version alignment needs `/rhdh-context`. If it is not
 > installed, say so, name `/setup-rhdh-skills install` as the human's next step, and ask
@@ -16,7 +16,7 @@ Ask the user: **"Which RHDH version are you targeting?"**
 |---|---|
 | Use the resolved compatibility answer; do not infer from an unrelated release |
 
-Use the Backstage version from the matrix as the `--release` argument for `versions:bump`.
+Use the resolved Backstage version as the `--release` argument for `versions:bump`.
 
 ## For standalone Backstage projects
 
@@ -34,7 +34,7 @@ The `--release` flag for `backstage-cli versions:bump` accepts:
 - `1.45.3` — exact version pin
 
 Validate every target against the accepted forms before passing it to a command.
-For RHDH alignment, require the exact stable `X.Y.Z` version from the matrix and
+For RHDH alignment, require the exact stable `X.Y.Z` version from the resolved pin and
 confirm that release exists in the Backstage release feed or npm metadata. For a
 standalone plugin or app, accept an exact `X.Y.Z`, or the literal `main` or `next`
 only when the user explicitly requests that channel. Resolve "latest stable" to

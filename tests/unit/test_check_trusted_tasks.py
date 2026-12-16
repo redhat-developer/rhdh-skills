@@ -144,3 +144,49 @@ def test_print_digest_picks_usable_with_buffer() -> None:
     assert result.stdout.strip() == (
         "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
     )
+
+
+def _extract_bash_function(script: Path, name: str) -> str:
+    """Return the named top-level `name() { ... }` body from a Bash script."""
+    text = script.read_text(encoding="utf-8")
+    marker = f"{name}() {{"
+    start = text.find(marker)
+    if start < 0:
+        raise AssertionError(f"{name}() not found in {script}")
+    depth = 0
+    for index, char in enumerate(text[start:], start):
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start : index + 1]
+    raise AssertionError(f"{name}() is unclosed in {script}")
+
+
+class TestIsNewerVersion:
+    """sort -V based candidate comparison used by the bump check."""
+
+    @staticmethod
+    def _newer(current: str, candidate: str) -> int:
+        function = _extract_bash_function(SCRIPT, "is_newer_version")
+        result = subprocess.run(
+            ["bash", "-c", f'{function}\nis_newer_version "{current}" "{candidate}"'],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return result.returncode
+
+    def test_candidate_newer(self) -> None:
+        assert self._newer("0.1", "0.2") == 0
+
+    def test_candidate_older(self) -> None:
+        assert self._newer("0.2", "0.1") == 1
+
+    def test_equal_is_not_newer(self) -> None:
+        assert self._newer("0.1", "0.1") == 1
+
+    def test_multicomponent(self) -> None:
+        assert self._newer("1.9.7", "1.10.0") == 0
+        assert self._newer("1.10.0", "1.9.7") == 1

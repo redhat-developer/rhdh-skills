@@ -209,9 +209,9 @@ is_dotted_tag() {
 }
 
 is_newer_version() {
-  local current="$1" candidate="$2"
-  [[ "$current" != "$candidate" ]] \
-    && [[ "$(printf '%s\n%s\n' "$current" "$candidate" | sort -V | tail -1)" == "$candidate" ]]
+  local current="$1" candidate="$2" highest
+  highest=$(printf '%s\n%s\n' "$current" "$candidate" | sort -V | tail -1)
+  [[ "$current" != "$candidate" ]] && [[ "$highest" == "$candidate" ]]
 }
 
 oci_key() {

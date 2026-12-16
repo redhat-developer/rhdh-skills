@@ -1,0 +1,3 @@
+interface:
+  display_name: "RHDH Bug Triage"
+  short_description: "Investigate every picked bug and deliver the verdict comment, labels and fixes"

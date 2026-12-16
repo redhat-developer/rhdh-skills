@@ -17,6 +17,32 @@
   ],
   "skills": [
     {
+      "name": "rhdh-cve-pr-jira-link",
+      "category": "security",
+      "invocation": "model",
+      "requiresSkills": [
+        "mutation-gate"
+      ]
+    },
+    {
+      "name": "rhdh-bug-triage",
+      "category": "jira",
+      "invocation": "model",
+      "requiresSkills": [
+        "mutation-gate",
+        "rhdh-jira-api",
+        "rhdh-jira-authoring",
+        "rhdh-context",
+        "rhdh-forge",
+        "prose-editing"
+      ],
+      "optionalSkills": [
+        "rhdh-plugin-bug-fix",
+        "rhdh-jira-refine",
+        "rhdh-jira-update"
+      ]
+    },
+    {
       "name": "rhdh-jira-create",
       "category": "jira",
       "invocation": "model",
@@ -96,7 +122,11 @@
       "category": "jira",
       "invocation": "model",
       "requiresSkills": [
-        "prose-editing"
+        "prose-editing",
+        "rhdh-jira-api"
+      ],
+      "optionalSkills": [
+        "rhdh-jira-update"
       ]
     },
     {
@@ -311,6 +341,12 @@
       ]
     },
     {
+      "name": "rhdh-docs-plan-alignment",
+      "category": "release",
+      "invocation": "model",
+      "requiresSkills": []
+    },
+    {
       "name": "rhdh-overlay-cve-export",
       "category": "release",
       "invocation": "model",
@@ -324,6 +360,22 @@
         "mutation-gate",
         "rhdh-pr-mr"
       ]
+    },
+    {
+      "name": "cve-pr-review",
+      "category": "security",
+      "invocation": "model",
+      "requiresSkills": []
+    },
+    {
+      "name": "dependency-risk-rating",
+      "category": "security",
+      "invocation": "model",
+      "requiresSkills": [
+        "mutation-gate",
+        "prose-editing"
+      ],
+      "requiresExternalSkills": []
     },
     {
       "name": "rhdh-platform-lifecycle",
@@ -437,6 +489,12 @@
       "category": "reference",
       "invocation": "model",
       "requiresSkills": []
+    },
+    {
+      "name": "rhdh-osl-bump",
+      "category": "release",
+      "invocation": "model",
+      "requiresSkills": ["rhdh-pr-mr"]
     },
     {
       "name": "mutation-gate",

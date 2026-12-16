@@ -46,9 +46,12 @@
       "source": "./",
       "description": "Security skills from the RHDH pack",
       "skills": [
-        "./skills/security/rhdh-package-impact",
+        "./skills/security/rhdh-cve-pr-jira-link",
         "./skills/reference/mutation-gate",
-        "./skills/reference/prose-editing"
+        "./skills/security/rhdh-package-impact",
+        "./skills/reference/prose-editing",
+        "./skills/security/cve-pr-review",
+        "./skills/security/dependency-risk-rating"
       ]
     },
     {
@@ -56,6 +59,7 @@
       "source": "./",
       "description": "Release skills from the RHDH pack",
       "skills": [
+        "./skills/release/rhdh-docs-plan-alignment",
         "./skills/release/rhdh-overlay-cve-export",
         "./skills/release/rhdh-platform-lifecycle",
         "./skills/release/rhdh-release-announce",
@@ -73,7 +77,8 @@
         "./skills/release/rhdh-smoke-tests",
         "./skills/release/rhdh-translation-upload",
         "./skills/release/rhdh-translation-deploy",
-        "./skills/release/rhdh-test-plan-review"
+        "./skills/release/rhdh-test-plan-review",
+        "./skills/release/rhdh-osl-bump"
       ]
     },
     {
@@ -126,11 +131,14 @@
       "source": "./",
       "description": "Jira skills from the RHDH pack",
       "skills": [
-        "./skills/jira/rhdh-jira-create",
+        "./skills/jira/rhdh-bug-triage",
         "./skills/reference/mutation-gate",
-        "./skills/reference/prose-editing",
         "./skills/reference/rhdh-jira-api",
+        "./skills/reference/prose-editing",
         "./skills/reference/rhdh-jira-authoring",
+        "./skills/reference/rhdh-context",
+        "./skills/reference/rhdh-forge",
+        "./skills/jira/rhdh-jira-create",
         "./skills/jira/rhdh-jira-link",
         "./skills/jira/rhdh-jira-lint",
         "./skills/jira/rhdh-jira-refine",

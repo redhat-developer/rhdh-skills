@@ -123,6 +123,108 @@ describe("copyYarnBin", () => {
   });
 });
 
+describe("inheritsRootRelease", () => {
+  it("detects a workspace under a root that pins yarnPath", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "yarn-inh-"));
+    fs.writeFileSync(
+      path.join(root, ".yarnrc.yml"),
+      "yarnPath: .yarn/releases/yarn-4.18.1.cjs\n",
+    );
+    fs.mkdirSync(path.join(root, "ws"), { recursive: true });
+    assert.equal(bumpYarn.inheritsRootRelease(path.join(root, "ws"), root), true);
+    assert.equal(bumpYarn.inheritsRootRelease(root, root), false);
+  });
+
+  it("false outside the root or without an ancestor pin", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "yarn-noinh-"));
+    fs.mkdirSync(path.join(root, "ws"), { recursive: true });
+    assert.equal(bumpYarn.inheritsRootRelease(path.join(root, "ws"), root), false);
+    assert.equal(
+      bumpYarn.inheritsRootRelease(path.join(root, "ws"), path.join(root, "ws")),
+      false,
+    );
+  });
+});
+
+describe("pinPackageManager", () => {
+  it("rewrites only the yarn version in packageManager", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yarn-pm-"));
+    fs.writeFileSync(
+      path.join(dir, "package.json"),
+      '{\n  "packageManager": "yarn@4.18.1",\n  "name": "x"\n}\n',
+    );
+    assert.equal(bumpYarn.pinPackageManager(dir, "4.19.0", false), true);
+    assert.equal(
+      fs.readFileSync(path.join(dir, "package.json"), "utf8"),
+      '{\n  "packageManager": "yarn@4.19.0",\n  "name": "x"\n}\n',
+    );
+  });
+});
+
+describe("dropLocalRelease", () => {
+  it("removes a local yarnPath pin, stale binaries, and trailing blanks", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yarn-drop-"));
+    fs.writeFileSync(
+      path.join(dir, ".yarnrc.yml"),
+      "compressionLevel: mixed\n\nnodeLinker: node-modules\n\nyarnPath: .yarn/releases/yarn-4.18.1.cjs\n",
+    );
+    fs.mkdirSync(path.join(dir, ".yarn", "releases"), { recursive: true });
+    fs.writeFileSync(path.join(dir, ".yarn", "releases", "yarn-4.18.1.cjs"), "old");
+    bumpYarn.dropLocalRelease(dir, "4.19.0", false);
+    assert.equal(
+      fs.readFileSync(path.join(dir, ".yarnrc.yml"), "utf8"),
+      "compressionLevel: mixed\n\nnodeLinker: node-modules\n",
+    );
+    assert.equal(
+      fs.existsSync(path.join(dir, ".yarn", "releases", "yarn-4.18.1.cjs")),
+      false,
+    );
+  });
+
+  it("keeps an inherited relative pin but moves its version", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yarn-rel-"));
+    fs.writeFileSync(
+      path.join(dir, ".yarnrc.yml"),
+      "yarnPath: ../../.yarn/releases/yarn-4.18.1.cjs\n",
+    );
+    bumpYarn.dropLocalRelease(dir, "4.19.0", false);
+    assert.equal(
+      fs.readFileSync(path.join(dir, ".yarnrc.yml"), "utf8"),
+      "yarnPath: ../../.yarn/releases/yarn-4.19.0.cjs\n",
+    );
+  });
+});
+
+describe("installReleaseBins", () => {
+  it("skips workspaces that inherit the root release", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "yarn-skip-"));
+    const bin = path.join(root, "fetched.cjs");
+    fs.writeFileSync(bin, "#!/usr/bin/env node\n/* fetched */\n");
+    fs.writeFileSync(
+      path.join(root, ".yarnrc.yml"),
+      "yarnPath: .yarn/releases/yarn-4.18.1.cjs\n",
+    );
+    const rel = path.join(root, ".yarn", "releases");
+    const wsRel = path.join(root, "ws", ".yarn", "releases");
+    fs.mkdirSync(rel, { recursive: true });
+    fs.mkdirSync(wsRel, { recursive: true });
+    fs.writeFileSync(path.join(rel, "yarn-4.18.1.cjs"), "old-root");
+    fs.writeFileSync(path.join(wsRel, "yarn-4.18.1.cjs"), "old-ws");
+    const installed = bumpYarn.installReleaseBins(
+      root,
+      ["4.18.1"],
+      "4.19.0",
+      bin,
+      false,
+    );
+    assert.deepEqual(installed, [".yarn/releases/yarn-4.19.0.cjs"]);
+    assert.equal(
+      fs.existsSync(path.join(wsRel, "yarn-4.19.0.cjs")),
+      false,
+    );
+  });
+});
+
 describe("installReleaseBins", () => {
   it("installs the fetched CLI, updates yarnPath, and keeps denylist binaries", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "yarn-install-"));
