@@ -617,17 +617,16 @@ def test_validate_plan_rejects_invalid_points_and_size(apply):
         apply.validate_plan(size)
 
 
-def test_build_comment_adf_is_mixed_and_red_hat_employee(apply):
+def test_build_comment_adf_is_consistent_one_liners(apply):
     plan = valid_plan()
     issue = plan["issues"][0]
     adf = apply.build_comment_adf(issue, "run-1")
     text = apply.comment_text(adf)
-    assert apply.COMMENT_MARKER in text
-    assert "What changed" in text
-    assert "What wasn’t changed" in text
-    assert "LINT-COMPONENT" in text
-    assert "LINT-POINTS" in text
-    assert "@Jane Doe" in text
+    assert "- COMPONENTS: Authentication (Component inherited from RHIDP-900)." in text
+    assert "- STORY POINTS: Missing. Does this include migration?" in text
+    assert "AI-generated. Check for accuracy." in text
+    assert "v1:" in text
+    assert "@" not in text
     assert apply.COMMENT_VISIBILITY == {
         "type": "group",
         "value": "Red Hat Employee",
@@ -642,6 +641,55 @@ def test_batch_id_is_stable_and_sensitive_to_run_and_operations(apply):
     other_run = apply.batch_id(issue, "run-2")
     assert first == retry
     assert first != other_run
+
+
+def _finding_for_batch(key, action, *, severity="error", updated="2026-12-01T10:00:00.000+0000"):
+    return {"key": key, "action": action, "severity": severity, "updated": updated}
+
+
+def test_select_batch_orders_commitments_derives_then_rest(scan):
+    findings = [
+        _finding_for_batch("RHIDP-3", "escalate"),
+        _finding_for_batch("RHIDP-1", "derive"),
+        _finding_for_batch("RHIDP-2", "estimate"),
+        _finding_for_batch("RHIDP-4", "derive", updated="2026-11-01T10:00:00.000+0000"),
+    ]
+    assert scan.select_batch(findings, 5) == ["RHIDP-3", "RHIDP-4", "RHIDP-1", "RHIDP-2"]
+
+
+def test_select_batch_prefers_error_severity_and_oldest_within_tier(scan):
+    findings = [
+        _finding_for_batch("RHIDP-2", "estimate", severity="warning"),
+        _finding_for_batch("RHIDP-9", "estimate", severity="error"),
+        _finding_for_batch(
+            "RHIDP-1", "estimate", severity="warning", updated="2026-10-01T10:00:00.000+0000"
+        ),
+    ]
+    assert scan.select_batch(findings, 5) == ["RHIDP-9", "RHIDP-1", "RHIDP-2"]
+
+
+def test_select_batch_respects_the_size_and_breaks_ties_by_key(scan):
+    findings = [
+        _finding_for_batch("RHIDP-2", "derive"),
+        _finding_for_batch("RHIDP-1", "derive"),
+        _finding_for_batch("RHIDP-3", "derive"),
+    ]
+    assert scan.select_batch(findings, 2) == ["RHIDP-1", "RHIDP-2"]
+
+
+def test_plan_outside_the_scan_batch_is_refused(apply, scan):
+    plan = valid_plan()
+    report = scan_report_for(scan, plan)
+    report["scope"]["batch"] = ["RHIDP-9999"]
+    with pytest.raises(apply.ApplyError):
+        apply.verify_scan_report(plan, report)
+
+
+def test_plan_inside_the_scan_batch_is_accepted(apply, scan):
+    plan = valid_plan()
+    report = scan_report_for(scan, plan)
+    report["scope"]["batch"] = [plan["issues"][0]["key"]]
+    apply.verify_scan_report(plan, report)
 
 
 def test_run_issue_suppresses_comment_when_write_fails(apply, monkeypatch):
@@ -1280,6 +1328,39 @@ def test_main_defaults_to_dry_run_and_writes_nothing(scan, apply, monkeypatch, t
     assert '"status": "planned"' in out
 
 
+def test_main_writes_the_review_tree(apply, scan, monkeypatch, tmp_path):
+    """--out writes the review tree: START-HERE plus one comment file per issue."""
+    plan = valid_plan()
+    report = scan_report_for(scan, plan)
+    plan_path = tmp_path / "plan.json"
+    plan_path.write_text(json.dumps(plan), encoding="utf-8")
+    report_path = tmp_path / "report.json"
+    report_path.write_text(json.dumps(report), encoding="utf-8")
+    out_root = tmp_path / "review"
+
+    before = _issue_state(plan["issues"][0])
+    after = {"fields": {**before["fields"], "components": [{"name": "Authentication"}]}}
+    writes: list = []
+    _wire_executor(apply, monkeypatch, plan, before, after, writes)
+
+    code = apply.main(
+        ["--plan", str(plan_path), "--scan-report", str(report_path), "--out", str(out_root)]
+    )
+
+    assert code == 0
+    root = out_root / "01-lint"
+    start = (root / "START-HERE.md").read_text(encoding="utf-8")
+    assert "# Jira lint — run-1" in start
+    assert "[RHIDP-1234](https://redhat.atlassian.net/browse/RHIDP-1234)" in start
+    assert "COMPONENTS=Authentication" in start
+    comment_md = (root / "comments" / "RHIDP-1234.md").read_text(encoding="utf-8")
+    assert "- **COMPONENTS:** Authentication" in comment_md
+    assert "AI-generated. Check for accuracy." in comment_md
+    assert "v1:" in comment_md
+    assert not (root / "audit").exists()
+    assert not (root / "comments" / "RHIDP-1234.adf.json").exists()
+
+
 def test_main_confirm_persists_intent_then_writes_and_unlocks(scan, apply, monkeypatch, tmp_path):
     plan = valid_plan()
     report = scan_report_for(scan, plan)
@@ -1442,7 +1523,8 @@ def test_batch_id_for_unresolved_findings_ignores_the_run(apply):
     assert apply.batch_id(issue, "run-2026-12-16") != first
 
 
-def test_run_issue_posts_comment_for_blocked_findings(apply, monkeypatch):
+def test_run_issue_posts_the_missing_only_comment(apply, monkeypatch):
+    """A finding the sweep cannot judge still gets its one terse line."""
     plan = _blocked_plan()
     issue = plan["issues"][0]
     current = _issue_state(issue)
@@ -1465,12 +1547,12 @@ def test_run_issue_posts_comment_for_blocked_findings(apply, monkeypatch):
     assert writes == []
     assert len(posted) == 1
     text = apply.comment_text(posted[0])
-    assert "What wasn’t changed" in text
-    assert "needs from you: Does this include migration?" in text
-    assert "What changed" not in text
+    assert "- STORY POINTS: Missing. Does this include migration?" in text
+    assert "AI-generated. Check for accuracy." in text
 
 
-def test_run_issue_posts_options_for_escalated_findings(apply, monkeypatch):
+def test_run_issue_posts_the_options_line(apply, monkeypatch):
+    """A release commitment gets one terse line with the prepared options."""
     plan = _escalated_plan()
     issue = plan["issues"][0]
     current = _issue_state(issue)
@@ -1493,9 +1575,8 @@ def test_run_issue_posts_options_for_escalated_findings(apply, monkeypatch):
     assert writes == []
     assert len(posted) == 1
     text = apply.comment_text(posted[0])
-    assert "LINT-FF-PRIORITY" in text
-    assert "options: 1. move the fix version to a later release" in text
-    assert "2. escalate the priority" in text
+    assert "- PRIORITY: Needs a decision:" in text
+    assert "move the fix version to a later release" in text
 
 
 def test_run_issue_waived_issue_gets_no_comment(apply, monkeypatch):
@@ -1526,11 +1607,11 @@ def test_run_issue_waived_issue_gets_no_comment(apply, monkeypatch):
     assert posted == []
 
 
-def test_upsert_dedupes_unresolved_comments_across_runs(apply, monkeypatch):
-    """A later scheduled run finds the same violation: the comment is unchanged."""
-    plan = _blocked_plan()
+def test_upsert_dedupes_identical_comment_bodies(apply, monkeypatch):
+    """A retry that would post the same terse receipt finds it and posts nothing."""
+    plan = valid_plan()
     issue = plan["issues"][0]
-    adf = apply.build_comment_adf(issue, "run-2026-12-23")
+    adf = apply.build_comment_adf(issue, "run-1")
     existing = {
         "id": "comment-1",
         "body": adf,
@@ -1541,9 +1622,54 @@ def test_upsert_dedupes_unresolved_comments_across_runs(apply, monkeypatch):
     result = apply.upsert_comment("credential", issue, "run-2026-12-23", adf)
 
     assert result["status"] == "unchanged"
+    assert result["comment_id"] == "comment-1"
 
 
-def test_dry_run_proposes_unresolved_comment_without_posting(apply, monkeypatch):
+def test_upsert_posts_anew_when_the_basis_changes(apply, monkeypatch):
+    """A materially changed write (different value or basis) is a new comment."""
+    plan = valid_plan()
+    issue = plan["issues"][0]
+    adf = apply.build_comment_adf(issue, "run-1")
+    existing = {
+        "id": "comment-1",
+        "body": adf,
+        "visibility": apply.COMMENT_VISIBILITY,
+    }
+    issue["findings"][0]["reason"] = "A different basis."
+    changed = apply.build_comment_adf(issue, "run-1")
+
+    calls = []
+    posts = []
+
+    def fake_request(path, credential, *, method="GET", body=None):
+        calls.append(method)
+        if method == "POST":
+            posts.append((path, body))
+            return {"id": "comment-2"}
+        return {"total": 0, "comments": []}
+
+    def fake_all_comments(credential, key):
+        seen = [existing]
+        for _, request_body in posts:
+            seen.append(
+                {
+                    "id": "comment-2",
+                    "body": request_body["body"],
+                    "visibility": apply.COMMENT_VISIBILITY,
+                }
+            )
+        return seen
+
+    monkeypatch.setattr(apply, "request_with_retry", fake_request)
+    monkeypatch.setattr(apply, "all_comments", fake_all_comments)
+
+    result = apply.upsert_comment("credential", issue, "run-2026-12-23", changed)
+
+    assert result["status"] == "created"
+    assert posts[0][1]["visibility"] == {"type": "group", "value": "Red Hat Employee"}
+
+
+def test_dry_run_proposes_the_missing_only_comment(apply, monkeypatch):
     plan = _blocked_plan()
     issue = plan["issues"][0]
     current = _issue_state(issue)
@@ -1561,12 +1687,12 @@ def test_dry_run_proposes_unresolved_comment_without_posting(apply, monkeypatch)
 
     assert result["status"] == "blocked"
     assert result["comment"]["status"] == "planned"
-    assert "needs from you" in apply.comment_text(result["comment"]["body"])
+    assert "Missing. Does this include migration?" in apply.comment_text(result["comment"]["body"])
     assert writes == []
     assert posted == []
 
 
-def test_dry_run_proposes_the_write_comment_without_posting(apply, monkeypatch):
+def test_dry_run_proposes_the_receipt_without_posting(apply, monkeypatch):
     plan = valid_plan()
     issue = plan["issues"][0]
     before = _issue_state(issue)
@@ -1589,13 +1715,14 @@ def test_dry_run_proposes_the_write_comment_without_posting(apply, monkeypatch):
     assert result["status"] == "planned"
     assert result["comment"]["status"] == "planned"
     body = apply.comment_text(result["comment"]["body"])
-    assert "What changed" in body
-    assert "What wasn’t changed" in body
+    assert "- COMPONENTS: Authentication" in body
+    assert "- STORY POINTS: Missing." in body
+    assert "v1:" in body
     assert writes == []
     assert posted == []
 
 
-def test_mixed_issue_gets_one_consolidated_comment(apply, monkeypatch):
+def test_comment_is_one_liner_per_finding(apply, monkeypatch):
     plan = valid_plan()
     issue = plan["issues"][0]
     before = _issue_state(issue)
@@ -1621,9 +1748,9 @@ def test_mixed_issue_gets_one_consolidated_comment(apply, monkeypatch):
     assert len(writes) == 1
     assert len(posted) == 1
     text = apply.comment_text(posted[0])
-    assert "What changed" in text
-    assert "What wasn’t changed" in text
-    assert "needs from you: Does this include migration?" in text
+    assert "- COMPONENTS: Authentication" in text
+    assert "- STORY POINTS: Missing. Does this include migration?" in text
+    assert "@" not in text
 
 
 RAW_FIELDS = [

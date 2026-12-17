@@ -18,6 +18,9 @@ the skill, and no class of write that exists only in a runner configuration.
 The executor enforces the limits; the prose is not the control:
 
 - **dry-run is the default**: without `--confirm` nothing is written to Jira;
+- **one run plans one batch**: the scan selects the batch (five issues by
+  default, `--batch-size`), and the executor refuses a plan that covers
+  issues outside it;
 - every supported finding carries rule-specific evidence and an empty-only
   precondition (the one populated-field exception is the fix-version dedup,
   whose `equals` precondition is bound to the scanner-recorded versions),
@@ -31,7 +34,8 @@ The executor enforces the limits; the prose is not the control:
 - the issue must still be in the resolved project, status, issue type, and
   expected `updated` timestamp;
 - the payload must use a field and value the rule supports;
-- plans above 50 issues or 50 operations are refused outright;
+- plans above 50 issues or 50 operations are refused outright as a hard
+  ceiling, well above any batch;
 - a confirmed run takes an exclusive lock next to the receipt, so two automated
   runs against the same receipt cannot overlap; the full intent (the validated
   plan) is persisted before the first write, so an interrupted run is
@@ -76,12 +80,13 @@ Steps 1 and 2 are read-only. A failure there stops before any write.
 **Empty-only.** A value that appeared since the scan is someone else's decision.
 The operation is skipped, not forced.
 
-**Estimate only before work starts.** A Story Point written onto an in-progress
-story changes the sprint's velocity after the fact. Restrict estimation to issues
-that have not started; escalate the rest.
-
 **Derive before estimate.** Fix the parent's component and priority first, so a
 child inherits the corrected value in the same pass.
+
+**Always fill, with the basis labelled.** The sweep commits to a value for every
+field rule it touches. The basis line in the comment says how strong the
+evidence was; a person who disagrees clears the field, and the next sweep will
+not refill a field someone set.
 
 **Stop on a shape failure.** A 400 on a grouped update stops every rule in that
 payload — the failing field cannot be identified — and those rules stay
@@ -101,36 +106,25 @@ being deterministic.
 A second run with no new work must change nothing.
 
 - Preconditions make a repeat write a skip.
-- A write-batch comment carries a batch hash derived from the run ID and the
-  canonical operations; a retry finds it and posts nothing.
-- An unresolved-only comment is content-addressed instead: its hash comes from
-  the findings and their explanation, not the run, so a scheduled run that
-  finds the same unresolved violation posts nothing new. A materially changed
-  finding — a new rule, a new decision, or a different explanation — gets a
-  new comment.
+- The comment body is the dedup key: a retry that would post the same terse
+  receipt — same values, same bases — finds it and posts nothing. A changed
+  value or basis is a new comment.
 - An existing human exemption is honored, not re-litigated.
 - The receipt records before and after, so a value that flipped back is visible.
 
 ## Comments and notification budget
 
 The comment is the audit trail: it turns a silent field edit into a record the
-assignee can check. It is also the only place a run generates notifications.
+issue's owner can check.
 
-- At most one consolidated comment per issue per run — never one per field —
-  covering both the changes that landed and the findings left unresolved.
-- No comment when nothing changed and nothing is unresolved, and none for an
-  issue whose exemption stands.
-- Blocked findings state the one question needed to unblock them; escalated
-  findings present the prepared options. Neither is ever accompanied by an
-  unauthorised change.
-- Mention the assignee, else the reporter; if neither exists, post without a
-  mention and escalate the unowned issue.
-- Unresolved-only comments are content-addressed, so a scheduled sweep does
-  not repeat the same question every week.
-- The hard fifty-issue and fifty-operation caps are also the comment budget.
-
-Jira notifies watchers per comment, so a cap is a notification cap. At the default
-fifty, a run touches at most fifty issues.
+- At most one terse receipt comment per planned issue — never one per field —
+  with one consistent one-liner per finding and the AI-attribution footer.
+- No @mentions and `notifyUsers=false`: a run notifies nobody. The comment is
+  an audit record, not a message; escalations reach their owner through the
+  run summary.
+- No comment for an honoured exemption.
+- The batch (five issues by default) is the run's blast radius; the executor's
+  fifty-issue ceiling still stands as a hard limit.
 
 ## Reverting
 

@@ -11,9 +11,12 @@ following this is guessing with write access. Every procedure starts with
 2. **State the basis.** Every value carries the evidence that produced it — the
    parent key, the comparable issue, the acceptance criteria, the phase — into
    the comment and the receipt.
-3. **Evidence decides between writing and blocking.** Sufficient evidence writes.
-   Insufficient evidence blocks with one question. It never becomes a plausible
-   number and never becomes a waiver the bot grants itself.
+3. **The sweep always writes the value the rule supports.** Its judgment is
+   the work. The basis — the parent key, the comparable issue, the
+   acceptance criteria, the phase — travels into the comment and the receipt,
+   and a weak basis is labelled as what it is ("estimated from the summary
+   only"), never dressed up as a measured one. Freeze commitments and expired
+   waivers remain human decisions.
 4. **Read back.** A write is complete when the issue is re-fetched and the field
    holds the value.
 5. **Prose gets one pass.** Release Note Text goes through `/prose-editing`
@@ -25,36 +28,25 @@ following this is guessing with write access. Every procedure starts with
 
 ## Comment policy
 
-One marker comment per distinct batch of changes on an issue, written by
-`scripts/apply.py` after the fields land.
+One terse receipt comment per planned issue, written by `scripts/apply.py`.
+Every line is the same shape — `- **<FIELD>:** <value> (<terse basis>).` — and
+the footer carries the AI attribution and the `v1:` fingerprint:
 
-| Situation | Comment |
-|---|---|
-| A field changed | Yes — every change in that batch, with its basis |
-| A field changed and another finding is blocked or escalated | Yes — separate “what changed” and “what wasn’t changed” sections |
-| Only unresolved findings | Yes — what wasn’t changed, with the one question or the prepared options |
-| Nothing changed and nothing unresolved | No comment |
-| A write failed or a precondition no longer held | No comment; the issue is reported as needs review |
-| A decision needs a person | It is included under “what wasn’t changed” and in the run summary |
-| A person already exempted the issue | No comment; the exemption stands |
+    - **PRIORITY:** Major (inherited from RHDHPLAN-1087).
+    - **SIZE:** S (~2 sprints, estimated from goal and scope).
 
-Address the assignee. When the issue is unassigned, address the reporter — they
-raised it, so they are the only person with context. When both are absent, post
-without a mention and surface the issue as an escalation.
+    rhdh-jira-lint · AI-generated. Check for accuracy.
+    v1:19ac18183315
 
-A comment is also posted when the run resolved nothing on the issue but has
-something unresolved to say: a blocked finding names the one question that
-unblocks it, and an escalated finding presents the prepared options. Those
-comments are content-addressed — a later run that finds the same unresolved
-violation with the same explanation maps to the same comment and posts nothing
-new, so a scheduled sweep does not nag weekly. A materially changed finding
-gets a new comment.
-
-Every comment is restricted to the `Red Hat Employee` Jira group. The comment
-says what was done, why, and what could not be safely decided. It never asks for
-the work, because the supported work was done. If the change is one a human
-should reverse, it says how: clear the field, or reply with the reason the basis
-is wrong.
+No @mention, no run hash, no section headers, no narration of what was not
+changed. A human decision (freeze and GA findings, an expired waiver) is one
+line: `- **<FIELD>:** Needs a decision: <options>.` An honoured exemption gets
+no comment. Comments are restricted to the `Red Hat Employee` group and posted
+with `notifyUsers=false`: nobody is notified, the comment is an audit record.
+A retry deduplicates on the exact body — the same writes with the same bases
+map to the same text and post nothing. If the change is one a human should
+reverse, clearing the field is enough: the next sweep will not refill a field
+someone set.
 
 ## `LINT-COMPONENT` — derive
 
@@ -89,25 +81,19 @@ which row it used.
 ## `LINT-POINTS` — estimate
 
 Load `/rhdh-jira-authoring` and use its Story/Task Fibonacci scale. Read the
-issue's own scope, not its title alone.
+issue's own scope, not its title alone, and commit to a number. A summary-only
+basis is labelled as such in the comment.
 
 The executor permits only `1`, `2`, `3`, `5`, or `8`. Do not write `13`; unbound
 scope is escalated for a split or a spike. A time-boxed `SPIKE:` may use `2` or
 `3`, never more.
 
-Do not estimate when the description has no scope signals — no acceptance
-criteria, no affected area, and nothing to distinguish a one-day change from a
-two-week one. That issue is unsized because it is not yet understood. Mark it
-blocked and ask the one question that changes the answer: what is the scope?
-
 ## `LINT-SIZE` — estimate
 
 Load `/rhdh-jira-authoring` and use its T-shirt bands and aggregation rules.
-
-The sweep may write a size only when the issue’s own scope evidence maps
-unambiguously to one band. If the team velocity is unknown, the child sizes are
-insufficient, or the description cannot distinguish the bands, block rather than
-assume.
+Place the band from the epic's own scope — goal, acceptance criteria,
+dependencies, child points — and state the estimate in the basis ("~2 sprints").
+An empty description is estimated from the summary and the basis says so.
 
 `XL` is a split candidate, not a routine value to close the rule. Record that
 finding and escalate the split decision.

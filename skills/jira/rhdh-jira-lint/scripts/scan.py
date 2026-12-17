@@ -524,6 +524,41 @@ def scan_digest(
     ).hexdigest()
 
 
+BATCH_TIERS = {"escalate": 0, "derive": 1}
+SEVERITY_RANK = {"error": 0, "warning": 1}
+
+
+def select_batch(findings: list[dict[str, Any]], size: int) -> list[str]:
+    """Pick the next `size` issues to lint, in the documented priority order.
+
+    Mirrors the rhdh-bug-triage batch rules: release commitments first, then
+    the mechanical parent-inheritance writes, then everything else; within a
+    tier the stalest issue first, error severity before warning, ties by key.
+    The scan reports every finding; the batch bounds what one run may plan.
+    """
+    issues: dict[str, dict[str, Any]] = {}
+    for finding in findings:
+        entry = issues.setdefault(
+            finding["key"],
+            {
+                "tier": 9,
+                "severity": 9,
+                "updated": finding.get("updated") or "",
+                "key": finding["key"],
+            },
+        )
+        entry["tier"] = min(entry["tier"], BATCH_TIERS.get(finding.get("action"), 9))
+        entry["severity"] = min(entry["severity"], SEVERITY_RANK.get(finding.get("severity"), 9))
+        updated = finding.get("updated")
+        if updated and (not entry["updated"] or updated < entry["updated"]):
+            entry["updated"] = updated
+    ranked = sorted(
+        issues.values(),
+        key=lambda entry: (entry["tier"], entry["severity"], entry["updated"], entry["key"]),
+    )
+    return [entry["key"] for entry in ranked[: max(1, size)]]
+
+
 def collect(args: argparse.Namespace) -> dict[str, Any]:
     warnings: list[str] = []
     snapshot: dict[str, Any] | None = None
@@ -689,6 +724,7 @@ def collect(args: argparse.Namespace) -> dict[str, Any]:
         by_action[finding["action"]] = by_action.get(finding["action"], 0) + 1
 
     digest_value = scan_digest(jql, finders, findings, waived)
+    batch = select_batch(findings, args.batch_size)
 
     return {
         "schema": 1,
@@ -698,6 +734,8 @@ def collect(args: argparse.Namespace) -> dict[str, Any]:
             "jql": jql,
             "issues_scanned": len(issues),
             "truncated": truncated,
+            "batch": batch,
+            "batch_size": max(1, args.batch_size),
             "calendar": bool(calendar),
             "calendar_source": calendar_path,
             "calendar_problems": calendar_problems,
@@ -732,6 +770,10 @@ def render_markdown(report: dict[str, Any]) -> str:
     for warning in report["warnings"]:
         lines.append(f"> {warning}")
     if report["warnings"]:
+        lines.append("")
+    batch = scope.get("batch") or []
+    if batch:
+        lines.append(f"**Batch (next {len(batch)}):** {', '.join(batch)}")
         lines.append("")
     if not report["findings"]:
         lines.append("No findings.")
@@ -795,6 +837,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--today", help="YYYY-MM-DD override for release-phase tests.")
     parser.add_argument("--limit", type=int, default=500, help="Maximum issues to scan.")
     parser.add_argument("--page-size", type=int, default=100)
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=5,
+        help="Issues one run may plan, selected by priority order (default 5).",
+    )
     parser.add_argument("--include-waived", action="store_true", help="Report active waivers too.")
     parser.add_argument(
         "--md", action="store_true", help="Render a Markdown table instead of JSON."

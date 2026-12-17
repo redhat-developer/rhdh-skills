@@ -77,7 +77,8 @@ from _scan_helpers import (  # noqa: E402
     resolve_fields_from_raw,
 )
 
-COMMENT_MARKER = "[rhdh-jira-lint]"
+COMMENT_MARKER = "rhdh-jira-lint"
+ATTRIBUTION = f"{COMMENT_MARKER} · AI-generated. Check for accuracy."
 COMMENT_VISIBILITY = {"type": "group", "value": "Red Hat Employee"}
 PROJECTS = ("RHIDP", "RHDHPLAN", "RHDHBUGS")
 EXCLUDED_STATUSES = ("Closed", "Release Pending")
@@ -589,6 +590,17 @@ def verify_scan_report(plan: dict[str, Any], report: Any) -> None:
             code=2,
         )
 
+    batch = (report.get("scope") or {}).get("batch")
+    if isinstance(batch, list) and batch:
+        allowed = {str(key) for key in batch}
+        outside = [issue["key"] for issue in plan["issues"] if issue["key"] not in allowed]
+        if outside:
+            raise ApplyError(
+                f"plan covers issues outside the scan's batch ({', '.join(outside[:5])}"
+                f"{'...' if len(outside) > 5 else ''}); the sweep lints the selected batch only",
+                code=2,
+            )
+
     report_findings: dict[tuple[str, str], dict[str, Any]] = {}
     for finding in findings:
         report_findings[(str(finding.get("key")), str(finding.get("rule")))] = finding
@@ -742,13 +754,10 @@ def field_is_blank(rule: str, current: Any) -> bool:
 def batch_id(issue: dict[str, Any], run_id: str) -> str:
     """One id per distinct batch of changes on an issue.
 
-    A batch that writes fields is a one-time event, so its id is scoped to the
-    run: a retry of the same run maps to the same comment, a genuinely new
-    batch gets its own. A batch that only reports unresolved findings is
-    content-addressed instead, so a scheduled run that finds the same
-    unresolved violation with the same explanation maps to the same comment
-    and posts nothing new, while a materially changed finding — a new rule, a
-    new decision, or a different explanation — gets a new comment.
+    Receipt metadata only: the comment body is the dedup key, so this id is
+    never rendered into the comment. A batch that writes fields is scoped to
+    its run; a batch with no writes (freeze escalations, expired waivers) is
+    content-addressed so repeated scheduled runs report it consistently.
     """
     supported = [finding for finding in issue["findings"] if finding.get("decision") == "supported"]
     not_changed = [
@@ -792,76 +801,224 @@ def _text_node(text: str) -> dict[str, Any]:
     return {"type": "text", "text": text}
 
 
-def _bullet(text: str) -> dict[str, Any]:
+RULE_LABELS: dict[str, str] = {
+    "LINT-COMPONENT": "COMPONENTS",
+    "LINT-PRIORITY": "PRIORITY",
+    "LINT-POINTS": "STORY POINTS",
+    "LINT-SIZE": "SIZE",
+    "LINT-FIXVERSION-MULTI": "FIX VERSION",
+    "LINT-RN-TYPE": "RELEASE NOTE TYPE",
+    "LINT-RN-TEXT": "RELEASE NOTE TEXT",
+    "LINT-RN-STATUS": "RELEASE NOTE STATUS",
+    "LINT-FF-PRIORITY": "PRIORITY",
+    "LINT-CF-PRIORITY": "PRIORITY",
+    "LINT-GA-OPEN": "STATUS",
+}
+
+
+def _bullet_line(label: str, statement: str) -> dict[str, Any]:
     return {
         "type": "paragraph",
-        "content": [{"type": "text", "text": text}],
+        "content": [
+            {"type": "text", "text": "- "},
+            {"type": "text", "text": f"{label}:", "marks": [{"type": "strong"}]},
+            {"type": "text", "text": f" {statement}"},
+        ],
     }
 
 
-def _not_changed_line(finding: dict[str, Any]) -> str:
-    """One unresolved finding: the violation, then what resolves it.
+def _render_value(value: Any) -> str | None:
+    """One-line rendering of a written value; None when the value is prose."""
+    if is_adf(value):
+        return None
+    if isinstance(value, dict):
+        if "name" in value:
+            return str(value["name"])
+        if "value" in value:
+            return str(value["value"])
+        return str(value)
+    if isinstance(value, list):
+        names = [str(item.get("name")) if isinstance(item, dict) else str(item) for item in value]
+        return ", ".join(names)
+    return str(value)
 
-    `insufficient` findings carry the one question that unblocks them;
-    `human_required` findings carry the prepared options. Both come from the
-    finding's evidence, so the assignee reads what is needed, not a generic
-    request to "fix the field".
-    """
+
+def _finding_line(finding: dict[str, Any]) -> tuple[str, str]:
+    """One finding as (label, statement): a value line or a human-decision line."""
+    label = RULE_LABELS[finding["rule"]]
     evidence = finding.get("evidence") or {}
-    reason = finding.get("reason") or evidence.get("basis")
-    parts = [f"{finding['rule']}: {reason}"]
-    question = evidence.get("question")
-    if isinstance(question, str) and question.strip():
-        parts.append(f"needs from you: {question}")
+    if finding.get("decision") == "supported":
+        value = finding["set"]["fields"][list(finding["set"]["fields"])[0]]
+        basis = str(finding.get("reason") or evidence.get("basis") or "").strip().rstrip(".")
+        rendered = _render_value(value)
+        if rendered is None:
+            return label, f"({basis})."
+        return label, f"{rendered} ({basis})."
     options = evidence.get("options")
     if isinstance(options, list) and options:
-        numbered = "; ".join(f"{index}. {option}" for index, option in enumerate(options, 1))
-        parts.append(f"options: {numbered}")
-    return " — ".join(str(part) for part in parts)
+        joined = "; ".join(str(option) for option in options)
+        return label, f"Needs a decision: {joined}."
+    question = evidence.get("question")
+    if isinstance(question, str) and question.strip():
+        return label, f"Missing. {str(question).strip()}"
+    basis = str(finding.get("reason") or evidence.get("basis") or "").strip()
+    return label, f"Missing. {basis}"
+
+
+def _bullet_line(label: str, statement: str) -> dict[str, Any]:
+    return {
+        "type": "paragraph",
+        "content": [
+            {"type": "text", "text": "- "},
+            {"type": "text", "text": f"{label}:", "marks": [{"type": "strong"}]},
+            {"type": "text", "text": f" {statement}"},
+        ],
+    }
 
 
 def build_comment_adf(issue: dict[str, Any], run_id: str) -> dict[str, Any]:
-    changed = []
-    not_changed = []
-    for finding in issue["findings"]:
-        if finding.get("decision") == "supported":
-            changed.append(
-                f"{finding['rule']}: {finding.get('reason') or finding['evidence'].get('basis')}"
-            )
-        else:
-            not_changed.append(_not_changed_line(finding))
-    content = [
-        _paragraph(
-            [_text_node(f"{COMMENT_MARKER} Automated hygiene update ({batch_id(issue, run_id)}).")]
-        )
-    ]
-    if changed:
-        content.append(_paragraph([_text_node("What changed")]))
-        content.extend(_bullet(f"- {item}") for item in changed)
-    if not_changed:
-        content.append(_paragraph([_text_node("What wasn’t changed")]))
-        content.extend(_bullet(f"- {item}") for item in not_changed)
-    if changed:
-        content.append(_paragraph([_text_node("No existing values were overwritten.")]))
-    mention = issue.get("mention")
-    if mention and mention.get("accountId"):
-        name = str(mention.get("displayName") or "there")
-        content.append(
-            _paragraph(
-                [
-                    {
-                        "type": "mention",
-                        "attrs": {"id": str(mention["accountId"]), "text": f"@{name}"},
-                    },
-                    _text_node(" — review the reasoning above; reply if it is wrong."),
-                ]
-            )
-        )
+    """The terse receipt: one consistent one-liner per finding.
+
+    Every line is ``- **<FIELD>:** <statement>.`` — a set line carries the
+    value and its terse basis, a missing line carries the one question or
+    decision that resolves it. The footer carries the AI attribution and a
+    ``v1:`` fingerprint. A retry deduplicates on the exact body; the
+    fingerprint is content-addressed for missing-only comments, so a weekly
+    sweep that finds the same violation posts nothing new.
+    """
+    content = [_bullet_line(*_finding_line(finding)) for finding in issue["findings"]]
+    content.append(_paragraph([]))
+    content.append(_paragraph([_text_node(ATTRIBUTION)]))
+    content.append(_paragraph([_text_node(f"v1:{batch_id(issue, run_id)}")]))
     return {"type": "doc", "version": 1, "content": content}
 
 
 def comment_text(body: Any) -> str:
     return " ".join(_text(body).split())
+
+
+def comment_markdown(adf: dict[str, Any]) -> str:
+    """The receipt comment as Markdown, mirroring the ADF one-to-one."""
+    lines: list[str] = []
+    for block in adf.get("content", []):
+        parts = []
+        for node in block.get("content", []):
+            text = str(node.get("text") or "")
+            if any(mark.get("type") == "strong" for mark in node.get("marks", [])):
+                text = f"**{text}**"
+            parts.append(text)
+        lines.append("".join(parts))
+    return "\n".join(lines).strip() + "\n"
+
+
+def _write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def _planned_issue(receipt: dict[str, Any], key: str) -> dict[str, Any]:
+    for planned in receipt["plan"]["issues"]:
+        if planned["key"] == key:
+            return planned
+    raise ApplyError(f"{key}: missing from the embedded plan", code=2)
+
+
+def _fills_for(planned_issue: dict[str, Any]) -> list[str]:
+    fills: list[str] = []
+    for finding in planned_issue["findings"]:
+        label = RULE_LABELS[finding["rule"]]
+        if finding.get("decision") == "supported":
+            field = list(finding["set"]["fields"])[0]
+            rendered = _render_value(finding["set"]["fields"][field]) or "text"
+            fills.append(f"{label}={rendered}")
+        elif finding.get("decision") == "human_required":
+            fills.append(f"{label}: needs a decision")
+        elif finding.get("decision") == "insufficient":
+            fills.append(f"{label}: missing")
+    return fills
+
+
+def render_start_here(receipt: dict[str, Any], scan_report: dict[str, Any]) -> str:
+    counts = receipt.get("counts") or {}
+    issues = receipt["issues"]
+    if receipt.get("mode") == "dry-run":
+        banner = (
+            "**Dry run.** Nothing has been written to Jira. The comments in "
+            "`comments/` are the exact bodies a confirmed run will post."
+        )
+    else:
+        banner = (
+            "**Confirmed run.** Every field was written and read back; comments "
+            "carry Red Hat Employee visibility and notify nobody."
+        )
+    comment_counts: dict[str, int] = {}
+    for issue in issues:
+        status = (issue.get("comment") or {}).get("status")
+        if status:
+            comment_counts[status] = comment_counts.get(status, 0) + 1
+    lines = [
+        f"# Jira lint — {receipt['run_id']}",
+        "",
+        banner,
+        "",
+        "## Result",
+        "",
+        "| Metric | Count |",
+        "|---|---|",
+        f"| Batch size | {receipt['issue_count']} |",
+        f"| Operations | {receipt['operation_count']} |",
+    ]
+    for status in ("planned", "completed", "blocked", "escalated", "skipped", "failed", "waived"):
+        if counts.get(status):
+            lines.append(f"| Issues {status} | {counts[status]} |")
+    for status in ("planned", "created", "unchanged", "failed"):
+        if comment_counts.get(status):
+            lines.append(f"| Comments {status} | {comment_counts[status]} |")
+    lines += [
+        "",
+        "## Batch",
+        "",
+        "| Issue | Status | Fills | Comment |",
+        "|---|---|---|---|",
+    ]
+    for result in issues:
+        planned = _planned_issue(receipt, result["key"])
+        fills = ", ".join(_fills_for(planned)) or "—"
+        lines.append(
+            f"| [{result['key']}]({JIRA_HOST}/browse/{result['key']}) | {result['status']} "
+            f"| {fills} | [draft](comments/{result['key']}.md) |"
+        )
+    warnings = scan_report.get("warnings") or []
+    if warnings:
+        lines += ["", "## Scan warnings", ""]
+        lines.extend(f"- {warning}" for warning in warnings)
+    lines += [
+        "",
+        "## Confirm",
+        "",
+        "```bash",
+        "uv run scripts/apply.py --plan <plan.json> --scan-report <scan.json> \\",
+        "    --confirm --receipt <receipt.json> --revert-plan <revert.json>",
+        "```",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def write_run_tree(out_dir: Path, receipt: dict[str, Any], scan_report: dict[str, Any]) -> None:
+    """Write the readable review tree, mirroring the rhdh-bug-triage layout.
+
+    ``01-lint/START-HERE.md`` is the decision page; ``01-lint/comments/<KEY>.md``
+    holds the exact comment body as Jira will render it — one file per issue.
+    """
+    root = out_dir / "01-lint"
+    _write_text(root / "START-HERE.md", render_start_here(receipt, scan_report))
+    for result in receipt["issues"]:
+        comment = result.get("comment") or {}
+        if comment.get("body") is not None:
+            _write_text(
+                root / "comments" / f"{result['key']}.md", comment_markdown(comment["body"])
+            )
 
 
 def all_comments(credential: str, key: str) -> list[dict[str, Any]]:
@@ -897,14 +1054,24 @@ def upsert_comment(
     run_id: str,
     adf: dict[str, Any],
 ) -> dict[str, Any]:
+    """Post the terse receipt once; a retry with the same body posts nothing.
+
+    The comment body is the dedup key: it is deterministic for the same
+    writes and bases, so a retry of the same run maps to the same text and
+    posts nothing, and a later batch that would write the same values with
+    the same bases finds the same text too. The batch id stays in the receipt
+    as run metadata. Comments are always restricted to the ``Red Hat
+    Employee`` Jira group and posted with ``notifyUsers=false``.
+    """
     key = issue["key"]
+    body_text = comment_text(adf)
     expected_batch = batch_id(issue, run_id)
-    existing = [
-        comment
-        for comment in all_comments(credential, key)
-        if COMMENT_MARKER in comment_text(comment.get("body"))
-        and expected_batch in comment_text(comment.get("body"))
-    ]
+
+    def is_this_receipt(comment: dict[str, Any]) -> bool:
+        text = comment_text(comment.get("body"))
+        return COMMENT_MARKER in text and text == body_text
+
+    existing = [comment for comment in all_comments(credential, key) if is_this_receipt(comment)]
     if existing:
         comment = existing[0]
         if not visibility_matches(comment):
@@ -929,12 +1096,7 @@ def upsert_comment(
         )
         or {}
     )
-    verified = [
-        comment
-        for comment in all_comments(credential, key)
-        if COMMENT_MARKER in comment_text(comment.get("body"))
-        and expected_batch in comment_text(comment.get("body"))
-    ]
+    verified = [comment for comment in all_comments(credential, key) if is_this_receipt(comment)]
     if not verified:
         return {
             "key": key,
@@ -949,13 +1111,6 @@ def upsert_comment(
             "batch": expected_batch,
             "status": "failed",
             "error": "comment read-back does not have Red Hat Employee visibility",
-        }
-    if comment_text(comment.get("body")) != comment_text(adf):
-        return {
-            "key": key,
-            "batch": expected_batch,
-            "status": "failed",
-            "error": "comment read-back body did not match",
         }
     return {
         "key": key,
@@ -1318,6 +1473,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--receipt", help="Required with --confirm.")
     parser.add_argument("--revert-plan", help="Required with --confirm.")
     parser.add_argument(
+        "--out",
+        help="Run root for the readable review tree (writes 01-lint/, mirroring rhdh-bug-triage).",
+    )
+    parser.add_argument(
         "--snapshot",
         help="Host-prepared snapshot JSON: preview against it with no Jira credentials. Implies dry-run.",
     )
@@ -1471,6 +1630,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"receipt written to {args.receipt}")
     else:
         print(json.dumps(render_receipt(), indent=2))
+
+    if args.out:
+        try:
+            write_run_tree(Path(args.out), render_receipt(), report)
+            print(f"review tree written to {args.out}/01-lint")
+        except (OSError, ApplyError) as exc:
+            print(f"could not write the review tree: {exc}", file=sys.stderr)
+            return 2
 
     if args.confirm and args.revert_plan:
         revert = build_revert_plan(plan, render_receipt())

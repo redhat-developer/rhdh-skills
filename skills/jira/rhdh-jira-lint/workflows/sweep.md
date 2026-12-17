@@ -86,21 +86,25 @@ and verifies the plan against it. Read three things before acting:
   did not run for those versions. Say so; do not report absence as compliance.
 - `waived` — active human exemptions. They are not findings.
 
-`mention` on each finding is the person the comment will address: the assignee, or
-the reporter when the issue is unassigned.
+`scope.batch` names the issues this run may plan — five by default, selected in
+the documented priority order (freeze and GA violations first, then
+parent-inheritance findings, then the rest; oldest first within a tier, ties by
+key). The plan covers exactly that batch; the executor refuses issues outside
+it. The next run's scan selects the next batch.
+
+`mention` on each finding names the owner for the run summary; the comment
+itself addresses nobody.
 
 ## 4. Investigate
 
 For each finding, follow [../references/investigation.md](../references/investigation.md)
-and gather the evidence its rule requires. A missing field is a question about
-the work, not a prompt to pick a default.
+and gather the evidence its rule requires. A missing field is a judgment the
+sweep makes and records — the system does the work.
 
 Stop at the first of these that applies:
 
-- the evidence supports a value → plan the write;
+- the rule supports a fill → plan the write with its basis;
 - a person deliberately exempted it → leave it, no comment;
-- the evidence is insufficient or contradictory → mark it blocked with one
-  specific question;
 - the decision is a release commitment → escalate with the options.
 
 ## 5. Plan
@@ -193,18 +197,23 @@ Write the plan to the temporary directory, not into a checkout.
 ```bash
 # Snapshot route — no credentials; preconditions checked against the snapshot
 uv run scripts/apply.py --plan /tmp/lint-plan.json \
-  --scan-report /tmp/lint-scan.json --snapshot snapshot.json
+  --scan-report /tmp/lint-scan.json --snapshot snapshot.json \
+  --out /tmp/lint-review
 
 # Live route — token file present
-uv run scripts/apply.py --plan /tmp/lint-plan.json --scan-report /tmp/lint-scan.json
+uv run scripts/apply.py --plan /tmp/lint-plan.json \
+  --scan-report /tmp/lint-scan.json --out /tmp/lint-review
 ```
 
 Dry-run is the default mode; no flag writes to Jira. The executor validates the
 plan against the scan report it was built from (digest, finding correspondence,
-proposals), re-resolves the field mapping (live, or from the snapshot's field
-metadata), and checks every precondition — then reports `planned` instead of
-writing. `--snapshot` implies dry-run and cannot be combined with `--confirm`:
-a confirmed run must recheck and write against live Jira.
+proposals, batch membership), re-resolves the field mapping (live, or from the
+snapshot's field metadata), and checks every precondition — then reports
+`planned` instead of writing. `--snapshot` implies dry-run and cannot be
+combined with `--confirm`: a confirmed run must recheck and write against live
+Jira. `--out` writes the readable review tree (`01-lint/START-HERE.md` decision
+page plus `comments/<KEY>.md` — the exact comment body as Jira will render it,
+one file per issue) — the same layout `rhdh-bug-triage` uses.
 
 A `skipped` outcome means the issue or a field stopped matching the plan. Drop
 that issue from the next attempt. A blocked or escalated finding is not a write
@@ -246,12 +255,11 @@ permission failure while reading an issue. If any supported rule on an issue is
 stopped, the whole issue is skipped so the run never leaves a partial field
 batch. Other issues and unaffected rules continue.
 
-## 8. Escalations and blocked findings
+## 8. Human decisions
 
-Neither is written to the issue as a field change. Each one is carried in that
-issue's consolidated comment — the blocked finding with its one question, the
-escalated one with its options — and, when the issue had nothing to write,
-that comment is the only one posted. Group them by owner as well and send one
+An escalated finding (freeze and GA violations, expired waivers) is never
+written as a field change. It gets one terse line in that issue's receipt
+comment — `Needs a decision: <options>.` — and is grouped by owner in the run
 summary:
 
 ```text
@@ -261,10 +269,6 @@ RHIDP-1250 — 1.10.0 Feature Freeze (2026-04-28), priority Major
   1. move to 1.11.0          acli ... --fixVersion 1.11.0
   2. escalate to Critical    needs PM + Release Manager exception
   3. descope                 close with the matching resolution
-
-RHIDP-1252 — Story Points blocked
-  The issue has no acceptance criteria and one child spike still open.
-  Question: is the scope the provider change alone, or does it include migration?
 ```
 
 If there is no owner — unassigned and no reporter — the escalation goes to the
@@ -273,14 +277,14 @@ team lead named in the scope, not into the void.
 ## 9. Receipt
 
 Report the counts by outcome, every completed operation with before and after,
-every comment outcome (`created`, `unchanged`, `planned`), and the blocked and
-escalated items. The receipt is required for confirmed writes and contains the
+every comment outcome (`created`, `unchanged`, `planned`), and any human
+decisions. The receipt is required for confirmed writes and contains the
 run ID, plan hash, scan digest, Jira host, evidence, before and after values,
 comment ID, and comment visibility. Keep it: the next sweep and any guarded
 rollback depend on it.
 
 A sweep is not finished when the report is printed. It is finished when every
-finding has an outcome, every changed issue carries exactly one comment for that
-batch addressed to its assignee or reporter, every blocked finding names the
-one piece of evidence it needs, and the durable receipt and guarded revert plan
-have been written.
+finding in the batch has an outcome, every planned issue carries exactly one
+terse receipt comment, and the durable receipt and guarded revert plan have
+been written. The batch is small by design — finishing the batch is finishing
+the run; the next batch is the next run.
