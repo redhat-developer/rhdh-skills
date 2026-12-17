@@ -8,7 +8,7 @@ section; the first matching rule wins.
 | Condition | Decision | Reason |
 |-----------|----------|--------|
 | PR is draft | skip | Draft PR |
-| PR has conflicts, author is `renovate[bot]` | rebase | `@renovatebot rebase` |
+| PR has conflicts, author is `renovate[bot]` | rebase | Tick the rebase/retry checkbox |
 | PR has conflicts, author is `dependabot[bot]` | recreate | `@dependabot recreate` |
 | Same dependency from both bots | merge Renovate, close Dependabot | Renovate title includes `[security]`, preserving the reason in commit history |
 
@@ -46,17 +46,47 @@ ordinary version-update PRs to the mix.
 
 ### Addressing the bot
 
-Send the command to the app that opened the PR, and to the other one never:
-`@renovatebot rebase` on a Renovate PR, `@dependabot recreate` on a Dependabot
-PR. Read the author from the PR itself, not from the dependency or from a
-sibling PR — both apps raise the same updates routinely, and the one that just
-merged says nothing about the one in front of you. A command addressed to the
-wrong app accomplishes nothing and reports nothing: no rebase, no error, no
-signal, and the PR stays conflicted until a human notices.
+Dependabot reads comment commands; Renovate reads none. `@dependabot recreate`
+on a Dependabot PR works. There is no `@renovate rebase`: Renovate has never
+implemented comment commands, so the comment posts, the PR stays conflicted,
+and nothing reports that the request was ignored. The rebase/retry checkbox at
+the foot of the PR body and the `rebase` label are the only manual rebase
+triggers Renovate documents, and its own "will not automatically rebase"
+comment points at the checkbox. Renovate acts on a ticked checkbox on its next
+run of the repository — near-immediate for the hosted app, up to the cron
+interval when self-hosted.
 
-Put the command on its own line, after the justification, as the last
-instruction the bot reads — only the attribution trailer follows it. The reason
-is written for the person reading the thread; the command is written for the bot:
+The checkbox is a PR body edit. Renovate renders it as:
+
+```
+- [ ] <!-- rebase-check -->If you want to rebase/retry this PR, check this box
+```
+
+Tick it by flipping the marker and pushing the body back:
+
+```bash
+gh pr view <num> --repo <repo> --json body --jq .body \
+  | sed 's/- \[ \] <!-- rebase-check -->/- [x] <!-- rebase-check -->/' > /tmp/pr-<num>-body.md
+gh pr edit <num> --repo <repo> --body-file /tmp/pr-<num>-body.md
+```
+
+Confirm the substitution happened before pushing: when the body carries no
+unchecked checkbox — controls suppressed, or a body truncated past the footer —
+the `sed` is a no-op and re-posting the body requests nothing. Fall back to
+`gh pr edit <num> --repo <repo> --add-label rebase` (Renovate's default
+`rebaseLabel`); when that label does not exist in the repository either, flag
+the PR for a human rather than guessing another channel.
+
+Read the author from the PR itself, not from the dependency or from a sibling
+PR — both apps raise the same updates routinely, and the one that just merged
+says nothing about the one in front of you. A command addressed to the wrong
+app accomplishes nothing and reports nothing: no rebase, no error, no signal,
+and the PR stays conflicted until a human notices.
+
+For a Dependabot PR, put the command on its own line, after the justification,
+as the last instruction the bot reads — only the attribution trailer follows
+it. The reason is written for the person reading the thread; the command is
+written for the bot:
 
 ```
 go.mod conflicts after #4100 merged; this PR is approved and will merge once
