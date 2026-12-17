@@ -1,4 +1,6 @@
 # RHDH 2.x chart (redhat-developer-hub): app-config at the root appConfig key.
+# `dynamicPlugins.plugins` replaces the chart list wholesale (the chart default is
+# empty); `dynamicPlugins.includes` is separate and stays untouched.
 appConfig:
   auth:
     environment: development
@@ -6,3 +8,7 @@ appConfig:
       guest:
         dangerouslyAllowOutsideDevelopment: true
   signInPage: guest
+dynamicPlugins:
+  plugins:
+    - enabled: true
+      package: ref://backstage-plugin-auth-backend-module-guest-provider

@@ -46,6 +46,33 @@ def test_packages_len_prefers_total_items() -> None:
     assert VERIFY.packages_len("not-json") == 0
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        "integrity: sha256:9f401be3c1d2e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9",
+        "integrity: sha512-abc403def0123456789abcdef0123456789abcdef",
+        "downloaded 401 of 512 packages",
+    ],
+)
+def test_plugin_auth_ignores_digests_and_counts(line: str) -> None:
+    assert VERIFY.PLUGIN_AUTH_RE.search(line) is None
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "HTTP 401 Unauthorized",
+        "request failed with status code 403",
+        "status_code=401",
+        "npm error code E401",
+        "401 Forbidden",
+        "Error: Forbidden",
+    ],
+)
+def test_plugin_auth_matches_real_auth_failures(line: str) -> None:
+    assert VERIFY.PLUGIN_AUTH_RE.search(line)
+
+
 @pytest.mark.parametrize("flag", ["--help", "-h"])
 def test_help_prints_usage_and_exits_zero(flag: str) -> None:
     result = _run(flag)

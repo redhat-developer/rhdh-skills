@@ -16,8 +16,9 @@ description: >-
   "upgrade 1.10.3 to 1.10.4 RC", "1.9.8 to 1.9.9 then 1.10", "GA smoke test",
   or "SMOKE_TESTS helm and operator".
 compatibility: >-
-  oc, helm, python3, podman, skopeo, jq; a dedicated smoke kubeconfig (not
-  Konflux); an rhdh-plugin-catalog checkout with build/scripts/checkIndexRefsPullable.sh.
+  oc, helm, python3, podman, skopeo, jq, yq, umoci, opm; a dedicated smoke
+  kubeconfig (not Konflux); an rhdh-plugin-catalog checkout with
+  build/scripts/checkIndexRefsPullable.sh.
 ---
 
 # RHDH Helm and Operator smoke tests
@@ -50,8 +51,8 @@ This is not full QE, Prow e2e, local compose, or an operator-PR catalog test.
    cluster chains in the parent. Do not start them until step 2 has completed.
 6. Load `workflows/helm.md` in the Helm agent, `workflows/operator.md` in the
    Operator agent.
-7. After every install or upgrade: Guest (below), then verify (below), then a
-   live line (below).
+7. After every install or upgrade: Guest (below; on the CR at creation for
+   Operator), then verify (below), then a live line (below).
 
 | Load when | File |
 |---|---|
@@ -175,11 +176,21 @@ Operator: before the CR exists (below), not after it starts.
 (it pins GA image digests). Do not `oc create configmap` and do not use
 `extraAppConfig`.
 
+On 2.x, auth providers are dynamic plugins: `helm-values-guest-2x.yaml` also
+enables `ref://backstage-plugin-auth-backend-module-guest-provider`.
+`auth.providers.guest` alone does not register Guest, so sign-in shows none and
+verify reports Guest missing. `dynamicPlugins.plugins` replaces the chart list
+wholesale (the chart default is empty); `dynamicPlugins.includes` is separate.
+
 **Operator — ConfigMap and Backstage CR.** Create the `app-config-guest`
 ConfigMap **before** the CR and reference it at creation. Patching a running CR
 while its first pod starts races two backends on DB migrations
 (`relation "knex_migrations_lock" does not exist`). Patch only after
-`oc -n "${NS_OP}" rollout status deploy/redhat-developer-hub` succeeds.
+`oc -n "${NS_OP}" rollout status deploy/backstage-redhat-developer-hub` succeeds.
+
+2.x also needs the Guest plugin in the CR: create it as `v1alpha5` with
+`spec.application.dynamicPlugins` (inline plugins exist only in `v1alpha5`,
+`workflows/operator.md`). 1.x is unchanged — Guest is built in.
 
 ```bash
 oc -n "${NS_OP}" create configmap app-config-guest \
@@ -191,7 +202,11 @@ The CR spec then carries
 `application.appConfig.configMaps: [{name: app-config-guest}]` from the start
 (`workflows/operator.md`). Patching an existing CR instead:
 `{"spec":{"application":{"appConfig":{"configMaps":[{"name":"app-config-guest"}]}}}}`
-— after rollout, not during.
+— after rollout, not during. A later patch updates the
+`backstage-dynamic-plugins-<cr>` ConfigMap but does not roll the Deployment (no
+checksum annotation): run
+`oc -n "${NS_OP}" rollout restart deploy/backstage-redhat-developer-hub` and
+wait, or the plugin never installs.
 
 ## Verify
 
@@ -247,6 +262,10 @@ Failure: same sentence, then `FAILED` and the reason. Skip:
   `helm show values` before the first install.
 - 2.x defaults PostgreSQL to 18; an in-place `1.x` → `2.x` upgrade is skipped,
   not debugged.
+- 2.x Guest is a dynamic plugin (`ref://backstage-plugin-auth-backend-module-guest-provider`);
+  app-config alone leaves sign-in without Guest.
+- Patching a Backstage CR later does not roll its Deployment, so a new dynamic
+  plugin never installs. `oc rollout restart deploy/backstage-<cr>` after.
 - Helm Guest via `extraAppConfig` fights the chart-generated `appConfig`.
 - Helm `--reuse-values` keeps GA image digests on an RC upgrade.
 - Catalog UI warning `spec.backstage` additionalProperty `author` is not

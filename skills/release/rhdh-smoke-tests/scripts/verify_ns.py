@@ -20,7 +20,16 @@ from typing import Any
 
 BAD_POD_RE = re.compile(r"ImagePullBackOff|ErrImagePull|CrashLoopBackOff|OOMKilled")
 DEPLOY_RE = re.compile(r"redhat-developer-hub|backstage")
-PLUGIN_AUTH_RE = re.compile(r"401|403")
+# Real auth failures only. A bare "401"/"403" matches inside sha256/sha512 digests,
+# which made a healthy install look like an auth failure.
+PLUGIN_AUTH_RE = re.compile(
+    r"(?i)(?:"
+    r"\b(?:http|status|status[_-]?code|code|error|err)\b[^\n]{0,32}\b(?:401|403)\b"
+    r"|\b(?:401|403)\b[^\n]{0,32}\b(?:unauthorized|forbidden|denied)\b"
+    r"|\bE40[13]\b"
+    r"|\b(?:unauthorized|forbidden)\b"
+    r")"
+)
 HTTP_TIMEOUT = 30
 
 
