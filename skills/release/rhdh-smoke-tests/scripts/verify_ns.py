@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Verify an RHDH smoke-test namespace: pods, logs, Guest token, packages API.
+"""Verify an RHDH smoke-test namespace: pods, Guest token, packages API.
 
 Requires: oc. Python 3.9+ stdlib only. A current oc session (KUBECONFIG).
 The Guest JWT is held in memory for the packages request and is never printed.
+Guest and packages are retried until ok or ``--wait-seconds`` (default 600), so a
+still-starting pod reports "not ready after Ns" instead of a hard auth failure.
 """
 
 from __future__ import annotations
@@ -13,13 +15,14 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
 
 BAD_POD_RE = re.compile(r"ImagePullBackOff|ErrImagePull|CrashLoopBackOff|OOMKilled")
-DEPLOY_RE = re.compile(r"redhat-developer-hub|backstage")
+DEPLOY_RE = re.compile(r"developer-hub|backstage")
 # Real auth failures only. A bare "401"/"403" matches inside sha256/sha512 digests,
 # which made a healthy install look like an auth failure.
 PLUGIN_AUTH_RE = re.compile(
@@ -31,6 +34,11 @@ PLUGIN_AUTH_RE = re.compile(
     r")"
 )
 HTTP_TIMEOUT = 30
+POLL_SECONDS = 15
+# Failures that can still clear while the pod starts.
+RETRYABLE = frozenset({"no-guest-token", "packages-low", "pod-pending"})
+# A crashloop only gets worse; do not burn the whole wait.
+TERMINAL = frozenset({"bad-pod"})
 
 
 def log_err(msg: str) -> None:
@@ -68,6 +76,29 @@ def packages_len(data: Any) -> int:
     return 0
 
 
+def pod_pending(data: Any) -> list[str]:
+    """Pod names that are Pending or report an Unschedulable condition."""
+    names: list[str] = []
+    items = data.get("items") if isinstance(data, dict) else None
+    for pod in items or []:
+        if not isinstance(pod, dict):
+            continue
+        status = pod.get("status") or {}
+        conditions = status.get("conditions") or []
+        reasons = " ".join(str(c.get("reason") or "") for c in conditions if isinstance(c, dict))
+        if status.get("phase") == "Pending" or "Unschedulable" in reasons:
+            name = (pod.get("metadata") or {}).get("name") or "?"
+            names.append(str(name))
+    return names
+
+
+def should_retry(failures: list[str], elapsed: float, wait_seconds: int) -> bool:
+    """Retry only while something can still clear and time remains."""
+    if TERMINAL.intersection(failures):
+        return False
+    return elapsed < wait_seconds and bool(RETRYABLE.intersection(failures))
+
+
 def first_matching_line(text: str, pattern: re.Pattern[str]) -> str:
     for line in text.splitlines():
         if pattern.search(line):
@@ -100,6 +131,32 @@ def run_oc(oc: str, args: list[str], *, check: bool = False) -> subprocess.Compl
     return subprocess.run([oc, *args], check=check, text=True, capture_output=True)
 
 
+def guest_probe(url: str, min_packages: int) -> tuple[int, list[str]]:
+    """One Guest sign-in and packages attempt."""
+    refresh = parse_json(http_body(f"{url}/api/auth/guest/refresh", method="POST"))
+    token = guest_token(refresh)
+    if not token:
+        return 0, ["no-guest-token"]
+    pack_json = parse_json(http_body(f"{url}/api/extensions/packages", token=token))
+    packages = packages_len(pack_json)
+    if packages < min_packages:
+        return packages, ["packages-low"]
+    return packages, []
+
+
+def fetch_logs(oc: str, ns: str, deploy: str) -> tuple[str, bool]:
+    """Return (log text, auth failure) from install-dynamic-plugins."""
+    plugin_log = run_oc(
+        oc,
+        ["-n", ns, "logs", f"deploy/{deploy}", "-c", "install-dynamic-plugins", "--tail=200"],
+    )
+    text = plugin_log.stdout or ""
+    if text:
+        return text, bool(PLUGIN_AUTH_RE.search(text))
+    all_logs = run_oc(oc, ["-n", ns, "logs", f"deploy/{deploy}", "--all-containers", "--tail=50"])
+    return all_logs.stdout or "", False
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
@@ -114,6 +171,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=int,
         default=1,
         help="packages totalItems (or items length) must be >= N (default: 1)",
+    )
+    parser.add_argument(
+        "--wait-seconds",
+        type=int,
+        default=600,
+        help="retry Guest/packages/pending pods for up to N seconds (default: 600)",
+    )
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="print container log tails even when the check passes",
     )
     parser.add_argument(
         "--json",
@@ -197,32 +265,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     deploy = first_matching_line(deploys.stdout or "", DEPLOY_RE)
     if not deploy:
-        log_err(f"no redhat-developer-hub/backstage Deployment in {ns}")
+        log_err(f"no developer-hub/backstage Deployment in {ns}")
         failures.append("no-deploy")
-    else:
-        plugin_log = run_oc(
-            oc,
-            ["-n", ns, "logs", f"deploy/{deploy}", "-c", "install-dynamic-plugins", "--tail=200"],
-        )
-        plugin_text = plugin_log.stdout or ""
-        if plugin_text:
-            print(plugin_text, file=sys.stderr, end="" if plugin_text.endswith("\n") else "\n")
-            if PLUGIN_AUTH_RE.search(plugin_text):
-                log_err("401/403 in install-dynamic-plugins logs")
-                failures.append("plugin-auth")
-        else:
-            all_logs = run_oc(
-                oc,
-                ["-n", ns, "logs", f"deploy/{deploy}", "--all-containers", "--tail=50"],
-            )
-            if all_logs.stdout:
-                print(all_logs.stdout, file=sys.stderr, end="")
-        backend = run_oc(
-            oc,
-            ["-n", ns, "logs", f"deploy/{deploy}", "-c", "backstage-backend", "--tail=50"],
-        )
-        if backend.stdout:
-            print(backend.stdout, file=sys.stderr, end="")
 
     if not rhdh_url:
         routes = run_oc(
@@ -236,18 +280,42 @@ def main(argv: list[str] | None = None) -> int:
     if not rhdh_url:
         log_err("no Route host and --url not set")
         failures.append("no-url")
-    else:
-        refresh = parse_json(http_body(f"{rhdh_url}/api/auth/guest/refresh", method="POST"))
-        token = guest_token(refresh)
-        if not token:
-            log_err("Guest refresh returned no token (Guest may be off)")
-            failures.append("no-guest-token")
-        else:
-            pack_json = parse_json(http_body(f"{rhdh_url}/api/extensions/packages", token=token))
-            packages = packages_len(pack_json)
-            if packages < args.min_packages:
-                log_err(f"Total items {packages} < {args.min_packages}")
-                failures.append("packages-low")
+
+    start = time.monotonic()
+    readiness: list[str] = []
+    while not TERMINAL.intersection(failures):
+        readiness = []
+        pod_json = parse_json(run_oc(oc, ["-n", ns, "get", "pods", "-o", "json"]).stdout or "")
+        pending = pod_pending(pod_json)
+        if pending:
+            log_err(f"Pending/Unschedulable pods in {ns}: {' '.join(pending)}")
+            readiness.append("pod-pending")
+        if rhdh_url:
+            packages, guest_failures = guest_probe(rhdh_url, args.min_packages)
+            readiness.extend(guest_failures)
+        elapsed = time.monotonic() - start
+        if not should_retry(readiness, elapsed, args.wait_seconds):
+            break
+        log_err(f"not ready ({' '.join(readiness)}); retrying in {POLL_SECONDS}s")
+        time.sleep(POLL_SECONDS)
+
+    if readiness:
+        log_err(f"not ready after {int(time.monotonic() - start)}s: {' '.join(readiness)}")
+        failures.extend(readiness)
+
+    if deploy:
+        plugin_text, auth_failed = fetch_logs(oc, ns, deploy)
+        if auth_failed:
+            log_err("401/403 in install-dynamic-plugins logs")
+            failures.append("plugin-auth")
+        backend = run_oc(
+            oc,
+            ["-n", ns, "logs", f"deploy/{deploy}", "-c", "backstage-backend", "--tail=50"],
+        )
+        if args.verbose or failures or auth_failed:
+            for text in (plugin_text, backend.stdout or ""):
+                if text:
+                    print(text, file=sys.stderr, end="" if text.endswith("\n") else "\n")
 
     emit_result(
         as_json=args.as_json,
