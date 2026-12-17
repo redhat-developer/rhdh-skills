@@ -3,12 +3,14 @@ name: rhdh-smoke-tests
 description: >-
   Walks RHDH smoke tests: inspect plugin-catalog-index OCI refs first, then Helm
   and Operator in parallel (one namespace each): install the previous GA, upgrade
-  to this RC, then if this stream is not the newest, upgrade to the latest GA of
-  the next minor. Sets Helm global.clusterRouterBase on every helm command (never
-  --reuse-values). Prompts for an OpenShift console URL and oauth/token/display
-  when oc is not logged in. Enables Guest via Helm upstream.backstage.appConfig
+  to this RC, then if this stream is not the newest, upgrade to the next
+  stream's latest GA (skipped across 1.x → 2.x). Picks the Helm chart layout
+  by stream major (1.x global.clusterRouterBase + upstream.backstage.appConfig,
+  2.x openshift.clusterRouterBase + root appConfig) and sets it on every helm
+  command (never --reuse-values). Prompts for an OpenShift console URL and oauth
+  token when oc is not logged in. Enables Guest via Helm appConfig
   or an Operator ConfigMap, then verifies pods, Guest sign-in, and extensions
-  packages totalItems. Use for "run the helm smoke tests", "operator RC smoke",
+  totalItems. Use for "run the helm smoke tests", "operator RC smoke",
   "parallel helm and operator smoke", "catalog-index smoke", "plugin-catalog-index
   pull", "inspect catalog OCI refs", "clusterRouterBase", "console URL login",
   "upgrade 1.10.3 to 1.10.4 RC", "1.9.8 to 1.9.9 then 1.10", "GA smoke test",
@@ -30,10 +32,11 @@ This is not full QE, Prow e2e, local compose, or an operator-PR catalog test.
 ## Route
 
 1. Collect tags. Stop if tags are missing — do not invent CI tags. Require
-   `INDEX_IMAGE` or derive
-   `registry.access.redhat.com/rhdh/plugin-catalog-index:${RC_VER}`. Require
    `CATALOG_REPO` (rhdh-plugin-catalog checkout that contains
-   `build/scripts/checkIndexRefsPullable.sh`).
+   `build/scripts/checkIndexRefsPullable.sh`) and `INDEX_IMAGE` from the RC
+   announcement (Quay `x.y-N` tag or `@sha256:…` digest). Only a **GA** run uses
+   `registry.access.redhat.com/rhdh/plugin-catalog-index:${RC_VER}`; an RC tag
+   usually does not exist there.
 2. Catalog-index OCI check **first**, before any Helm install/upgrade or
    Operator CSV work. Load `workflows/catalog-index.md`. That agent gets
    `CATALOG_REPO` and `INDEX_IMAGE` only (no kubeconfig). Wait until it
@@ -56,7 +59,8 @@ This is not full QE, Prow e2e, local compose, or an operator-PR catalog test.
 | Helm chain | `workflows/helm.md` |
 | Operator chain | `workflows/operator.md` |
 | Guest fragment | `assets/app-config-guest.yaml` |
-| Helm Guest overlay | `assets/helm-values-guest.yaml` |
+| Helm Guest overlay (1.x) | `assets/helm-values-guest.yaml` |
+| Helm Guest overlay (2.x) | `assets/helm-values-guest-2x.yaml` |
 | Console URL → router / API | `scripts/cluster_from_console.py` |
 
 `SKILL_DIR` is the directory that contains this `SKILL.md`. The catalog script
@@ -95,25 +99,36 @@ Three checks, one Helm release / one Backstage CR:
 
 1. **Install previous GA** — published chart or OperatorHub `fast`. Verify.
 2. **Upgrade to this RC** — Quay `*-CI` chart or IIB. Verify.
-3. **Higher-stream** — only when this RC is **not** already the newest stream:
-   upgrade to the **latest published GA of the next minor** (for example `1.10.z`,
-   not a skip to 2.0). Verify.
+3. **Higher-stream** — only when this RC is **not** already the newest stream
+   **and** the next stream stays in the same major: upgrade to the **latest
+   published GA of the next stream**. Verify. Never exercise `1.x` → `2.x`: the
+   2.x chart needs migrated values and its PostgreSQL 18 default breaks an
+   in-place upgrade.
 
 Examples:
 
-- Testing **1.10.4 RC** (newest stream): install `1.10.3` GA, upgrade to `1.10.4`
-  RC. Skip step 3.
-- Testing **1.9.9 RC** (older stream): install `1.9.8` GA, upgrade to `1.9.9` RC,
-  then upgrade to latest `1.10.z` GA.
+- Testing **1.10.4 RC**: install `1.10.3` GA, upgrade to `1.10.4` RC. Skip step 3
+  — the next stream is `2.1`, a new major.
+- Testing **1.9.9 RC**: install `1.9.8` GA, upgrade to `1.9.9` RC, then upgrade
+  to the latest `1.10.z` GA (same major).
+- Testing a **2.1.1 RC** (newest stream): install the previous `2.1` GA
+  (`2.1.0`), upgrade to the RC. Skip step 3.
+
+The chart layout follows the stream major. `1.10.x` and older use the 1.x
+`backstage` chart; `2.x` uses the `redhat-developer-hub` chart.
 
 Leave the namespace in place after the chain so it can be inspected.
 
-Operator OLM Subscription is cluster-wide (`rhdh-operator`). Helm and Operator
-chains can share a cluster; do not run two Operator CSV targets at once.
+Operator OLM Subscription is cluster-wide (`rhdh-operator`) and its CSV is
+copied into every namespace. Helm and Operator chains can share a cluster; do
+not run two Operator CSV targets at once. One cluster per stream: remove the
+other stream's Subscription/CSV/CatalogSources first (mixed `1.10` deployments
+and a `2.1` operator break both chains). Never use `rhdh` as a chain namespace —
+the IIB lives there and CatalogSources point at it.
 
 Each cluster subagent gets absolute `SKILL_DIR`, `KUBECONFIG`, tags, namespace, and
-(Helm only) `CLUSTER_ROUTER_BASE`. The catalog agent gets `CATALOG_REPO` and
-`INDEX_IMAGE` only.
+(Helm only) `CLUSTER_ROUTER_BASE` with the `ROUTER_KEY` / `GUEST_VALUES` layout
+pair. The catalog agent gets `CATALOG_REPO` and `INDEX_IMAGE` only.
 
 ## Shared setup
 
@@ -126,35 +141,57 @@ PREV_GA=1.10.3
 RC_CHART=1.10-NNN-CI
 RC_VER=1.10.4
 STREAM=1.10
-NEXT_GA=            # e.g. 1.10.3 when testing 1.9.9; omit if this stream is newest
-NEXT_STREAM=        # e.g. 1.10 when testing 1.9
-NS_HELM=rhdh-${STREAM}-helm
-NS_OP=rhdh-${STREAM}-op
+STREAM_SLUG=${STREAM//./-}         # namespaces cannot contain dots
+NEXT_GA=            # e.g. 1.10.3 when testing 1.9.9; omit when newest or new major
+NEXT_STREAM=        # e.g. 1.10 when testing 1.9; 2.1 when testing 1.10 (skipped)
+NS_HELM=rhdh-${STREAM_SLUG}-helm
+NS_OP=rhdh-${STREAM_SLUG}-op
 CLUSTER_ROUTER_BASE=apps.example.cluster
 CATALOG_REPO=/path/to/rhdh-plugin-catalog
-INDEX_IMAGE=registry.access.redhat.com/rhdh/plugin-catalog-index:${RC_VER}
+
+# RC: Quay index from the announcement (GA only: registry.access.redhat.com/…:${RC_VER})
+INDEX_IMAGE=quay.io/rhdh/plugin-catalog-index:1.10-170
+
+# Helm chart layout follows the stream major: 1.x backstage chart, 2.x new chart
+if [ "${RC_VER%%.*}" -ge 2 ]; then
+  ROUTER_KEY=openshift.clusterRouterBase
+  GUEST_VALUES="${SKILL_DIR}/assets/helm-values-guest-2x.yaml"
+else
+  ROUTER_KEY=global.clusterRouterBase
+  GUEST_VALUES="${SKILL_DIR}/assets/helm-values-guest.yaml"
+fi
 ```
 
 ## Guest enablement
 
-Guest is off by default. Apply after every install or upgrade, before verify.
+Guest is off by default. Helm: on every install or upgrade, before verify.
+Operator: before the CR exists (below), not after it starts.
 
-**Helm — `upstream.backstage.appConfig`.** Pass
-`"${SKILL_DIR}/assets/helm-values-guest.yaml"` and
-`--set global.clusterRouterBase="${CLUSTER_ROUTER_BASE}"` on the install and
-every `helm upgrade`. Do not use `--reuse-values` (it pins GA image digests).
-Do not `oc create configmap` and do not use `extraAppConfig`.
+**Helm — chart `appConfig`.** Pass `-f "${GUEST_VALUES}"` and
+`--set "${ROUTER_KEY}=${CLUSTER_ROUTER_BASE}"` on the install and every
+`helm upgrade`. `${ROUTER_KEY}` / `${GUEST_VALUES}` follow the chart layout:
+1.x `global.clusterRouterBase` + `upstream.backstage.appConfig`, 2.x
+`openshift.clusterRouterBase` + root `appConfig`. Do not use `--reuse-values`
+(it pins GA image digests). Do not `oc create configmap` and do not use
+`extraAppConfig`.
 
-**Operator — ConfigMap + Backstage CR.** Apply once; it survives CSV upgrades.
+**Operator — ConfigMap and Backstage CR.** Create the `app-config-guest`
+ConfigMap **before** the CR and reference it at creation. Patching a running CR
+while its first pod starts races two backends on DB migrations
+(`relation "knex_migrations_lock" does not exist`). Patch only after
+`oc -n "${NS_OP}" rollout status deploy/redhat-developer-hub` succeeds.
 
 ```bash
 oc -n "${NS_OP}" create configmap app-config-guest \
   --from-file=app-config-guest.yaml="${SKILL_DIR}/assets/app-config-guest.yaml" \
   --dry-run=client -o yaml | oc apply -f -
-CR_NAME=$(oc -n "${NS_OP}" get backstage -o jsonpath='{.items[0].metadata.name}')
-oc -n "${NS_OP}" patch backstage "${CR_NAME}" --type merge -p \
-  '{"spec":{"application":{"appConfig":{"configMaps":[{"name":"app-config-guest"}]}}}}'
 ```
+
+The CR spec then carries
+`application.appConfig.configMaps: [{name: app-config-guest}]` from the start
+(`workflows/operator.md`). Patching an existing CR instead:
+`{"spec":{"application":{"appConfig":{"configMaps":[{"name":"app-config-guest"}]}}}}`
+— after rollout, not during.
 
 ## Verify
 
@@ -177,20 +214,39 @@ expect a passing table unless the script was run with `--debug` (passing table
 precedes failures in that mode). After each install or upgrade + verify, print
 one line (prefix `Helm:` or `Operator:`). Use real tags.
 
-- `Catalog: inspected N unique refs from plugin-catalog-index:1.10.4`
+- `Catalog: inspected N unique refs from plugin-catalog-index:1.10-170`
 - `Helm: deployed older version 1.10.3`
 - `Helm: deployed latest CI version 1.10.4 RC`
-- `Helm: deployed next-minor GA 1.10.3`
+- `Helm: deployed higher-stream GA 1.10.3`
 - Same shapes with `Operator:` (CSV/channel when that is what was installed)
 
 Failure: same sentence, then `FAILED` and the reason. Skip:
-`Helm: skipped next-minor (this stream is newest)`.
+`Helm: skipped higher-stream (this stream is newest)` or
+`Helm: skipped higher-stream (1.x → 2.x not exercised)`.
 
 ## Gotchas
 
 - Empty Operator CatalogSource: wait for a new IIB; do not proceed.
 - GA images must be `registry.redhat.io/rhdh/…`. Quay `*-CI` after a "GA" step
   means the install is still on RC tags.
+- Run `helm repo update` before any version lookup: a stale local index listed a
+  newer GA than the one you meant to install.
+- An RC tag usually does not exist on `registry.access.redhat.com`; use the
+  Quay ref from the announcement.
+- arm64 host: the external catalog script runs a bare `podman pull` and the index
+  is linux/amd64 only. Put a temporary `podman` shim first on PATH that adds
+  `--arch amd64` to `podman pull` and passes everything else through. The image
+  is unpacked, never executed. Do not edit the script.
+- Mixed streams on one cluster break both chains (the operator is AllNamespaces
+  and copies its CSV everywhere). Remove the other stream's Subscription, CSV,
+  and CatalogSources first.
+- `rhdh` is the IIB namespace that CatalogSources point at; deleting it breaks
+  them. Never use it as a chain namespace.
+- The 2.x chart silently ignores `global.*` and `upstream.*` keys, so a 2.x
+  install given 1.x values routes on `apps.example.com`. Confirm the layout with
+  `helm show values` before the first install.
+- 2.x defaults PostgreSQL to 18; an in-place `1.x` → `2.x` upgrade is skipped,
+  not debugged.
 - Helm Guest via `extraAppConfig` fights the chart-generated `appConfig`.
 - Helm `--reuse-values` keeps GA image digests on an RC upgrade.
 - Catalog UI warning `spec.backstage` additionalProperty `author` is not
@@ -204,19 +260,20 @@ Failure: same sentence, then `FAILED` and the reason. Skip:
 
 After catalog and both cluster agents finish, print this table (Status first,
 fixed-width column). **Seven** rows; catalog is **row 1**. Higher-stream stays
-`⚠️ skip` when this stream is newest. Do not drop a row. Substitute real
-versions. Failed: `❌ fail` and put the reason after the test name in column two.
+`⚠️ skip` when this stream is newest or the next stream crosses a major, with
+that reason after the test name. Do not drop a row. Substitute real versions.
+Failed: `❌ fail` and put the reason after the test name in column two.
 
 ```
 | Status     | Smoke Test |
 |:-----------|:-----------|
-| ✅ pass | Inspect catalog-index OCI refs registry.access.redhat.com/rhdh/plugin-catalog-index:1.10.4 |
+| ✅ pass | Inspect catalog-index OCI refs quay.io/rhdh/plugin-catalog-index:1.10-170 |
 | ✅ pass | Install Helm Previous GA 1.10.3 |
 | ✅ pass | Upgrade Helm RC 1.10-170-CI |
-| ⚠️ skip | Upgrade Helm higher-stream |
+| ⚠️ skip | Upgrade Helm higher-stream (1.x → 2.x not exercised) |
 | ✅ pass | Install Operator Previous GA 1.10.3 |
 | ✅ pass | Install Operator RC v1.10.4 |
-| ⚠️ skip | Upgrade Operator higher-stream |
+| ⚠️ skip | Upgrade Operator higher-stream (1.x → 2.x not exercised) |
 ```
 
 If Markdown collapses padding, use HTML `<colgroup><col style="width:11em"><col></colgroup>`.

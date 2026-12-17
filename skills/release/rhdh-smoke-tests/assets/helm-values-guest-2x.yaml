@@ -1,0 +1,8 @@
+# RHDH 2.x chart (redhat-developer-hub): app-config at the root appConfig key.
+appConfig:
+  auth:
+    environment: development
+    providers:
+      guest:
+        dangerouslyAllowOutsideDevelopment: true
+  signInPage: guest
