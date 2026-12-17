@@ -35,9 +35,7 @@ def _run(*args: str, check: bool = False) -> subprocess.CompletedProcess[str]:
     )
 
 
-def _run_env(
-    env: dict[str, str], *args: str
-) -> subprocess.CompletedProcess[str]:
+def _run_env(env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
     """Run the script with an overridden environment (stub skopeo on PATH)."""
     if not shutil.which("jq"):
         pytest.skip("jq is required")
@@ -89,9 +87,7 @@ def _write_lagged_data(tmp_path: Path) -> Path:
     """Allow-list that dead-ends at 0.4 while the registry has 0.4.1."""
     data = {
         "trusted_tasks": {
-            "oci://quay.io/konflux-ci/tekton-catalog/task-lagged:0.4": [
-                {"ref": OLD_DIGEST}
-            ]
+            "oci://quay.io/konflux-ci/tekton-catalog/task-lagged:0.4": [{"ref": OLD_DIGEST}]
         }
     }
     path = tmp_path / "lagged-trusted.json"
@@ -102,9 +98,7 @@ def _write_lagged_data(tmp_path: Path) -> Path:
 def _write_pin_yaml(tmp_path: Path, ref: str) -> Path:
     yaml_path = tmp_path / "pin.yaml"
     yaml_path.write_text(
-        "spec:\n tasks:\n - taskRef:\n params:\n"
-        " - name: bundle\n"
-        f"          value: {ref}\n",
+        f"spec:\n tasks:\n - taskRef:\n params:\n - name: bundle\n          value: {ref}\n",
         encoding="utf-8",
     )
     return yaml_path
