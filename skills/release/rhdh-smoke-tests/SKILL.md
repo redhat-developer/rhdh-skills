@@ -16,9 +16,9 @@ description: >-
   "upgrade 1.10.3 to 1.10.4 RC", "1.9.8 to 1.9.9 then 1.10", "GA smoke test",
   or "SMOKE_TESTS helm and operator".
 compatibility: >-
-  oc, helm, python3, podman, skopeo, jq, yq, umoci, opm; a dedicated smoke
-  kubeconfig (not Konflux); an rhdh-plugin-catalog checkout with
-  build/scripts/checkIndexRefsPullable.sh.
+  oc, helm, python3, podman, skopeo, jq, yq, umoci, opm, timeout (GNU coreutils
+  on macOS); a dedicated smoke kubeconfig (not Konflux); an rhdh-plugin-catalog
+  checkout with build/scripts/checkIndexRefsPullable.sh.
 ---
 
 # RHDH Helm and Operator smoke tests
@@ -34,10 +34,10 @@ This is not full QE, Prow e2e, local compose, or an operator-PR catalog test.
 
 1. Collect tags. Stop if tags are missing — do not invent CI tags. Require
    `CATALOG_REPO` (rhdh-plugin-catalog checkout that contains
-   `build/scripts/checkIndexRefsPullable.sh`) and `INDEX_IMAGE` from the RC
-   announcement (Quay `x.y-N` tag or `@sha256:…` digest). Only a **GA** run uses
-   `registry.access.redhat.com/rhdh/plugin-catalog-index:${RC_VER}`; an RC tag
-   usually does not exist there.
+   `build/scripts/checkIndexRefsPullable.sh`) and `INDEX_IMAGE` as the **tag**
+   form from the RC announcement (`quay.io/rhdh/plugin-catalog-index:<x.y-N>`).
+   The announced digest is for comparison only. Only a **GA** run uses
+   `registry.access.redhat.com/rhdh/plugin-catalog-index:${RC_VER}`.
 2. Catalog-index OCI check **first**, before any Helm install/upgrade or
    Operator CSV work. Load `workflows/catalog-index.md`. That agent gets
    `CATALOG_REPO` and `INDEX_IMAGE` only (no kubeconfig). Wait until it
@@ -150,7 +150,7 @@ NS_OP=rhdh-${STREAM_SLUG}-op
 CLUSTER_ROUTER_BASE=apps.example.cluster
 CATALOG_REPO=/path/to/rhdh-plugin-catalog
 
-# RC: Quay index from the announcement (GA only: registry.access.redhat.com/…:${RC_VER})
+# RC tag form from the announcement (GA only: registry.access.redhat.com/…:${RC_VER})
 INDEX_IMAGE=quay.io/rhdh/plugin-catalog-index:1.10-170
 
 # Helm chart layout follows the stream major: 1.x backstage chart, 2.x new chart
@@ -248,10 +248,10 @@ Failure: same sentence, then `FAILED` and the reason. Skip:
   newer GA than the one you meant to install.
 - An RC tag usually does not exist on `registry.access.redhat.com`; use the
   Quay ref from the announcement.
-- arm64 host: the external catalog script runs a bare `podman pull` and the index
-  is linux/amd64 only. Put a temporary `podman` shim first on PATH that adds
-  `--arch amd64` to `podman pull` and passes everything else through. The image
-  is unpacked, never executed. Do not edit the script.
+- arm64 host: skopeo needs `--override-arch amd64 --override-os linux`, and the
+  external catalog script needs GNU `timeout` plus a temporary `podman` shim
+  that adds `--arch amd64` to `podman pull` (the index is linux/amd64 only;
+  unpacked, never executed). Do not edit the script.
 - Mixed streams on one cluster break both chains (the operator is AllNamespaces
   and copies its CSV everywhere). Remove the other stream's Subscription, CSV,
   and CatalogSources first.
