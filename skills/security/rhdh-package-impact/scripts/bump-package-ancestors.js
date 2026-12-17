@@ -900,6 +900,14 @@ async function main() {
           parentError = yarnFailureMessage(error);
         }
         if (parentError) {
+          // yarn may have rewritten lockfile/manifests before failing; undo
+          // this attempt. Otherwise parentBumpsRan stays false and the final
+          // incomplete revert never runs, leaving dirty pins behind.
+          await restoreParentCollateral({
+            lockPath,
+            lockfileContent: lockBeforeParent,
+            manifestSnapshot: manifestsBeforeParent,
+          });
           attempts.push({
             type: 'parent',
             depth,

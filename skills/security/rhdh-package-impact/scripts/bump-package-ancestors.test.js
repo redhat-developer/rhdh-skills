@@ -279,7 +279,7 @@ describe('parent collateral snapshot / restore', () => {
     assert.ok(!paths.some(p => p.includes('node_modules')));
   });
 
-  it('restores yarn.lock and plugin package.json after incomplete parent collateral', async () => {
+  it('restores yarn.lock and plugin package.json after a failed or incomplete parent attempt', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ancestor-revert-'));
     const pluginDir = join(
       root,
