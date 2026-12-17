@@ -7,7 +7,9 @@ const scripts = resolve(dirname(fileURLToPath(import.meta.url)), '../scripts');
 const { advisoriesStillOpen } = await import(
   resolve(scripts, 'cve-version-status.js')
 );
-const { formatBumpPrBody } = await import(resolve(scripts, 'format-bump-pr.js'));
+const { ancestorManifestSummaryNotes, formatBumpPrBody } = await import(
+  resolve(scripts, 'format-bump-pr.js')
+);
 
 function makeSemver() {
   const coerce = v => {
@@ -177,6 +179,44 @@ describe('format-bump-pr Partial leftovers', () => {
     assert.match(
       partial,
       /\| lodash \| 4\.17\.21 \| 4\.17\.21, 4\.17\.23 \| 4\.17\.21 \| - \|/,
+    );
+  });
+});
+
+describe('ancestorManifestSummaryNotes', () => {
+  it('surfaces ancestor-driven package.json edits with parent names', () => {
+    const notes = ancestorManifestSummaryNotes([
+      {
+        package: 'qs',
+        ancestorAuto: true,
+        ancestorManifestPathsChanged: [
+          'plugins/dynamic-plugins-info-backend/package.json',
+          'plugins/scalprum-backend/package.json',
+        ],
+        ancestorAttemptedParents: ['body-parser', 'express'],
+      },
+      {
+        package: 'lodash',
+        ancestorAuto: false,
+        ancestorManifestPathsChanged: ['package.json'],
+      },
+    ]);
+    assert.deepEqual(notes, [
+      '- Ancestor bump for `qs` edited 2 package.jsons (parents: body-parser, express).',
+    ]);
+  });
+
+  it('returns no notes when ancestor bumps left manifests alone', () => {
+    assert.deepEqual(
+      ancestorManifestSummaryNotes([
+        {
+          package: 'qs',
+          ancestorAuto: true,
+          ancestorManifestPathsChanged: [],
+          ancestorAttemptedParents: ['express'],
+        },
+      ]),
+      [],
     );
   });
 });

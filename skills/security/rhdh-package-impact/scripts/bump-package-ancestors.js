@@ -18,8 +18,9 @@
 import { execFile as execFileCb } from 'child_process';
 import { createRequire } from 'module';
 import { existsSync } from 'fs';
-import { readFile, writeFile } from 'fs/promises';
+import { readdir, readFile, writeFile } from 'fs/promises';
 import { resolve as resolvePath } from 'path';
+import { fileURLToPath } from 'url';
 import { promisify } from 'util';
 
 import { isSkippedBumpPackage } from './bump-skip.js';
@@ -34,9 +35,17 @@ import {
 
 const execFile = promisify(execFileCb);
 const NPM_PKG_RE = /((?:@[^/\s]+\/)?[^\s@[]+)@npm:/;
+const MANIFEST_WALK_SKIP = new Set([
+  'node_modules',
+  '.git',
+  'dist',
+  'dist-dynamic',
+  'coverage',
+  '.yarn',
+]);
 
 function usage() {
-  console.error('Usage: bump-package-ancestors.js [options] <workspace> <package>\n\nAdvanced: leftover parent-chain bumps after yarn up -R.\n\nAllowlisted leftovers (see ancestor-allowlist.js) are invoked automatically\nfrom bump-workspace-packages.js when yarn up -R leaves a CVE leftover. Do\nnot run this script for other packages unless the user explicitly asks.\n\nWalks the ancestor chain from yarn why -R when yarn up -R leaves a leftover\nheld by a parent (a second resolved line, or a single unpatched pin).\nSuccess is CVE leftover gone (Dependabot ranges); more than one patched\nresolved line is OK. Reverts lockfile collateral when parent bumps do not\nclear the leftover. Parent and target yarn up -R calls use bare\npackage names (Yarn forbids ranges with -R). Known no-major-bump packages\n(currently http-proxy-middleware) are re-pinned if they major-jump.\n\nFor simple yarn up -R with a CVE summary table, use bump-workspace-packages.js.\n\nComplex cases (e.g. fast-xml-parser dual-major lines, yarn set resolution)\nare out of scope — handle those manually.\n\nOptions:\n  --repo-root <path>     Local checkout (plugins monorepo or rhdh core)\n  --repo <owner/name>    GitHub repo for Dependabot leftover ranges (default: auto-detect)\n  --alerts-json <file>   Snapshot of GitHub Dependabot alert objects (no token)\n  --max-parents <number> Max parent packages to try per depth tier (default: 8)\n  --max-depth <number>   Max ancestor depth from target (default: 2)\n  --fast                 Shorthand for --max-depth 1 --max-parents 4\n  --dedupe               Force yarn dedupe after install (overrides core default)\n  --no-dedupe            Skip yarn dedupe after install (overrides plugins default)\n  --json                 Print machine-readable result\n  --dry-run              Analyze and print planned updates, but do not run yarn up\n  -h, --help             Show this help\n\nExamples:\n  node bump-package-ancestors.js homepage js-cookie --json\n  node bump-package-ancestors.js --repo-root /path/to/plugins-repo boost uuid --fast\n');
+  console.error('Usage: bump-package-ancestors.js [options] <workspace> <package>\n\nAdvanced: leftover parent-chain bumps after yarn up -R.\n\nAllowlisted leftovers (see ancestor-allowlist.js) are invoked automatically\nfrom bump-workspace-packages.js when yarn up -R leaves a CVE leftover. Do\nnot run this script for other packages unless the user explicitly asks.\n\nSelects parents that declare a dependency on the leftover (from the\nlockfile), not every package above it in yarn why -R (consumers such as\nsupertest→superagent→qs are excluded). Success is CVE leftover gone\n(Dependabot ranges); more than one patched resolved line is OK. Reverts\nyarn.lock and package.json collateral when parent bumps do not clear the\nleftover. Parent bumps that introduce a new major for the parent itself are\nskipped and rolled back. Parent and target yarn up -R calls use bare\npackage names (Yarn forbids ranges with -R). Known no-major-bump packages\n(currently http-proxy-middleware) are re-pinned if they major-jump.\n\nFor simple yarn up -R with a CVE summary table, use bump-workspace-packages.js.\n\nComplex cases (e.g. fast-xml-parser dual-major lines, yarn set resolution)\nare out of scope — handle those manually.\n\nOptions:\n  --repo-root <path>     Local checkout (plugins monorepo or rhdh core)\n  --repo <owner/name>    GitHub repo for Dependabot leftover ranges (default: auto-detect)\n  --alerts-json <file>   Snapshot of GitHub Dependabot alert objects (no token)\n  --max-parents <number> Max parent packages to try per depth tier (default: 8)\n  --max-depth <number>   Max ancestor depth from target (default: 2)\n  --fast                 Shorthand for --max-depth 1 --max-parents 4\n  --dedupe               Force yarn dedupe after install (overrides core default)\n  --no-dedupe            Skip yarn dedupe after install (overrides plugins default)\n  --json                 Print machine-readable result\n  --dry-run              Analyze and print planned updates, but do not run yarn up\n  -h, --help             Show this help\n\nExamples:\n  node bump-package-ancestors.js homepage js-cookie --json\n  node bump-package-ancestors.js --repo-root /path/to/plugins-repo boost uuid --fast\n');
 }
 
 function parseArgs(argv) {
@@ -242,7 +251,11 @@ function rankParentsByLeftoverHold({
   });
 }
 
-function findLockfileParents(lockfileText, packageName) {
+/**
+ * Packages whose lockfile entries declare a dependency on packageName.
+ * These are the only safe parent-bump candidates (not yarn-why consumers).
+ */
+export function findLockfileParents(lockfileText, packageName) {
   const parents = new Set();
   const escapedDep = packageName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const depLineRe = new RegExp(('^    ' + escapedDep + ': "npm:[^"]+"'), 'm');
@@ -327,7 +340,12 @@ function parseTreeDepth(line) {
   return Math.floor(match[1].length / 3);
 }
 
-function findParentsByDepth(whyOutput, packageName) {
+/**
+ * yarn why -R ancestors keyed by distance from the leftover package.
+ * Prefer findLockfileParents for bump candidates — why trees include
+ * consumers that do not declare the leftover (e.g. supertest above qs).
+ */
+export function findParentsByDepth(whyOutput, packageName) {
   const trees = parseWhyRootTrees(whyOutput);
   const byDepth = new Map();
   const targetMarker = ('' + packageName + '@npm:');
@@ -364,6 +382,27 @@ function findParentsByDepth(whyOutput, packageName) {
   }
 
   return byDepth;
+}
+
+/** True when versionsAfter introduces a semver major not present in versionsBefore. */
+export function introducedNewMajor(semver, versionsBefore, versionsAfter) {
+  const beforeMajors = new Set();
+  for (const version of versionsBefore || []) {
+    const coerced = semver.coerce(version);
+    if (coerced) {
+      beforeMajors.add(semver.major(coerced));
+    }
+  }
+  if (!beforeMajors.size) {
+    return false;
+  }
+  for (const version of versionsAfter || []) {
+    const coerced = semver.coerce(version);
+    if (coerced && !beforeMajors.has(semver.major(coerced))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function isDisallowedParentPackage(packageName) {
@@ -535,7 +574,17 @@ function hasDisallowedOnlyParents(whyOutput, packageName, maxDepth) {
   return sawAnyParent;
 }
 
-function getCandidatesForDepth({
+/**
+ * Parent bump candidates for one depth tier.
+ *
+ * When a lockfile is available, only packages that *declare* a dependency on
+ * the leftover are candidates (direct lockfile dependents). yarn why depth is
+ * not used for selection — why lists consumers above the leftover as well.
+ * Declaring parents are all offered at depth 1; deeper tiers stay empty so
+ * max-depth no longer walks pure consumers. Without lockfile text, falls back
+ * to yarn-why ancestors at the requested depth.
+ */
+export function getCandidatesForDepth({
   whyOutput,
   lockfileText,
   packageName,
@@ -546,10 +595,14 @@ function getCandidatesForDepth({
   alerts,
   versionsCurrent,
 }) {
-  const byDepth = findParentsByDepth(whyOutput || '', packageName);
-  let candidates = [...(byDepth.get(depth) || [])];
-  if (!candidates.length && depth === 1 && lockfileText) {
-    candidates = findLockfileParents(lockfileText, packageName);
+  let candidates = [];
+  if (lockfileText) {
+    if (depth === 1) {
+      candidates = findLockfileParents(lockfileText, packageName);
+    }
+  } else {
+    const byDepth = findParentsByDepth(whyOutput || '', packageName);
+    candidates = [...(byDepth.get(depth) || [])];
   }
   const filtered = candidates
     .filter(parent => !isDisallowedParentPackage(parent))
@@ -557,7 +610,7 @@ function getCandidatesForDepth({
   const leftovers = leftoverVersions(semver, alerts, versionsCurrent);
   return rankParentsByLeftoverHold({
     semver,
-    lockfileText,
+    lockfileText: lockfileText || '',
     packageName,
     parents: filtered,
     leftovers,
@@ -580,12 +633,80 @@ async function readTargetState(repoRoot, workspaceDir, packageName, lockPath) {
   return { why, versions, lockfileText, whyError };
 }
 
-async function snapshotLockfile(lockPath) {
+export async function snapshotLockfile(lockPath) {
   return readFile(lockPath, 'utf8');
 }
 
-async function restoreLockfile(lockPath, content) {
+export async function restoreLockfile(lockPath, content) {
   await writeFile(lockPath, content, 'utf8');
+}
+
+export async function listPackageJsonPaths(rootDir) {
+  const paths = [];
+  async function walk(dir) {
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (MANIFEST_WALK_SKIP.has(entry.name)) {
+        continue;
+      }
+      const full = resolvePath(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full);
+      } else if (entry.isFile() && entry.name === 'package.json') {
+        paths.push(full);
+      }
+    }
+  }
+  await walk(rootDir);
+  return paths;
+}
+
+export async function snapshotManifests(packageJsonPaths) {
+  const snapshot = new Map();
+  for (const path of packageJsonPaths) {
+    try {
+      snapshot.set(path, await readFile(path, 'utf8'));
+    } catch {
+      // ignore files removed between list and read
+    }
+  }
+  return snapshot;
+}
+
+export async function restoreManifests(snapshot) {
+  for (const [path, content] of snapshot) {
+    await writeFile(path, content, 'utf8');
+  }
+}
+
+/** Restore yarn.lock + package.json snapshots taken before parent bumps. */
+export async function restoreParentCollateral({
+  lockPath,
+  lockfileContent,
+  manifestSnapshot,
+}) {
+  if (lockfileContent != null) {
+    await restoreLockfile(lockPath, lockfileContent);
+  }
+  if (manifestSnapshot) {
+    await restoreManifests(manifestSnapshot);
+  }
+}
+
+export function changedManifestPaths(beforeSnapshot, afterSnapshot) {
+  const changed = [];
+  for (const [path, before] of beforeSnapshot) {
+    const after = afterSnapshot.get(path);
+    if (after != null && after !== before) {
+      changed.push(path);
+    }
+  }
+  return changed.sort();
 }
 
 async function main() {
@@ -720,12 +841,17 @@ async function main() {
   const visitedParents = new Set();
   const attemptedParentsByDepth = {};
   let lockfileBeforeParents = null;
+  let manifestsBeforeParents = null;
+  let packageJsonPaths = [];
   let parentBumpsRan = false;
   let reverted = false;
+  let manifestPathsChanged = [];
 
   if (!blockedReason && !isComplete(versionsCurrent)) {
     if (!dryRun) {
       lockfileBeforeParents = await snapshotLockfile(lockPath);
+      packageJsonPaths = await listPackageJsonPaths(repoRoot);
+      manifestsBeforeParents = await snapshotManifests(packageJsonPaths);
     }
 
     for (let depth = 1; depth <= options.maxDepth; depth += 1) {
@@ -760,21 +886,59 @@ async function main() {
           continue;
         }
 
+        const lockBeforeParent = await snapshotLockfile(lockPath);
+        const manifestsBeforeParent = await snapshotManifests(packageJsonPaths);
+        const parentVersionsBefore = resolvedVersionsFromLockfile(
+          lockBeforeParent,
+          parent,
+        );
+
         let parentError = null;
         try {
           await updatePackage(repoRoot, workspaceDir, parent, semver);
         } catch (error) {
           parentError = yarnFailureMessage(error);
         }
+        if (parentError) {
+          attempts.push({
+            type: 'parent',
+            depth,
+            package: parent,
+            error: parentError,
+          });
+          continue;
+        }
+
+        const lockAfterParent = await readFile(lockPath, 'utf8');
+        const parentVersionsAfter = resolvedVersionsFromLockfile(
+          lockAfterParent,
+          parent,
+        );
+        if (
+          introducedNewMajor(semver, parentVersionsBefore, parentVersionsAfter)
+        ) {
+          await restoreParentCollateral({
+            lockPath,
+            lockfileContent: lockBeforeParent,
+            manifestSnapshot: manifestsBeforeParent,
+          });
+          attempts.push({
+            type: 'parent',
+            depth,
+            package: parent,
+            skipped: true,
+            reason: 'parent_major_jump',
+            versionsBefore: parentVersionsBefore,
+            versionsAfter: parentVersionsAfter,
+          });
+          continue;
+        }
+
         attempts.push({
           type: 'parent',
           depth,
           package: parent,
-          error: parentError,
         });
-        if (parentError) {
-          continue;
-        }
         parentBumpsRan = true;
 
         let targetRetryError = null;
@@ -848,7 +1012,11 @@ async function main() {
         reason: 'cve_leftover_reduced',
       });
     } else {
-      await restoreLockfile(lockPath, lockfileBeforeParents);
+      await restoreParentCollateral({
+        lockPath,
+        lockfileContent: lockfileBeforeParents,
+        manifestSnapshot: manifestsBeforeParents,
+      });
       reverted = true;
       attempts.push({ type: 'revert', reason: 'incomplete_parent_bumps' });
       ({
@@ -858,6 +1026,14 @@ async function main() {
         whyError: currentWhyError,
       } = await readTargetState(repoRoot, workspaceDir, packageName, lockPath));
     }
+  }
+
+  if (!dryRun && manifestsBeforeParents && !reverted) {
+    const manifestsAfter = await snapshotManifests(packageJsonPaths);
+    manifestPathsChanged = changedManifestPaths(
+      manifestsBeforeParents,
+      manifestsAfter,
+    );
   }
 
   let refreshInstallError = null;
@@ -907,6 +1083,7 @@ async function main() {
     complete: isComplete(versionsCurrent),
     reverted,
     blockedReason,
+    manifestPathsChanged,
     prepInstallError,
     prepInstallRetried,
     refreshInstallError,
@@ -935,7 +1112,14 @@ async function main() {
     console.log(('Blocked:   ' + result.blockedReason));
   }
   if (result.reverted) {
-    console.log('Reverted:  yes (parent bumps did not complete the target update)');
+    console.log(
+      'Reverted:  yes (parent bumps did not complete; yarn.lock + package.json restored)',
+    );
+  }
+  if (result.manifestPathsChanged.length) {
+    console.log(
+      ('Manifests: ' + result.manifestPathsChanged.length + ' package.json changed by parent bumps'),
+    );
   }
   console.log('');
   if (result.attemptedParents.length) {
@@ -947,7 +1131,11 @@ async function main() {
   }
   console.log('Attempts:');
   for (const a of attempts) {
-    const suffix = a.skipped ? ' (dry-run)' : '';
+    const skipLabel = a.skipped
+      ? a.reason
+        ? (' (skipped: ' + a.reason + ')')
+        : ' (dry-run)'
+      : '';
     const depth = a.depth ? (' [depth ' + a.depth + ']') : '';
     const label =
       a.type === 'install'
@@ -957,11 +1145,17 @@ async function main() {
           : a.type === 'revert'
             ? ('revert (' + a.reason + ')')
             : ('' + a.type + ': ' + a.package);
-    console.log(('  - ' + label + depth + suffix));
+    console.log(('  - ' + label + depth + skipLabel));
   }
 }
 
-main().catch(error => {
-  console.error(('Error: ' + error.message));
-  process.exit(1);
-});
+const isMain =
+  process.argv[1] &&
+  resolvePath(fileURLToPath(import.meta.url)) === resolvePath(process.argv[1]);
+
+if (isMain) {
+  main().catch(error => {
+    console.error(('Error: ' + error.message));
+    process.exit(1);
+  });
+}
