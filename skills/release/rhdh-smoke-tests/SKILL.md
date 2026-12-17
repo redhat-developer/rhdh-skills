@@ -224,9 +224,10 @@ Failure: same sentence, then `FAILED` and the reason. Skip:
 ## Gotchas
 
 - Empty Operator CatalogSource: wait for a new IIB; do not proceed.
-- GA steps: only the hub and catalog-index images must be
-  `registry.redhat.io/rhdh/…`. Quay `*-CI` after a "GA" step means the install
-  is still on RC tags. On 2.x the chart and operator also pull
+- GA steps: only the hub must be `registry.redhat.io/rhdh/…`. The catalog index
+  stays on `registry.access.redhat.com/rhdh/plugin-catalog-index@sha256:…`
+  (unauthenticated on purpose, RHDHBUGS-2767). Quay `*-CI` after a "GA" step
+  means the install is still on RC tags. On 2.x the chart and operator also pull
   `rhel10/postgresql-18` and `lightspeed-stack-rhel9` legitimately.
 - Run `helm repo update` before any version lookup: a stale local index listed a
   newer GA than the one you meant to install.

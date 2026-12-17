@@ -125,6 +125,12 @@ def test_should_retry_only_while_startup_can_clear(
     assert VERIFY.should_retry(failures, elapsed, wait_seconds) is expected
 
 
+def test_plugin_auth_fails_fast() -> None:
+    """A 401/403 in the plugin log must not wait out --wait-seconds."""
+    assert VERIFY.should_retry(["plugin-auth"], 0, 600) is False
+    assert VERIFY.should_retry(["plugin-auth", "no-guest-token"], 0, 600) is False
+
+
 @pytest.mark.parametrize("flag", ["--help", "-h"])
 def test_help_prints_usage_and_exits_zero(flag: str) -> None:
     result = _run(flag)

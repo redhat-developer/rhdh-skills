@@ -83,15 +83,15 @@ oc -n "${NS}" rollout status deploy/redhat-developer-hub --timeout=15m
 `oc -n "${NS}" rollout status statefulset/redhat-developer-hub-postgresql --timeout=15m`
 (the RC upgrade rolls PostgreSQL too).
 
-Assert the RC images before verify: the `backstage-backend` image and its
-`CATALOG_INDEX_IMAGE` env must equal the announced hub and index digests (or
-their amd64 child digests).
+Assert the RC images before verify: the `backstage-backend` image and the
+`install-dynamic-plugins` initContainer `CATALOG_INDEX_IMAGE` env must equal the
+announced hub and index digests (or their amd64 child digests).
 
 ```bash
 oc -n "${NS}" get deploy redhat-developer-hub -o json \
   | jq -r '.spec.template.spec.containers[] | select(.name == "backstage-backend") | .image'
 oc -n "${NS}" get deploy redhat-developer-hub -o json \
-  | jq -r '.spec.template.spec.containers[] | select(.name == "backstage-backend")
+  | jq -r '.spec.template.spec.initContainers[] | select(.name == "install-dynamic-plugins")
            | .env[]? | select(.name == "CATALOG_INDEX_IMAGE") | .value'
 ```
 
@@ -115,14 +115,15 @@ helm upgrade redhat-developer-hub openshift-helm-charts/redhat-developer-hub \
 oc -n "${NS}" rollout status deploy/redhat-developer-hub --timeout=15m
 ```
 
-Then verify. Images must be the GA digests (`SKILL.md` gotcha: only hub and
-catalog-index are `registry.redhat.io/rhdh/…`). Live:
+Then verify. The hub must be the GA digest (`SKILL.md` gotcha: the catalog index
+stays on `registry.access.redhat.com`). Live:
 `Helm: deployed higher-stream GA ${NEXT_GA}`.
 
 ## GA run (only if asked)
 
 Same three steps in `${NS_HELM}`. Step 2 uses `--version "${RC_VER}"` from
 `openshift-helm-charts/redhat-developer-hub` instead of `oci://quay.io/rhdh/chart`.
-Hub and catalog-index images must be `registry.redhat.io/rhdh/…`; the 2.x extras
+The hub image must be `registry.redhat.io/rhdh/…`; the catalog index stays
+`registry.access.redhat.com/rhdh/plugin-catalog-index@sha256:…`. The 2.x extras
 (`postgresql-18`, `lightspeed-stack-rhel9`) are expected on every step. Still no
 `--reuse-values`.
