@@ -1,6 +1,7 @@
 # RHDH 2.x chart (redhat-developer-hub): app-config at the root appConfig key.
-# `dynamicPlugins.plugins` replaces the chart list wholesale (the chart default is
-# empty); `dynamicPlugins.includes` is separate and stays untouched.
+# `dynamicPlugins.plugins` replaces the empty chart default; the chart still
+# appends its own refs (e.g. intelligent-assistant) in the rendered ConfigMap.
+# `dynamicPlugins.includes` stays untouched.
 appConfig:
   auth:
     environment: development

@@ -33,15 +33,15 @@ This is not full QE, Prow e2e, local compose, or an operator-PR catalog test.
 ## Route
 
 1. Collect tags. Stop if tags are missing — do not invent CI tags. Require
-   `CATALOG_REPO` (rhdh-plugin-catalog checkout that contains
-   `build/scripts/checkIndexRefsPullable.sh`) and `INDEX_IMAGE` as the **tag**
-   form from the RC announcement (`quay.io/rhdh/plugin-catalog-index:<x.y-N>`).
-   The announced digest is for comparison only. Only a **GA** run uses
+   `CATALOG_REPO` (rhdh-plugin-catalog checkout with
+   `build/scripts/checkIndexRefsPullable.sh`), `RC_TAG` (index CI tag
+   `quay.io/rhdh/plugin-catalog-index:<x.y-N>`), `RC_VER` (release tag `x.y.z`)
+   and the announced `INDEX_DIGEST`. Only a **GA** run uses
    `registry.access.redhat.com/rhdh/plugin-catalog-index:${RC_VER}`.
 2. Catalog-index OCI check **first**, before any Helm install/upgrade or
    Operator CSV work. Load `workflows/catalog-index.md`. That agent gets
-   `CATALOG_REPO` and `INDEX_IMAGE` only (no kubeconfig). Wait until it
-   finishes. A catalog fail does not skip Helm/Operator.
+   `CATALOG_REPO`, `RC_TAG`, `RC_VER` and `INDEX_DIGEST` only (no kubeconfig).
+   Wait until it finishes. A catalog fail does not skip Helm/Operator.
 3. Establish `oc` (login below). Derive `CLUSTER_ROUTER_BASE` before Helm.
 4. Default is an **RC** run. A **GA** run (published chart / OperatorHub `fast`,
    including `fast` ↔ `fast-1.y`) only when the user asked for GA.
@@ -115,8 +115,9 @@ Examples:
 - Testing a **2.1.1 RC** (newest stream): install the previous `2.1` GA
   (`2.1.0`), upgrade to the RC. Skip step 3.
 
-The chart layout follows the stream major. `1.10.x` and older use the 1.x
-`backstage` chart; `2.x` uses the `redhat-developer-hub` chart.
+The chart layout follows the stream major. Both are published as
+`redhat-developer-hub`: 1.x is the old `global`/`upstream` layout (vendored
+Backstage subchart), 2.x the `openshift`/root-`appConfig` layout.
 
 Leave the namespace in place after the chain so it can be inspected.
 
@@ -129,7 +130,8 @@ the IIB lives there and CatalogSources point at it.
 
 Each cluster subagent gets absolute `SKILL_DIR`, `KUBECONFIG`, tags, namespace, and
 (Helm only) `CLUSTER_ROUTER_BASE` with the `ROUTER_KEY` / `GUEST_VALUES` layout
-pair. The catalog agent gets `CATALOG_REPO` and `INDEX_IMAGE` only.
+pair. The catalog agent gets `CATALOG_REPO`, `RC_TAG`, `RC_VER` and
+`INDEX_DIGEST` only.
 
 ## Shared setup
 
@@ -138,20 +140,21 @@ export KUBECONFIG=/path/to/smoke.kubeconfig
 oc whoami
 
 # tags from Slack / Quay / charts.openshift.io — do not guess
-PREV_GA=1.10.3
-RC_CHART=1.10-NNN-CI
-RC_VER=1.10.4
+PREV_GA=1.10.NNN
+RC_CHART=1.10-NNN
+RC_VER=1.10.NNN
 STREAM=1.10
 STREAM_SLUG=${STREAM//./-}         # namespaces cannot contain dots
-NEXT_GA=            # e.g. 1.10.3 when testing 1.9.9; omit when newest or new major
+NEXT_GA=            # e.g. 1.10.NNN when testing 1.9; omit when newest or new major
 NEXT_STREAM=        # e.g. 1.10 when testing 1.9; 2.1 when testing 1.10 (skipped)
 NS_HELM=rhdh-${STREAM_SLUG}-helm
 NS_OP=rhdh-${STREAM_SLUG}-op
 CLUSTER_ROUTER_BASE=apps.example.cluster
 CATALOG_REPO=/path/to/rhdh-plugin-catalog
 
-# RC tag form from the announcement (GA only: registry.access.redhat.com/…:${RC_VER})
-INDEX_IMAGE=quay.io/rhdh/plugin-catalog-index:1.10-170
+# RC index from the announcement; GA uses registry.access.redhat.com/…:${RC_VER}
+RC_TAG=quay.io/rhdh/plugin-catalog-index:1.10-NNN
+INDEX_DIGEST=sha256:…               # announced, compared against both tags
 
 # Helm chart layout follows the stream major: 1.x backstage chart, 2.x new chart
 if [ "${RC_VER%%.*}" -ge 2 ]; then
@@ -166,7 +169,7 @@ fi
 ## Guest enablement
 
 Guest is off by default. Helm: on every install or upgrade, before verify.
-Operator: before the CR exists (below), not after it starts.
+Operator: in the CR at creation (`workflows/operator.md`).
 
 **Helm — chart `appConfig`.** Pass `-f "${GUEST_VALUES}"` and
 `--set "${ROUTER_KEY}=${CLUSTER_ROUTER_BASE}"` on the install and every
@@ -177,42 +180,21 @@ Operator: before the CR exists (below), not after it starts.
 `extraAppConfig`.
 
 On 2.x, auth providers are dynamic plugins: `helm-values-guest-2x.yaml` also
-enables `ref://backstage-plugin-auth-backend-module-guest-provider`.
-`auth.providers.guest` alone does not register Guest, so sign-in shows none and
-verify reports Guest missing. `dynamicPlugins.plugins` replaces the chart list
-wholesale (the chart default is empty); `dynamicPlugins.includes` is separate.
+enables `ref://backstage-plugin-auth-backend-module-guest-provider`. The
+app-config alone does not register Guest, so sign-in shows none and verify
+reports Guest missing.
 
-**Operator — ConfigMap and Backstage CR.** Create the `app-config-guest`
-ConfigMap **before** the CR and reference it at creation. Patching a running CR
-while its first pod starts races two backends on DB migrations
-(`relation "knex_migrations_lock" does not exist`). Patch only after
-`oc -n "${NS_OP}" rollout status deploy/backstage-redhat-developer-hub` succeeds.
-
-2.x also needs the Guest plugin in the CR: create it as `v1alpha5` with
-`spec.application.dynamicPlugins` (inline plugins exist only in `v1alpha5`,
-`workflows/operator.md`). 1.x is unchanged — Guest is built in.
-
-```bash
-oc -n "${NS_OP}" create configmap app-config-guest \
-  --from-file=app-config-guest.yaml="${SKILL_DIR}/assets/app-config-guest.yaml" \
-  --dry-run=client -o yaml | oc apply -f -
-```
-
-The CR spec then carries
-`application.appConfig.configMaps: [{name: app-config-guest}]` from the start
-(`workflows/operator.md`). Patching an existing CR instead:
-`{"spec":{"application":{"appConfig":{"configMaps":[{"name":"app-config-guest"}]}}}}`
-— after rollout, not during. A later patch updates the
-`backstage-dynamic-plugins-<cr>` ConfigMap but does not roll the Deployment (no
-checksum annotation): run
-`oc -n "${NS_OP}" rollout restart deploy/backstage-redhat-developer-hub` and
-wait, or the plugin never installs.
+**Operator.** `workflows/operator.md` owns Guest for the CR: ConfigMap first,
+then the CR with the 2.x Guest plugin, and the rollout-restart rule for later
+patches. Do not repeat that sequence here.
 
 ## Verify
 
-`scripts/verify_ns.py --namespace "${NS}"` after Guest. Fail on
-`ImagePullBackOff`, `CrashLoopBackOff`, `OOMKilled`, or 401/403 in
-`install-dynamic-plugins`. 504 right after install = still starting.
+`scripts/verify_ns.py --namespace "${NS}"` after Guest. It retries Guest and
+packages until ok or `--wait-seconds` (600, poll 15s), and fails on
+`Pending`/`Unschedulable` pods, `ImagePullBackOff`, `CrashLoopBackOff`,
+`OOMKilled`, or 401/403 in `install-dynamic-plugins`. A still-starting pod
+reports `not ready after Ns`. 504 right after install = still starting.
 
 Report `Total items` from `/api/extensions/packages` (`totalItems`, not a JSON
 array). Fail when the catalog is empty or Guest is missing. A populated catalog
@@ -229,10 +211,10 @@ expect a passing table unless the script was run with `--debug` (passing table
 precedes failures in that mode). After each install or upgrade + verify, print
 one line (prefix `Helm:` or `Operator:`). Use real tags.
 
-- `Catalog: inspected N unique refs from plugin-catalog-index:1.10-170`
-- `Helm: deployed older version 1.10.3`
-- `Helm: deployed latest CI version 1.10.4 RC`
-- `Helm: deployed higher-stream GA 1.10.3`
+- `Catalog: inspected N unique refs from plugin-catalog-index:1.10-NNN`
+- `Helm: deployed older version 1.10.NNN`
+- `Helm: deployed latest CI version 1.10.NNN RC`
+- `Helm: deployed higher-stream GA 1.10.NNN`
 - Same shapes with `Operator:` (CSV/channel when that is what was installed)
 
 Failure: same sentence, then `FAILED` and the reason. Skip:
@@ -242,8 +224,10 @@ Failure: same sentence, then `FAILED` and the reason. Skip:
 ## Gotchas
 
 - Empty Operator CatalogSource: wait for a new IIB; do not proceed.
-- GA images must be `registry.redhat.io/rhdh/…`. Quay `*-CI` after a "GA" step
-  means the install is still on RC tags.
+- GA steps: only the hub and catalog-index images must be
+  `registry.redhat.io/rhdh/…`. Quay `*-CI` after a "GA" step means the install
+  is still on RC tags. On 2.x the chart and operator also pull
+  `rhel10/postgresql-18` and `lightspeed-stack-rhel9` legitimately.
 - Run `helm repo update` before any version lookup: a stale local index listed a
   newer GA than the one you meant to install.
 - An RC tag usually does not exist on `registry.access.redhat.com`; use the
@@ -262,10 +246,6 @@ Failure: same sentence, then `FAILED` and the reason. Skip:
   `helm show values` before the first install.
 - 2.x defaults PostgreSQL to 18; an in-place `1.x` → `2.x` upgrade is skipped,
   not debugged.
-- 2.x Guest is a dynamic plugin (`ref://backstage-plugin-auth-backend-module-guest-provider`);
-  app-config alone leaves sign-in without Guest.
-- Patching a Backstage CR later does not roll its Deployment, so a new dynamic
-  plugin never installs. `oc rollout restart deploy/backstage-<cr>` after.
 - Helm Guest via `extraAppConfig` fights the chart-generated `appConfig`.
 - Helm `--reuse-values` keeps GA image digests on an RC upgrade.
 - Catalog UI warning `spec.backstage` additionalProperty `author` is not
@@ -286,12 +266,12 @@ Failed: `❌ fail` and put the reason after the test name in column two.
 ```
 | Status     | Smoke Test |
 |:-----------|:-----------|
-| ✅ pass | Inspect catalog-index OCI refs quay.io/rhdh/plugin-catalog-index:1.10-170 |
-| ✅ pass | Install Helm Previous GA 1.10.3 |
-| ✅ pass | Upgrade Helm RC 1.10-170-CI |
+| ✅ pass | Inspect catalog-index OCI refs quay.io/rhdh/plugin-catalog-index:1.10-NNN |
+| ✅ pass | Install Helm Previous GA 1.10.NNN |
+| ✅ pass | Upgrade Helm RC 1.10-NNN |
 | ⚠️ skip | Upgrade Helm higher-stream (1.x → 2.x not exercised) |
-| ✅ pass | Install Operator Previous GA 1.10.3 |
-| ✅ pass | Install Operator RC v1.10.4 |
+| ✅ pass | Install Operator Previous GA 1.10.NNN |
+| ✅ pass | Install Operator RC v1.10.NNN |
 | ⚠️ skip | Upgrade Operator higher-stream (1.x → 2.x not exercised) |
 ```
 

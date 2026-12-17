@@ -4,11 +4,11 @@ Run **before** Helm and Operator. No cluster, no Guest, no packages API.
 Do not reimplement unpack or inspect in chat.
 
 `${CATALOG_REPO}` is an rhdh-plugin-catalog checkout that contains
-`build/scripts/checkIndexRefsPullable.sh`. The announcement gives two Quay tags
-— the CI tag `quay.io/rhdh/plugin-catalog-index:<x.y-N>` and the release tag
-`quay.io/rhdh/plugin-catalog-index:<x.y.z>` — plus their digest. Only a **GA**
-run uses `registry.access.redhat.com/rhdh/plugin-catalog-index:${RC_VER}`; RC
-tags are not pushed there. Do not invent the tag.
+`build/scripts/checkIndexRefsPullable.sh`. Parent passes `${RC_TAG}`
+(`quay.io/rhdh/plugin-catalog-index:<x.y-N>`), `${RC_VER}` (`x.y.z`) and the
+announced `${INDEX_DIGEST}`. Only a **GA** run uses
+`registry.access.redhat.com/rhdh/plugin-catalog-index:${RC_VER}`; RC tags are
+not pushed there. Do not invent the tag.
 
 ## Confirm the digest
 
@@ -16,15 +16,14 @@ Compare the announced digest with **both tags**. Inspecting a `@sha256:` ref
 against itself proves nothing:
 
 ```bash
-RC_TAG="quay.io/rhdh/plugin-catalog-index:2.1-42"     # CI tag
-GA_TAG="quay.io/rhdh/plugin-catalog-index:2.1.1"      # release tag
+GA_TAG="quay.io/rhdh/plugin-catalog-index:${RC_VER}"
 for REF in "${RC_TAG}" "${GA_TAG}"; do
   skopeo inspect --override-arch amd64 --override-os linux \
     --format '{{.Digest}}' "docker://${REF}"
 done
 ```
 
-Stop when either digest differs from the announcement.
+Stop when either digest differs from `${INDEX_DIGEST}`.
 
 On arm64 both skopeo flags are required: `--override-arch amd64` alone still
 reports OS `darwin` and fails with `no image found in manifest list for
@@ -78,8 +77,8 @@ rm -rf "${SHIM}"
 After the script:
 
 1. Print a live line with real counts and the image tag:
-   - `Catalog: inspected N unique refs from plugin-catalog-index:1.10-170`
-   - `Catalog: inspected N unique refs from plugin-catalog-index:1.10-170 FAILED M not pullable`
+   - `Catalog: inspected N unique refs from plugin-catalog-index:1.10-NNN`
+   - `Catalog: inspected N unique refs from plugin-catalog-index:1.10-NNN FAILED M not pullable`
 2. Keep the script's **failure** table when present. Do not expect a passing
    table unless the script was run with `--debug`.
 3. Exit this agent. Helm and Operator start only after this agent finishes.

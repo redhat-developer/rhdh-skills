@@ -1,10 +1,9 @@
 # Operator smoke chain
 
-One Backstage CR namespace (`${NS_OP}`). OLM Subscription stays in
-`rhdh-operator` (cluster-wide). Guest ConfigMap, plus the Guest plugin on 2.x,
-goes into the CR at creation (SKILL.md), then verify. Fail if CSV `replaces`
-cannot resolve or an InstallPlan is `Failed`. After each verify, print a live
-line (`Operator: deployed …` or `FAILED`).
+One Backstage CR namespace (`${NS_OP}`). The OLM Subscription is cluster-wide in
+`rhdh-operator`. Fail if CSV `replaces` cannot resolve or an InstallPlan is
+`Failed`. After each verify, print a live line (`Operator: deployed …` or
+`FAILED`).
 
 One cluster per stream: the operator is AllNamespaces and copies its CSV into
 every namespace, so a leftover Subscription/CSV/CatalogSource from another stream
@@ -12,7 +11,9 @@ breaks both chains. Remove the other stream's operator first. Never make `rhdh`
 (the IIB namespace that CatalogSources point at) a chain namespace.
 
 Catalog source for an RC CSV:
-[install-rhdh-catalog-source.sh](https://github.com/redhat-developer/rhdh-operator/blob/main/.rhdh/scripts/install-rhdh-catalog-source.sh)
+[install-rhdh-catalog-source.sh](https://github.com/redhat-developer/rhdh-operator/blob/release-1.10/.rhdh/scripts/install-rhdh-catalog-source.sh)
+— always download from `refs/heads/release-${STREAM}`, never `main` (`main`
+rejects `-v` below 2.2).
 
 CSV upgrades (channel / `startingCSV` / InstallPlan) go through
 `scripts/operator_upgrade.py`. Do not hand-roll `oc patch` for those.
@@ -20,27 +21,31 @@ CSV upgrades (channel / `startingCSV` / InstallPlan) go through
 ```bash
 NS="${NS_OP}"
 SUB_NS=rhdh-operator
+CR=redhat-developer-hub
 ```
 
-## RC (default)
+## Guest (ConfigMap + CR)
 
-### 1. Install previous GA
-
-OperatorHub channel `fast` (or `fast-${STREAM}`). Create the Guest ConfigMap
-first, then the CR with everything already in `spec` — never patch a CR whose
-first pod is starting (two backends race on DB migrations). 2.x also needs the
-Guest plugin inline, and inline `dynamicPlugins` exists only in `v1alpha5`:
+Guest is off by default and must exist when the CR is created. Create the
+ConfigMap first, then the CR with it referenced — patching a CR whose first pod
+is starting races two backends on DB migrations
+(`relation "knex_migrations_lock" does not exist`).
 
 ```bash
-oc create namespace "${NS}"
+oc apply -f - <<EOF
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ${NS}
+EOF
 oc -n "${NS}" create configmap app-config-guest \
   --from-file=app-config-guest.yaml="${SKILL_DIR}/assets/app-config-guest.yaml" \
   --dry-run=client -o yaml | oc apply -f -
-cat <<EOF | oc apply -n "${NS}" -f -
+oc apply -n "${NS}" -f - <<EOF
 apiVersion: rhdh.redhat.com/v1alpha5
 kind: Backstage
 metadata:
-  name: redhat-developer-hub
+  name: ${CR}
 spec:
   application:
     appConfig:
@@ -52,15 +57,60 @@ spec:
 EOF
 ```
 
-1.x uses `apiVersion: rhdh.redhat.com/v1alpha3` and omits `dynamicPlugins` —
-Guest is built in. Then verify. Images: `registry.redhat.io/rhdh/…`. Live:
-`Operator: deployed older version ${PREV_GA}`.
+`v1alpha5` is served on 1.9+ and is required for inline `dynamicPlugins`; use
+`v1alpha4` only on 1.8. 1.x omits `dynamicPlugins` — Guest is built in. On 2.x
+auth providers are dynamic plugins, so app-config alone registers none.
 
-A later CR patch updates the `backstage-dynamic-plugins-<cr>` ConfigMap but does
-not roll the Deployment (no checksum annotation), so the plugin never installs:
-`oc -n "${NS}" rollout restart deploy/backstage-redhat-developer-hub` and wait.
-For an app-config patch while the first pod starts, wait for
-`oc -n "${NS}" rollout status deploy/backstage-redhat-developer-hub` first.
+A later CR patch updates the operator-generated
+`backstage-dynamic-plugins-<cr>` ConfigMap. The pod template's
+`rhdh.redhat.com/ext-config-hash` covers only watched external objects, so the
+Deployment does not roll and the plugin never installs:
+`oc -n "${NS}" rollout restart deploy/backstage-${CR}` and wait for it.
+
+## RC (default)
+
+### 1. Install previous GA
+
+The OperatorGroup must be named exactly `rhdh-operator-group` (all-namespaces);
+the installer aborts with "Only one OperatorGroup is allowed per namespace …
+'rhdh-operator-group'" otherwise. Apply everything so reruns are idempotent.
+
+```bash
+oc apply -f - <<EOF
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ${SUB_NS}
+EOF
+oc apply -f - <<EOF
+apiVersion: operators.coreos.com/v1
+kind: OperatorGroup
+metadata:
+  name: rhdh-operator-group
+  namespace: ${SUB_NS}
+spec: {}
+EOF
+oc apply -f - <<EOF
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: rhdh
+  namespace: ${SUB_NS}
+spec:
+  channel: fast-${STREAM}
+  installPlanApproval: Automatic
+  name: rhdh
+  source: redhat-operators
+  sourceNamespace: openshift-marketplace
+  startingCSV: rhdh-operator.v${PREV_GA}
+EOF
+oc -n "${SUB_NS}" wait --for=jsonpath='{.status.phase}'=Succeeded \
+  "csv/rhdh-operator.v${PREV_GA}" --timeout=15m
+```
+
+Then Guest (above), then
+`oc -n "${NS}" rollout status deploy/backstage-${CR} --timeout=15m`, then verify.
+Live: `Operator: deployed older version ${PREV_GA}`.
 
 ### 2. Upgrade to this RC
 
@@ -70,42 +120,74 @@ and the installer then loops on `pinging container registry …: context deadlin
 exceeded`:
 
 ```bash
-for t in oc jq yq umoci opm skopeo podman; do
+for t in oc jq yq umoci opm skopeo; do
   command -v "${t}" >/dev/null || { echo "missing ${t}" >&2; exit 1; }
 done
-oc patch configs.imageregistry.operator.openshift.io/cluster --type=merge \
-  -p '{"spec":{"defaultRoute":true,"disableRedirect":true}}'
-REG_HOST=$(oc get route default-route -n openshift-image-registry -o jsonpath='{.spec.host}')
+if [ "$(oc get configs.imageregistry.operator.openshift.io/cluster \
+      -o jsonpath='{.spec.managementState}')" != Removed ]; then
+  oc patch configs.imageregistry.operator.openshift.io/cluster --type=merge \
+    -p '{"spec":{"defaultRoute":true,"disableRedirect":true}}'
+fi
+REG_HOST=$(oc get route default-route -n openshift-image-registry \
+  -o jsonpath='{.spec.host}' 2>/dev/null)
 for _ in $(seq 1 24); do
   CODE=$(curl -ks -o /dev/null -w '%{http_code}' "https://${REG_HOST}/v2/")
   { [ "${CODE}" = 200 ] || [ "${CODE}" = 401 ]; } && break
   sleep 5
 done
+case "${CODE}" in
+  200|401) ;;
+  *) echo "image registry ${REG_HOST} unreachable (HTTP ${CODE}); the IIB flow needs it" >&2
+     exit 1 ;;
+esac
 ```
 
-Then install the RC catalog and switch the **existing** Subscription (same
-cluster, same CR). Run the script with `bash`: `./` exits 126 when the
-downloaded file is not executable.
+Then install the RC catalog. Run the script with `bash` (`./` exits 126 when the
+download is not executable) and pass `--olm-version v0`: on OCP 4.18+ the OLM v1
+CRDs exist and the installer otherwise picks v1, which creates no
+CatalogSource/Subscription/CSV for this chain.
 
 ```bash
-curl -sSLO https://raw.githubusercontent.com/redhat-developer/rhdh-operator/main/.rhdh/scripts/install-rhdh-catalog-source.sh
-bash ./install-rhdh-catalog-source.sh -v "${STREAM}" --install-operator rhdh
+curl -sSfLO "https://raw.githubusercontent.com/redhat-developer/rhdh-operator/refs/heads/release-${STREAM}/.rhdh/scripts/install-rhdh-catalog-source.sh"
+bash ./install-rhdh-catalog-source.sh -v "${STREAM}" --olm-version v0 --install-operator rhdh
+oc -n "${SUB_NS}" wait --for=jsonpath='{.status.state}'=AtLatestKnown \
+  sub/rhdh --timeout=15m
+RC_CSV=$(oc -n "${SUB_NS}" get sub rhdh -o jsonpath='{.status.installedCSV}')
 python3 "${SKILL_DIR}/scripts/operator_upgrade.py" \
   --subscription-namespace "${SUB_NS}" \
   --channel "fast-${STREAM}" \
   --starting-csv "${RC_CSV}"
 ```
 
-`${RC_CSV}` comes from the IIB / `oc get csv` — do not invent it. Then verify
-the same CR. Fail if InstallPlan is `Failed`. Live:
+The installer already repoints the Subscription at the IIB CatalogSource
+`rhdh-fast-${STREAM}`; `operator_upgrade.py` only pins channel and
+`startingCSV`. The IIB and bundle are internal-registry rebuilds
+(`image-registry.openshift-image-registry.svc:5000/rhdh/iib:…`, bundle tag = the
+announced bundle digest hex) — expected, not a failure.
+
+Assert the RC images: the CSV `containerImage` annotation and the operator
+Deployment image must equal the announced operator digest, and the Backstage
+Deployment must run the announced hub digest.
+
+```bash
+oc -n "${SUB_NS}" get csv "${RC_CSV}" -o jsonpath='{.metadata.annotations.containerImage}{"\n"}'
+oc -n "${SUB_NS}" get deploy rhdh-operator -o json \
+  | jq -r '.spec.template.spec.containers[0].image'
+oc -n "${NS}" get deploy "backstage-${CR}" -o json \
+  | jq -r '.spec.template.spec.containers[] | select(.name == "backstage-backend") | .image'
+oc -n "${NS}" rollout status "deploy/backstage-${CR}" --timeout=15m
+```
+
+Fail if InstallPlan is `Failed`. Then verify the same CR. The new operator
+re-rolls the Backstage Deployment, so wait for it first. Live:
 `Operator: deployed latest CI version ${RC_VER} RC`.
 
 ### 3. Higher-stream (older branch only)
 
 Skip when this RC is already the newest stream. Skip when the next stream
-crosses a major (`1.x` → `2.x`): the chart changed and PostgreSQL defaults to
-18, so an in-place upgrade is not this smoke. Switch to the GA channel of
-`${NEXT_STREAM}` (`fast-${NEXT_STREAM}`), latest published GA. Live skip:
+crosses a major (`1.x` → `2.x`): the PostgreSQL 18 default breaks an in-place
+upgrade. Switch to the GA channel of `${NEXT_STREAM}` (`fast-${NEXT_STREAM}`),
+latest published GA. Live skip:
 `Operator: skipped higher-stream (this stream is newest)` or
 `Operator: skipped higher-stream (1.x → 2.x not exercised)`.
 
@@ -114,13 +196,14 @@ python3 "${SKILL_DIR}/scripts/operator_upgrade.py" \
   --subscription-namespace "${SUB_NS}" \
   --channel "fast-${NEXT_STREAM}" \
   --starting-csv "${NEXT_GA_CSV}"
+oc -n "${NS}" rollout status "deploy/backstage-${CR}" --timeout=15m
 ```
 
-Then verify. Images must be `registry.redhat.io/rhdh/…`. Live:
+Then verify. Images must be the GA digests. Live:
 `Operator: deployed higher-stream GA ${NEXT_GA}`.
 
 ## GA run (only if asked)
 
 Same CR namespace. Steps 1–3 all use OperatorHub `fast` / `fast-1.y` (no IIB).
-`fast` ↔ `fast-1.y` is the same `operator_upgrade.py --channel` invocation.
-Every step must pull `registry.redhat.io/rhdh/…`.
+`fast` ↔ `fast-1.y` is the same `operator_upgrade.py --channel` invocation. Hub
+and catalog-index images must be `registry.redhat.io/rhdh/…`.

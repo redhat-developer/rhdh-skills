@@ -73,6 +73,58 @@ def test_plugin_auth_matches_real_auth_failures(line: str) -> None:
     assert VERIFY.PLUGIN_AUTH_RE.search(line)
 
 
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("redhat-developer-hub", True),
+        ("developer-hub", True),
+        ("backstage-redhat-developer-hub", True),
+        ("redhat-developer-hub-postgresql", True),
+        ("rhdh-operator", False),
+    ],
+)
+def test_deploy_re_matches_hub_deployments(name: str, expected: bool) -> None:
+    assert bool(VERIFY.DEPLOY_RE.search(name)) is expected
+
+
+def test_pod_pending_flags_phase_and_unschedulable() -> None:
+    pods = {
+        "items": [
+            {"metadata": {"name": "running"}, "status": {"phase": "Running"}},
+            {"metadata": {"name": "starting"}, "status": {"phase": "Pending"}},
+            {
+                "metadata": {"name": "unschedulable"},
+                "status": {
+                    "phase": "Running",
+                    "conditions": [{"type": "PodScheduled", "reason": "Unschedulable"}],
+                },
+            },
+        ]
+    }
+    assert VERIFY.pod_pending(pods) == ["starting", "unschedulable"]
+    assert VERIFY.pod_pending(None) == []
+    assert VERIFY.pod_pending("not-json") == []
+
+
+@pytest.mark.parametrize(
+    ("failures", "elapsed", "wait_seconds", "expected"),
+    [
+        (["no-guest-token"], 0, 600, True),
+        (["packages-low"], 599, 600, True),
+        (["pod-pending"], 600, 600, False),
+        (["packages-low"], 601, 600, False),
+        ([], 0, 600, False),
+        (["bad-pod"], 0, 600, False),
+        (["plugin-auth"], 0, 600, False),
+        (["bad-pod", "no-guest-token"], 0, 600, False),
+    ],
+)
+def test_should_retry_only_while_startup_can_clear(
+    failures: list[str], elapsed: float, wait_seconds: int, expected: bool
+) -> None:
+    assert VERIFY.should_retry(failures, elapsed, wait_seconds) is expected
+
+
 @pytest.mark.parametrize("flag", ["--help", "-h"])
 def test_help_prints_usage_and_exits_zero(flag: str) -> None:
     result = _run(flag)
