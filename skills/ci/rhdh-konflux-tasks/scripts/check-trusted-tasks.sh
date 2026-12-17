@@ -21,10 +21,12 @@ NOW_ISO=""
 APPLY=0
 JSON_OUT=0
 STRICT=0
+USE_REGISTRY=1
 PRINT_DIGEST=""
 PRINT_LATEST_TAG=""
 WRITE_DATA=""
 declare -a SCAN_PATHS=()
+declare -A REG_TAGS_CACHE=()
 
 usage() {
   cat <<EOF
@@ -43,6 +45,7 @@ Options:
   --now TIMESTAMP             Freeze "now" as UTC ISO-8601 (tests)
   --json                      JSON object on stdout (warnings still on stderr)
   --strict                    Also fail on stale (not the current record)
+  --no-registry               Skip the live-registry fallback (offline/tests)
   --apply-trusted-digests     Rewrite same-tag SHA to the latest usable digest
   --print-digest IMAGE:TAG    Print sha256:... for a usable-with-buffer pin
   --print-latest-tag IMAGE    Print highest dotted tag with a usable digest
@@ -53,7 +56,8 @@ Options:
 Positional paths default to .tekton and .tekton-templates when those exist.
 
 Exit codes:
-  0  all pins trusted/stale, or only expiring-no-successor warnings
+  0  all pins trusted/stale/unlisted-current, or only
+     expiring-no-successor warnings
   1  expired / untrusted / expired-no-successor (or stale with --strict)
   2  usage or tooling error
 EOF
@@ -70,6 +74,7 @@ while [[ $# -gt 0 ]]; do
     --now) NOW_ISO="${2:-}"; shift 2 ;;
     --json) JSON_OUT=1; shift ;;
     --strict) STRICT=1; shift ;;
+    --no-registry) USE_REGISTRY=0; shift ;;
     --apply-trusted-digests) APPLY=1; shift ;;
     --print-digest) PRINT_DIGEST="${2:-}"; shift 2 ;;
     --print-latest-tag) PRINT_LATEST_TAG="${2:-}"; shift 2 ;;
@@ -265,6 +270,65 @@ newest_usable_tag() {
   printf '%s' "$best"
 }
 
+registry_dotted_tags() {
+  # dotted version tags on the live registry (cached; empty on failure)
+  local image="$1" tags=""
+  if [[ -n "${REG_TAGS_CACHE[$image]+x}" ]]; then
+    printf '%s\n' "${REG_TAGS_CACHE[$image]}"
+    return 0
+  fi
+  tags=$(skopeo list-tags "docker://${image}" 2>/dev/null \
+    | jq -r '.Tags[]?' 2>/dev/null \
+    | grep -E '^[0-9]+(\.[0-9]+)*$' | sort -uV || true)
+  # do not cache a failed lookup: a network blip must not disable the
+  # fallback for the rest of the run
+  if [[ -n "$tags" ]]; then
+    REG_TAGS_CACHE[$image]="$tags"
+  fi
+  printf '%s\n' "$tags"
+}
+
+registry_digest() {
+  local image="$1" tag="$2"
+  skopeo inspect --no-tags "docker://${image}:${tag}" 2>/dev/null \
+    | jq -r '.Digest // empty' 2>/dev/null || true
+}
+
+tag_family() {
+  # major.minor of a dotted tag: 0.4.1 -> 0.4, 0.5 -> 0.5
+  local a b
+  IFS='.' read -r a b _ <<<"$1"
+  if [[ -n "${b:-}" ]]; then
+    printf '%s.%s' "$a" "$b"
+  else
+    printf '%s' "$a"
+  fi
+}
+
+newest_registry_family_tag() {
+  # newest dotted tag on the live registry within the pinned tag's
+  # major.minor family, at least as new as the pinned tag (0.4 -> 0.4.1;
+  # 0.4.1 -> 0.4.1 itself so its digest can be compared); a non-dotted
+  # pinned tag (quay's literal "unknown") falls back to the newest dotted
+  # tag of the whole repository
+  local image="$1" tag="$2"
+  local family="" t best=""
+  if is_dotted_tag "$tag"; then
+    family=$(tag_family "$tag")
+  fi
+  while IFS= read -r t; do
+    [[ -z "$t" ]] && continue
+    if [[ -n "$family" ]]; then
+      [[ "$(tag_family "$t")" == "$family" ]] || continue
+      is_newer_version "$t" "$tag" && continue
+    fi
+    if [[ -z "$best" ]] || is_newer_version "$best" "$t"; then
+      best="$t"
+    fi
+  done < <(registry_dotted_tags "$image")
+  printf '%s' "$best"
+}
+
 suggested_successor() {
   local image="$1" tag="$2" digest="$3"
   local key same newer_tag newer_key cand
@@ -365,9 +429,33 @@ classify_ref() {
     fi
   fi
 
+  # When the allow-list dead-ends, fall back to the live registry:
+  # Konflux publishes patch tags to quay.io before data-acceptable-bundles
+  # catches up, so a pin can already be the current patch release even
+  # though the allow-list still tops out below it.
+  local reg_current=0
+  if [[ "$USE_REGISTRY" -eq 1 && "$in_list" != "true" && -z "$suggested" ]] \
+    && command -v skopeo >/dev/null 2>&1; then
+    local rtag="" rdigest=""
+    rtag=$(newest_registry_family_tag "$image" "$tag")
+    if [[ -n "$rtag" ]]; then
+      rdigest=$(registry_digest "$image" "$rtag")
+      if [[ -n "$rdigest" ]]; then
+        if [[ "$rtag" == "$tag" ]] \
+          && [[ "$(norm_digest "$rdigest")" == "$(norm_digest "$digest")" ]]; then
+          reg_current=1
+        else
+          suggested="${image}:${rtag}@$(norm_digest "$rdigest")"
+        fi
+      fi
+    fi
+  fi
+
   if [[ "$in_list" != "true" ]]; then
     if [[ -n "$suggested" ]]; then
       status="untrusted"
+    elif (( reg_current == 1 )); then
+      status="unlisted-current"
     else
       status="expired-no-successor"
     fi
@@ -449,6 +537,15 @@ if [[ -n "$PRINT_LATEST_TAG" ]]; then
     log_err "No usable-with-buffer dotted tag for ${image}"
     exit 1
   fi
+  # Fall forward to the live registry when the allow-list dead-ends below
+  # the newest patch tag of that family (0.4 -> 0.4.1).
+  if [[ "$USE_REGISTRY" -eq 1 ]] && command -v skopeo >/dev/null 2>&1; then
+    rtag=$(newest_registry_family_tag "$image" "$tag")
+    if [[ -n "$rtag" ]] && is_newer_version "$tag" "$rtag"; then
+      log_err "[WARN] using live registry tag ${rtag}; ${tag} is the newest in data-acceptable-bundles and ${rtag} is not listed yet"
+      tag="$rtag"
+    fi
+  fi
   printf '%s\n' "$tag"
   exit 0
 fi
@@ -507,6 +604,8 @@ for ref in "${UNIQUE_REFS[@]}"; do
     line="${line}  -> ${suggested}"
   elif [[ -n "$newer" && "$status" == "trusted" ]]; then
     line="${line}  (newer tag available: ${newer})"
+  elif [[ "$status" == "unlisted-current" ]]; then
+    line="${line}  (live registry latest; not yet in data-acceptable-bundles)"
   fi
   if [[ "$JSON_OUT" -eq 0 ]]; then
     printf '%s\n' "$line"
@@ -518,6 +617,9 @@ for ref in "${UNIQUE_REFS[@]}"; do
   esac
   if [[ "$status" == "expiring-no-successor" || "$status" == "expired-no-successor" ]]; then
     warn_no_successor "$task" "$tag" "$digest" "$expires"
+  elif [[ "$status" == "unlisted-current" ]]; then
+    log_err "[WARN] ${task}:${tag}@${digest} is the live registry's current release but is not yet in data-acceptable-bundles."
+    log_err "Konflux's allow-list lags quay.io; re-run this check in a few days after it catches up."
   fi
 done
 

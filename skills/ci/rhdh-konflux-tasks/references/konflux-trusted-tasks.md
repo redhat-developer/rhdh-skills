@@ -46,6 +46,24 @@ Tag bumps still need `updateDigests.sh --minor` plus the live `MIGRATION.md`.
 `updateDigests.sh` so the SHA comes from the allow-list, not a too-new
 `skopeo inspect` digest that ECP does not trust yet.
 
+## Live-registry fallback
+
+Konflux publishes patch tags to quay.io before
+`data-acceptable-bundles` catches up (the allow-list can dead-end at `0.4`
+while `0.4.1` / `0.4.1-0` are already live). When the allow-list has no
+usable record for a pin and no data successor, the script falls back to
+`skopeo list-tags` on the live registry, within the pinned tag's
+major.minor family:
+
+- a pin that already matches the newest live patch tag and its digest is
+  `unlisted-current` (warning, exit 0);
+- an older pin gets the live patch tag and digest as its `suggested`
+  successor (`untrusted`, exit 1);
+- `--print-latest-tag` hops forward to the newest live patch tag of the
+  family when the allow-list tops out below it.
+
+Pass `--no-registry` to skip the fallback (offline runs, tests).
+
 ## Statuses
 
 | Status | Meaning | Exit |
@@ -53,6 +71,7 @@ Tag bumps still need `updateDigests.sh --minor` plus the live `MIGRATION.md`.
 | `trusted` | usable with buffer | 0 |
 | `stale` | usable with buffer, not the current record | 0 unless `--strict` |
 | `expired` / `untrusted` | missing or `expires_on <= cutoff`, and a successor exists | 1 |
+| `unlisted-current` | not in the allow-list, but matches the live registry's newest patch tag and digest | 0 + warn |
 | `expiring-no-successor` | `now < expires_on <= cutoff`, no successor | 0 + **must REPORT** |
 | `expired-no-successor` | already past `now` (or missing) and no successor | 1 + **must REPORT** |
 

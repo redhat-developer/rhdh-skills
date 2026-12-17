@@ -35,6 +35,81 @@ def _run(*args: str, check: bool = False) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _run_env(
+    env: dict[str, str], *args: str
+) -> subprocess.CompletedProcess[str]:
+    """Run the script with an overridden environment (stub skopeo on PATH)."""
+    if not shutil.which("jq"):
+        pytest.skip("jq is required")
+    return subprocess.run(
+        _cmd(SCRIPT, *args),
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+
+
+STUB_TAGS_REGNEW = ["0.5", "0.5.1", "0.5.1-0", "latest", "unknown"]
+STUB_TAGS_LAGGED = ["0.4", "0.4.1", "0.4.1-0", "latest", "unknown"]
+STUB_DIGEST = "sha256:" + "b" * 64
+OLD_DIGEST = "sha256:" + "a" * 64
+
+
+def _write_stub_skopeo(directory: Path) -> None:
+    """A skopeo stub: list-tags per task, inspect returns STUB_DIGEST."""
+    stub = directory / "skopeo"
+    stub.write_text(
+        "#!/usr/bin/env bash\n"
+        'case "$1" in\n'
+        "  list-tags)\n"
+        '    case "$2" in\n'
+        "      *task-regnew*)"
+        f' printf \'{{"Name":"x","Tags":{json.dumps(STUB_TAGS_REGNEW)}}}\';;\n'
+        "      *)"
+        f' printf \'{{"Name":"x","Tags":{json.dumps(STUB_TAGS_LAGGED)}}}\';;\n'
+        "    esac;;\n"
+        f'  inspect) printf \'{{"Digest":"{STUB_DIGEST}"}}\';;\n'
+        "  *) exit 1;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+
+
+def _stub_env(tmp_path: Path) -> dict[str, str]:
+    _write_stub_skopeo(tmp_path)
+    return {
+        **os.environ,
+        "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+    }
+
+
+def _write_lagged_data(tmp_path: Path) -> Path:
+    """Allow-list that dead-ends at 0.4 while the registry has 0.4.1."""
+    data = {
+        "trusted_tasks": {
+            "oci://quay.io/konflux-ci/tekton-catalog/task-lagged:0.4": [
+                {"ref": OLD_DIGEST}
+            ]
+        }
+    }
+    path = tmp_path / "lagged-trusted.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
+def _write_pin_yaml(tmp_path: Path, ref: str) -> Path:
+    yaml_path = tmp_path / "pin.yaml"
+    yaml_path.write_text(
+        "spec:\n tasks:\n - taskRef:\n params:\n"
+        " - name: bundle\n"
+        f"          value: {ref}\n",
+        encoding="utf-8",
+    )
+    return yaml_path
+
+
 def test_script_exists() -> None:
     assert SCRIPT.is_file()
 
@@ -54,6 +129,7 @@ def test_unknown_option_exits_two() -> None:
 
 def test_classifies_fixture_statuses() -> None:
     result = _run(
+        "--no-registry",
         "--data-file",
         str(FIXTURES / "trusted.json"),
         "--now",
@@ -85,6 +161,7 @@ def test_expiring_no_successor_exits_zero_when_alone(tmp_path: Path) -> None:
         "@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\n"
     )
     result = _run(
+        "--no-registry",
         "--data-file",
         str(FIXTURES / "trusted.json"),
         "--now",
@@ -104,6 +181,7 @@ def test_apply_rewrites_same_tag_digest_only(tmp_path: Path) -> None:
     dest = tmp_path / "pipeline.yaml"
     dest.write_text((FIXTURES / "pipeline.yaml").read_text())
     result = _run(
+        "--no-registry",
         "--data-file",
         str(FIXTURES / "trusted.json"),
         "--now",
@@ -131,6 +209,7 @@ def test_apply_rewrites_same_tag_digest_only(tmp_path: Path) -> None:
 
 def test_print_digest_picks_usable_with_buffer() -> None:
     result = _run(
+        "--no-registry",
         "--data-file",
         str(FIXTURES / "trusted.json"),
         "--now",
@@ -143,6 +222,79 @@ def test_print_digest_picks_usable_with_buffer() -> None:
     assert result.returncode == 0
     assert result.stdout.strip() == (
         "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    )
+
+
+def test_print_latest_tag_falls_forward_to_registry_patch(tmp_path: Path) -> None:
+    """Data dead-ends at 0.4 but the live registry has 0.4.1."""
+    data_path = _write_lagged_data(tmp_path)
+    env = _stub_env(tmp_path)
+    result = _run_env(
+        env,
+        "--data-file",
+        str(data_path),
+        "--now",
+        NOW,
+        "--horizon-days",
+        "14",
+        "--print-latest-tag",
+        "quay.io/konflux-ci/tekton-catalog/task-lagged",
+    )
+    assert result.returncode == 0
+    assert result.stdout.strip() == "0.4.1"
+    assert "not listed yet" in result.stderr
+
+
+def test_unlisted_current_pin_exits_zero_with_warning(tmp_path: Path) -> None:
+    """A pin that already matches the live latest patch is only a warning."""
+    data_path = _write_lagged_data(tmp_path)
+    pin = _write_pin_yaml(
+        tmp_path,
+        f"quay.io/konflux-ci/tekton-catalog/task-lagged:0.4.1@{STUB_DIGEST}",
+    )
+    env = _stub_env(tmp_path)
+    result = _run_env(
+        env,
+        "--data-file",
+        str(data_path),
+        "--now",
+        NOW,
+        "--horizon-days",
+        "14",
+        "--json",
+        str(pin),
+    )
+    assert result.returncode == 0
+    payload = json.loads(result.stdout)
+    assert payload["results"][0]["status"] == "unlisted-current"
+    assert "not yet in data-acceptable-bundles" in result.stderr
+
+
+def test_registry_fallback_suggests_newer_patch_tag(tmp_path: Path) -> None:
+    """An unknown pin gets a concrete registry-based successor suggestion."""
+    data_path = _write_lagged_data(tmp_path)
+    pin = _write_pin_yaml(
+        tmp_path,
+        f"quay.io/konflux-ci/tekton-catalog/task-regnew:0.5@{OLD_DIGEST}",
+    )
+    env = _stub_env(tmp_path)
+    result = _run_env(
+        env,
+        "--data-file",
+        str(data_path),
+        "--now",
+        NOW,
+        "--horizon-days",
+        "14",
+        "--json",
+        str(pin),
+    )
+    assert result.returncode == 1
+    payload = json.loads(result.stdout)
+    row = payload["results"][0]
+    assert row["status"] == "untrusted"
+    assert row["suggested"] == (
+        f"quay.io/konflux-ci/tekton-catalog/task-regnew:0.5.1@{STUB_DIGEST}"
     )
 
 
