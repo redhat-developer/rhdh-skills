@@ -29,8 +29,10 @@ Task progress:
       Known no-major-bump packages (`http-proxy-middleware`) are re-pinned if
       they jump majors. Allowlisted leftovers (see `ancestor-allowlist.js`) are
       ancestor-bumped automatically when a CVE-vulnerable resolved version
-      remains. `react-router` / `react-router-dom` are co-bumped and
-      aligned to the same patch when either is in the bump set.
+      remains; only lockfile dependents are bumped, and incomplete runs
+      restore yarn.lock plus package.json. `react-router` /
+      `react-router-dom` are co-bumped and aligned to the same patch when
+      either is in the bump set.
       Do **not** run `bump-package-ancestors.js` for other packages unless the
       user explicitly asks.
       Re-run `check-dependabot-patch-status.js` afterward if needed

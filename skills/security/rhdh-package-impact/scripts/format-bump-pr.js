@@ -277,6 +277,35 @@ function printSection(heading, headers, rows) {
 }
 
 /**
+ * Summary bullets when an allowlisted ancestor bump edited package.json files.
+ */
+export function ancestorManifestSummaryNotes(rows) {
+  return (rows || [])
+    .filter(
+      row =>
+        row.ancestorAuto &&
+        Array.isArray(row.ancestorManifestPathsChanged) &&
+        row.ancestorManifestPathsChanged.length,
+    )
+    .map(row => {
+      const parents = Array.isArray(row.ancestorAttemptedParents)
+        ? row.ancestorAttemptedParents.join(', ')
+        : '';
+      const count = row.ancestorManifestPathsChanged.length;
+      return (
+        '- Ancestor bump for `' +
+        row.package +
+        '` edited ' +
+        count +
+        ' package.json' +
+        (count === 1 ? '' : 's') +
+        (parents ? ' (parents: ' + parents + ')' : '') +
+        '.'
+      );
+    });
+}
+
+/**
  * Build the Fully fixed / Partial leftovers / Unchanged markdown body for tests
  * and callers that do not want to spawn the CLI.
  *
@@ -416,6 +445,9 @@ async function main() {
         aligned +
         ').',
     );
+  }
+  for (const note of ancestorManifestSummaryNotes(rows)) {
+    console.log(note);
   }
   console.log('');
 

@@ -516,6 +516,8 @@ function buildRow({
     ancestorComplete: ancestorAuto?.complete ?? null,
     ancestorReverted: ancestorAuto?.reverted ?? null,
     ancestorBlockedReason: ancestorAuto?.blockedReason ?? null,
+    ancestorManifestPathsChanged: ancestorAuto?.manifestPathsChanged ?? [],
+    ancestorAttemptedParents: ancestorAuto?.attemptedParents ?? [],
     ancestorError:
       ancestorAuto?.error ||
       ancestorAuto?.yarnWhyError ||

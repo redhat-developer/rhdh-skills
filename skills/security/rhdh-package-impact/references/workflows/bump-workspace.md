@@ -45,8 +45,10 @@ hand-write CVE tables.
 2. `bump-workspace-packages.js` — `yarn up -R`, install, then dedupe on
    plugins monorepos only (rhdh-core skips dedupe unless `--dedupe`),
    classify, CVE summary. Skips `@backstage/*` / `@backstage-community/*`.
-   Allowlisted leftovers (`qs`) auto ancestor-bump. Known no-major-jump
-   packages (`http-proxy-middleware`) re-pin if they jumped majors.
+   Allowlisted leftovers (`qs`) auto ancestor-bump (lockfile dependents
+   only; incomplete runs restore yarn.lock + package.json). Known
+   no-major-jump packages (`http-proxy-middleware`) re-pin if they jumped
+   majors.
    `react-router` / `react-router-dom` co-bump.
    **release-1.10 only:** product / main Dependabot alerts are assumed to
    also apply to wrapped plugins under `dynamic-plugins/` (gap-closer);
