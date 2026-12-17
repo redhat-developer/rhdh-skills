@@ -38,6 +38,7 @@ import http.client
 import io
 import json
 import re
+import shlex
 import subprocess
 import sys
 import tarfile
@@ -58,7 +59,6 @@ QUAY = "https://quay.io"
 RHDH_REPO = "redhat-developer/rhdh"
 OVERLAY_REPO = "redhat-developer/rhdh-plugin-export-overlays"
 REPOS = {"rhdh": RHDH_REPO, "overlays": OVERLAY_REPO}
-REPO_KEYS = {value: key for key, value in REPOS.items()}
 
 SANITY_REPO = "redhat-developer/rhdh-plugin-export-overlays"
 SANITY_ISSUE = "4557"
@@ -71,12 +71,21 @@ DEFAULT_SINCE_DAYS = 4
 DEFAULT_MAX_RUNS = 4
 DEFAULT_TIMEOUT = 30
 SCAN_WORKERS = 8
+# A build log can be tens of megabytes. Keep the head and the tail: the setup
+# lines that name the images sit at the start, the chart pulls and failures at
+# the end, and nothing in between changes a verdict.
+MAX_RESPONSE_BYTES = 64 * 1024 * 1024
 
 INDEX_DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
 IMAGE_REF_RE = re.compile(
     r"(?P<ref>(?:(?:[a-z0-9-]+\.)+[a-z0-9-]+|localhost)(?::\d+)?/[A-Za-z0-9._/-]+)"
     r"(?:@(?P<digest>sha256:[0-9a-f]{64}))?"
 )
+# A value that is safe to put in a command we print. Anything else is reported
+# instead of being interpolated: the announcement is pasted text, not input we
+# control.
+CHART_VERSION_RE = re.compile(r"\d+\.\d+-\d+(?:-CI)?")
+TAG_RE = re.compile(r"\d+\.\d+(?:-\d+)?")
 
 # Component names are the vocabulary of the whole report: every log line, every
 # announced image, and every required-job entry speaks them.
@@ -94,27 +103,14 @@ COMPONENT_BY_REPOSITORY = {
     "rhdh/rhdh-rag-content-rhel10": "rag-content",
 }
 
-# The images a nightly log can prove something about. The chart is compared by
-# version, the rest by digest.
-CONTAINER_COMPONENTS = ("hub", "operator", "operator-bundle", "catalog-index", "must-gather")
-
-STATUS_ICON = {
-    "rc": "✅",
-    "partial": "◐",
-    "newer": "⏩",
-    "older": "❌",
-    "unverified": "❔",
-    "running": "⏳",
-    "not-run": "⛔",
-}
-STATUS_LABEL = {
-    "rc": "rc",
-    "partial": "partial",
-    "newer": "newer",
-    "older": "older",
-    "unverified": "unverified",
-    "running": "running",
-    "not-run": "not-run",
+STATUS = {
+    "rc": ("✅", "rc"),
+    "partial": ("◐", "partial"),
+    "newer": ("⏩", "newer"),
+    "older": ("❌", "older"),
+    "unverified": ("❔", "unverified"),
+    "running": ("⏳", "running"),
+    "not-run": ("⛔", "not-run"),
 }
 # Best run wins: a job that tested the RC once is covered even if a later
 # nightly moved on.
@@ -167,10 +163,12 @@ def component_for(repository: str) -> str:
         return COMPONENT_BY_REPOSITORY[repository]
     if "rhdh-hub-rhel" in repository:
         return "hub"
-    if repository.endswith("rhdh-operator") and "/rhdh-" in f"/{repository}":
-        return "operator"
-    if repository.endswith("rhdh-operator-bundle"):
+    # Bundle before operator: `rhdh-operator-bundle` also ends in `-bundle`, and
+    # a future stream may rename either one.
+    if repository.endswith("-operator-bundle"):
         return "operator-bundle"
+    if repository.endswith("-operator"):
+        return "operator"
     if repository.endswith("plugin-catalog-index"):
         return "catalog-index"
     if repository.endswith("/chart"):
@@ -302,7 +300,10 @@ LOG_PATTERNS = (
         "chart",
         re.compile(r"\[RHDHDeployment\] Helm chart version resolved to: (?P<version>\S+)"),
     ),
-    ("chart", re.compile(r"(?m)^Pulled: quay\.io/rhdh/chart:(?P<version>\S+)[ \t]*$")),
+    (
+        "chart",
+        re.compile(r"(?m)^\s*(?:\(stderr\)\s*)?Pulled: quay\.io/rhdh/chart:(?P<version>\S+)"),
+    ),
     (
         "operator",
         re.compile(r"RHDH operator install: (?P<kind>csv|operator|bundle|iib)=(?P<value>\S+)"),
@@ -311,17 +312,47 @@ LOG_PATTERNS = (
 OPERATOR_CSV = re.compile(
     r"clusterserviceversion\.operators\.coreos\.com/rhdh-operator\.v(\d+\.\d+\.\d+)"
 )
+# A step log line may carry the time it was written, e.g.
+# `[2026-12-17T02:37:03Z] ℹ Using CATALOG_INDEX_IMAGE: ...`. That instant is what
+# a floating tag is resolved against, so it is worth keeping.
+LINE_TIME = re.compile(r"^\[(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)\]")
 
 
-def _observation(component: str, kind: str, value: str, source: str, ref: str = "") -> dict:
-    return {"component": component, "kind": kind, "value": value, "ref": ref, "source": source}
+def _line_time(text: str, position: int) -> str | None:
+    """Return the timestamp of the log line that contains *position*, if any."""
+    line_start = text.rfind("\n", 0, position) + 1
+    match = LINE_TIME.match(text[line_start:])
+    return match.group(1) if match else None
+
+
+def _observation(
+    component: str,
+    kind: str,
+    value: str,
+    source: str,
+    ref: str = "",
+    time: str | None = None,
+) -> dict:
+    return {
+        "component": component,
+        "kind": kind,
+        "value": value,
+        "ref": ref,
+        "source": source,
+        "time": time,
+    }
 
 
 def _dedupe(observations: list[dict]) -> list[dict]:
-    seen: set[tuple[str, str, str]] = set()
+    seen: set[tuple[str, str, str, str]] = set()
     unique = []
     for observation in observations:
-        key = (observation["component"], observation["kind"], observation["value"])
+        key = (
+            observation["component"],
+            observation["kind"],
+            observation["value"],
+            observation.get("time") or "",
+        )
         if key in seen:
             continue
         seen.add(key)
@@ -339,9 +370,10 @@ def parse_step_log(text: str) -> dict:
     for component, pattern in LOG_PATTERNS:
         for match in pattern.finditer(text):
             groups = match.groupdict()
+            when = _line_time(text, match.start())
             if component == "chart":
                 observations.append(
-                    _observation(component, "version", groups["version"].strip(), "log")
+                    _observation(component, "version", groups["version"].strip(), "log", time=when)
                 )
                 continue
             if component == "operator":
@@ -349,20 +381,26 @@ def parse_step_log(text: str) -> dict:
                 parsed = IMAGE_REF_RE.search(value)
                 if parsed and parsed.group("digest"):
                     observations.append(
-                        _observation(component, "digest", parsed.group("digest"), "log", value)
+                        _observation(
+                            component, "digest", parsed.group("digest"), "log", value, when
+                        )
                     )
                 elif value.startswith("sha256:"):
-                    observations.append(_observation(component, "digest", value, "log", value))
+                    observations.append(
+                        _observation(component, "digest", value, "log", value, when)
+                    )
                 else:
-                    observations.append(_observation(component, "tag", value, "log", value))
+                    observations.append(_observation(component, "tag", value, "log", value, when))
                 continue
             ref = groups.get("ref", "")
             if groups.get("digest"):
-                observations.append(_observation(component, "digest", groups["digest"], "log", ref))
+                observations.append(
+                    _observation(component, "digest", groups["digest"], "log", ref, when)
+                )
             elif ref:
                 _, _, tag = ref.rpartition(":")
                 if tag and "/" not in tag:
-                    observations.append(_observation(component, "tag", tag, "log", ref))
+                    observations.append(_observation(component, "tag", tag, "log", ref, when))
 
     csv_match = OPERATOR_CSV.search(text)
     return {
@@ -434,33 +472,107 @@ def classify_observation(
     announcement: dict,
     digest_sets: dict,
     build_lookup,
-) -> str:
-    """Classify one observation as rc, newer, older, or unknown."""
+    tag_resolver=None,
+    window: tuple[datetime.datetime, datetime.datetime] | None = None,
+) -> tuple[str, dict]:
+    """Classify one observation as rc, newer, older, or unknown.
+
+    A tag with no build number (`2.1`, `next`) names no build, so it is resolved
+    through the tag's Quay history at the instant the log line was written. The
+    returned observation carries that digest and says where it came from.
+    """
+    observation = dict(observation)
     component = observation["component"]
     stream = announcement["stream"]
     announced = dict(announcement.get("components", {}).get(component) or {})
     if component == "chart":
         announced = dict(announcement.get("chart") or {})
 
+    if observation["kind"] == "tag" and tag_resolver is not None and window is not None:
+        if build_number(observation["value"], stream) is None:
+            repository = observation_repository(observation, announcement)
+            moment = _optional_time(observation.get("time")) or window[0]
+            resolved = tag_resolver(
+                repository,
+                observation["value"],
+                moment,
+                observation.get("time") is not None,
+                window,
+            )
+            if resolved is None:
+                return "unknown", observation
+            observation["resolved_from"] = "tag-history"
+            observation["tag"] = observation["value"]
+            observation["digest"] = resolved
+            observation["kind"] = "digest"
+            observation["value"] = resolved
+
     if observation["kind"] == "digest":
         digests = set(digest_sets.get(component) or [])
         if observation["value"] in digests:
-            return "rc"
+            return "rc", observation
         if build_lookup is None:
-            return "unknown"
+            return "unknown", observation
         observed_build = build_lookup(announced.get("repository"), observation["value"], stream)
         announced_value = announced.get("tag") or announced.get("version")
         expected = build_number(announced_value, stream)
         if observed_build is None or expected is None:
-            return "unknown"
+            return "unknown", observation
         if observed_build == expected:
-            return "rc"
-        return "newer" if observed_build > expected else "older"
+            return "rc", observation
+        return ("newer" if observed_build > expected else "older"), observation
 
     announced_value = announced.get("version") if observation["kind"] == "version" else None
     if announced_value is None:
         announced_value = announced.get("tag")
-    return compare_build(observation["value"], announced_value, stream)
+    return compare_build(observation["value"], announced_value, stream), observation
+
+
+def observation_repository(observation: dict, announcement: dict) -> str | None:
+    """Return the Quay repository a floating tag belongs to."""
+    ref = observation.get("ref") or ""
+    if ref:
+        # The ref may carry a tag or a digest; the repository is the path part.
+        match = IMAGE_REF_RE.search(ref)
+        if match:
+            _, repository = _split_ref(match.group("ref"))
+            return repository
+    announced = announcement.get("components", {}).get(observation["component"]) or {}
+    return announced.get("repository")
+
+
+def tag_history_digest(
+    history: list[dict],
+    tag: str,
+    moment: datetime.datetime,
+    precise: bool,
+    window: tuple[datetime.datetime, datetime.datetime],
+) -> dict:
+    """Return the digest a floating tag pointed at *moment*, or why it cannot.
+
+    The tag history is the list of intervals the tag has pointed at each digest.
+    With a log timestamp the interval is authoritative. With only the run start,
+    a move anywhere in the run makes the pull time unknown.
+    """
+    entries = sorted(
+        (entry for entry in history if entry.get("name") in (tag, None)),
+        key=lambda entry: entry.get("start_ts") or 0,
+    )
+    if not entries:
+        return {"state": "missing", "reason": "no history for this tag"}
+    start, end = window
+    if not precise and any(
+        start.timestamp() < entry["start_ts"] <= end.timestamp() for entry in entries
+    ):
+        return {"state": "ambiguous", "reason": "the tag moved during the run"}
+    for entry in entries:
+        started = entry.get("start_ts")
+        ended = entry.get("end_ts")
+        if started is None:
+            continue
+        if started <= moment.timestamp() and (ended is None or moment.timestamp() < ended):
+            return {"state": "resolved", "digest": entry.get("digest"), "start_ts": started}
+    return {"state": "missing", "reason": "the tag had no interval at that instant"}
 
 
 def classify_components(
@@ -468,6 +580,8 @@ def classify_components(
     announcement: dict,
     digest_sets: dict,
     build_lookup,
+    tag_resolver=None,
+    window: tuple[datetime.datetime, datetime.datetime] | None = None,
 ) -> dict:
     """Group observations per component and take the strongest state of each.
 
@@ -476,11 +590,16 @@ def classify_components(
     """
     components: dict[str, dict] = {}
     for observation in observations:
-        state = classify_observation(observation, announcement, digest_sets, build_lookup)
-        entry = components.setdefault(
-            observation["component"], {"state": "unknown", "evidence": []}
+        state, classified = classify_observation(
+            observation,
+            announcement,
+            digest_sets,
+            build_lookup,
+            tag_resolver,
+            window,
         )
-        entry["evidence"].append({**observation, "state": state})
+        entry = components.setdefault(classified["component"], {"state": "unknown", "evidence": []})
+        entry["evidence"].append({**classified, "state": state})
         if STATE_RANK[state] > STATE_RANK[entry["state"]]:
             entry["state"] = state
     return components
@@ -497,7 +616,12 @@ def required_components(repo_key: str, short_name: str) -> tuple[str, ...]:
 
 
 def run_verdict(components: dict, required: tuple[str, ...], result: str) -> str:
-    """Reduce one run to a single verdict."""
+    """Reduce one run to a single verdict.
+
+    `rc`, `newer`, and `older` all describe a complete picture, so a run missing
+    evidence for a required component can be neither: it is `partial` at best,
+    and `unverified` when nothing it did have identified a build.
+    """
     if (result or "").upper() in {"", "PENDING"}:
         return "running"
     states = {name: entry["state"] for name, entry in components.items()}
@@ -505,7 +629,9 @@ def run_verdict(components: dict, required: tuple[str, ...], result: str) -> str
     missing = [name for name in required if name not in states]
     if not values:
         return "unverified"
-    if values <= {"rc"} and not missing:
+    if missing:
+        return "partial" if values & {"rc", "newer", "older"} else "unverified"
+    if values <= {"rc"}:
         return "rc"
     if values <= {"unknown"}:
         return "unverified"
@@ -607,29 +733,47 @@ def trigger_inputs(announcement: dict, requirement: dict, short: str) -> dict:
 
     Operator jobs cannot be pinned to the RC operator build: they install the
     newest `-v x.y` IIB and only the hub image override applies. Say so instead
-    of printing a flag that does nothing.
+    of printing a flag that does nothing. Every value is checked against the
+    shape a real build has before it reaches a command, and quoted after that:
+    the announcement is pasted text, and a typo must not become shell input.
     """
     job = full_job_name(requirement["repo"], announcement["branch"], short)
     hub = announcement.get("components", {}).get("hub") or {}
     index = announcement.get("components", {}).get("catalog-index") or {}
     chart = announcement.get("chart") or {}
     args = ["--job", job]
+    warnings: list[str] = []
+
+    def checked(flag: str, value: str | None, pattern: re.Pattern) -> None:
+        if not value:
+            return
+        if not pattern.fullmatch(value):
+            warnings.append(f"{flag} {value!r} is not a build value; it was not printed")
+            return
+        args.extend([flag, value])
+
     index_ref = None
-    if index.get("tag"):
-        index_ref = f"{index['registry']}/{index['repository']}:{index['tag']}"
+    if index.get("tag") and index.get("registry") and index.get("repository"):
+        if TAG_RE.fullmatch(index["tag"]):
+            index_ref = f"{index['registry']}/{index['repository']}:{index['tag']}"
+        else:
+            warnings.append(f"catalog index tag {index['tag']!r} is not a build value")
     if requirement["repo"] == RHDH_REPO:
         if hub.get("repository") and hub.get("tag"):
-            args += ["--image-repo", hub["repository"], "--tag", hub["tag"]]
+            args.extend(["--image-repo", hub["repository"]])
+            checked("--tag", hub["tag"], TAG_RE)
         if index_ref:
-            args += ["--catalog-index-image", index_ref]
-        if chart.get("version") and "operator" not in short:
-            args += ["--chart-version", chart["version"]]
+            args.extend(["--catalog-index-image", index_ref])
+        if "operator" not in short:
+            checked("--chart-version", chart.get("version"), CHART_VERSION_RE)
     elif index_ref:
-        args += ["--catalog-index-image", index_ref]
+        args.extend(["--catalog-index-image", index_ref])
+
     return {
         "job": job,
         "args": args,
-        "command": "/rhdh-prow-trigger " + " ".join(args),
+        "command": shlex.join(["/rhdh-prow-trigger", *args]),
+        "warnings": warnings,
         "shared_cluster": is_shared_cluster(short),
         "note": (
             "Operator jobs install the newest -v x.y IIB; only the hub image is pinned."
@@ -644,6 +788,14 @@ def plan(announcement: dict, scan: dict) -> dict:
     configured = scan.get("configured") or {}
     by_key = {(entry["repo"], entry["name"]): entry for entry in scan.get("jobs", [])}
     requirements = required_jobs(announcement["kind"], configured)
+    problems = list(scan.get("problems") or [])
+    if not scan.get("jobs"):
+        problems.append(
+            "the scan reported no jobs, so nothing can be called covered; "
+            "check that the branch is configured in Prow and re-run the scan"
+        )
+    if not requirements:
+        problems.append("no required job could be derived from the scan's configured-job list")
 
     rows: list[dict] = []
     for requirement in requirements:
@@ -714,7 +866,9 @@ def plan(announcement: dict, scan: dict) -> dict:
         "branch": announcement["branch"],
         "required": rows,
         "gaps": [row for row in rows if row["status"] != "ok"],
-        "ok": all(row["status"] == "ok" for row in rows),
+        "problems": problems,
+        # Fail closed: an empty plan is not a pass.
+        "ok": bool(rows) and not problems and all(row["status"] == "ok" for row in rows),
     }
 
 
@@ -755,7 +909,11 @@ def parse_release_sanity_comments(comments: list[dict]) -> list[dict]:
 def release_sanity_result(
     results: list[dict], chart_version: str | None, digest_sets: dict
 ) -> dict:
-    """Find the newest release-sanity result for this chart and compare digests."""
+    """Find the newest release-sanity result for this chart and compare digests.
+
+    A result that names the image without a digest proves nothing either way, so
+    it is `unknown`, not a mismatch.
+    """
     if chart_version is None:
         return {"status": "unknown", "reason": "the announcement carries no chart build"}
     for result in results:
@@ -763,6 +921,14 @@ def release_sanity_result(
             continue
         image_digest = (result.get("image") or "").rpartition("@")[2]
         index_digest = (result.get("catalog_index") or "").rpartition("@")[2]
+        if not INDEX_DIGEST_RE.fullmatch(image_digest) or not INDEX_DIGEST_RE.fullmatch(
+            index_digest
+        ):
+            return {
+                **result,
+                "status": "unknown",
+                "reason": "the result comment names the images without digests",
+            }
         image_match = image_digest in set(digest_sets.get("hub") or [])
         index_match = index_digest in set(digest_sets.get("catalog-index") or [])
         return {
@@ -816,16 +982,44 @@ def catalog_index_sanity_result(runs: list[dict], digest_sets: dict) -> dict:
 # --- HTTP plumbing ---
 
 
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow redirects without carrying a registry token to another host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102 - stdlib hook
+        new_request = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_request is not None:
+            old_host = urllib.parse.urlsplit(req.full_url).netloc
+            new_host = urllib.parse.urlsplit(newurl).netloc
+            if old_host != new_host:
+                new_request.remove_header("Authorization")
+        return new_request
+
+
+OPENER = urllib.request.build_opener(_SafeRedirectHandler())
+
+
+def _bounded(body: bytes) -> bytes:
+    """Keep the head and the tail of an oversized body."""
+    if len(body) <= MAX_RESPONSE_BYTES:
+        return body
+    half = MAX_RESPONSE_BYTES // 2
+    return (
+        body[:half]
+        + b"\n[... truncated by rc_verify: response exceeded the size cap ...]\n"
+        + body[-half:]
+    )
+
+
 def http_get(
     url: str, headers: dict | None = None, timeout: int = DEFAULT_TIMEOUT
 ) -> tuple[int, dict, bytes]:
     """GET a URL and return status, headers, and body without raising for 4xx."""
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **(headers or {})})
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.status, dict(response.headers), response.read()
+        with OPENER.open(request, timeout=timeout) as response:
+            return response.status, dict(response.headers), _bounded(response.read())
     except urllib.error.HTTPError as error:
-        return error.code, dict(error.headers or {}), error.read() or b""
+        return error.code, dict(error.headers or {}), _bounded(error.read() or b"")
     except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as error:
         raise RcVerifyError(f"GET {url} failed: {error}") from error
 
@@ -847,7 +1041,19 @@ class Quay:
         self.timeout = timeout
         self._tokens: dict[str, str] = {}
         self._tags: dict[tuple[str, str], list[dict]] = {}
+        self._history: dict[tuple[str, str], list[dict]] = {}
         self._lock = threading.Lock()
+
+    @staticmethod
+    def _json(body: bytes, what: str) -> dict:
+        """Parse a registry response, naming what failed."""
+        try:
+            document = json.loads(body.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError) as error:
+            raise RcVerifyError(f"Quay returned unreadable JSON for {what}: {error}") from error
+        if not isinstance(document, dict):
+            raise RcVerifyError(f"Quay returned an unexpected document for {what}")
+        return document
 
     def token(self, repository: str) -> str:
         with self._lock:
@@ -859,7 +1065,7 @@ class Quay:
         status, _, body = http_get(f"{QUAY}/v2/auth?{query}", timeout=self.timeout)
         if status != 200:
             raise RcVerifyError(f"Quay token request failed for {repository}: HTTP {status}")
-        token = json.loads(body.decode("utf-8")).get("token", "")
+        token = self._json(body, f"token for {repository}").get("token", "")
         with self._lock:
             self._tokens[repository] = token
         return token
@@ -879,7 +1085,7 @@ class Quay:
             return {"status": 404, "digest": None, "media_type": None, "body": None}
         if status != 200:
             raise RcVerifyError(f"Quay manifest {repository}:{reference} returned HTTP {status}")
-        document = json.loads(body.decode("utf-8"))
+        document = self._json(body, f"{repository}:{reference}")
         return {
             "status": 200,
             "digest": digest,
@@ -919,13 +1125,57 @@ class Quay:
         )
         if status != 200:
             raise RcVerifyError(f"Quay tag list for {repository} returned HTTP {status}")
+        document = self._json(body, f"tag list for {repository}")
         tags = [
             {"name": tag.get("name", ""), "digest": tag.get("manifest_digest", "")}
-            for tag in json.loads(body.decode("utf-8")).get("tags", [])
+            for tag in document.get("tags") or []
+            if isinstance(tag, dict)
         ]
         with self._lock:
             self._tags[key] = tags
         return tags
+
+    def tag_history(self, repository: str, tag: str) -> list[dict]:
+        """Return every interval a floating tag has pointed at a digest.
+
+        Quay keeps the history: each entry carries `manifest_digest`, `start_ts`,
+        and an `end_ts` that is null while the tag still points there. That is
+        how a run that logged only `plugin-catalog-index:2.1` can still be
+        traced to the digest it actually pulled.
+        """
+        key = (repository, tag)
+        with self._lock:
+            if key in self._history:
+                return self._history[key]
+        query = urllib.parse.urlencode(
+            {"specificTag": tag, "onlyActiveTags": "false", "limit": 100}
+        )
+        status, _, body = http_get(
+            f"{QUAY}/api/v1/repository/{repository}/tag/?{query}", timeout=self.timeout
+        )
+        if status != 200:
+            raise RcVerifyError(f"Quay tag history for {repository}:{tag} returned HTTP {status}")
+        document = self._json(body, f"tag history for {repository}:{tag}")
+        entries = []
+        for entry in document.get("tags") or []:
+            if not isinstance(entry, dict):
+                continue
+            started = entry.get("start_ts")
+            ended = entry.get("end_ts")
+            if not isinstance(started, int):
+                continue
+            entries.append(
+                {
+                    "name": entry.get("name") or tag,
+                    "digest": entry.get("manifest_digest") or "",
+                    "start_ts": started,
+                    "end_ts": ended if isinstance(ended, int) else None,
+                }
+            )
+        entries.sort(key=lambda entry: entry["start_ts"])
+        with self._lock:
+            self._history[key] = entries
+        return entries
 
 
 def quay_build_lookup(quay: Quay):
@@ -946,6 +1196,31 @@ def quay_build_lookup(quay: Quay):
         return max(builds) if builds else None
 
     return lookup
+
+
+def quay_tag_resolver(quay: Quay):
+    """Return a callable that resolves a floating tag at an instant, or None."""
+
+    def resolve(
+        repository: str | None,
+        tag: str,
+        moment: datetime.datetime,
+        precise: bool,
+        window: tuple[datetime.datetime, datetime.datetime],
+    ) -> str | None:
+        if not repository:
+            return None
+        try:
+            history = quay.tag_history(repository, tag)
+        except RcVerifyError as error:
+            print(f"[WARN] tag history for {repository}:{tag}: {error}", file=sys.stderr)
+            return None
+        resolved = tag_history_digest(history, tag, moment, precise, window)
+        if resolved["state"] != "resolved" or not resolved.get("digest"):
+            return None
+        return resolved["digest"]
+
+    return resolve
 
 
 def helm_chart_values(quay: Quay, repository: str, manifest: dict) -> tuple[str, str] | None:
@@ -1201,11 +1476,11 @@ def preflight(announcement: dict, quay: Quay) -> dict:
     blocking = [
         entry for entry in components.values() if entry["state"] not in {"match", "tag-moved"}
     ]
-    chart_ok = chart_report["state"] in {
-        "match",
-        "tag-moved",
-        "not-announced",
-    } and chart_report.get("pins_announced_index", True)
+    # An unverifiable chart is not a pass: `ok` means everything the announcement
+    # named was checked and agrees. A pin that cannot be read is reported but does
+    # not block on its own.
+    pins = chart_report.get("pins_announced_index")
+    chart_ok = chart_report["state"] in {"match", "tag-moved"} and pins is not False
     return {
         "version": announcement["version"],
         "branch": announcement["branch"],
@@ -1266,7 +1541,13 @@ def json_array_after(text: str, marker: str) -> list:
         elif character == "]":
             depth -= 1
             if depth == 0:
-                return json.loads(text[start : position + 1])
+                try:
+                    document = json.loads(text[start : position + 1])
+                except ValueError as error:
+                    raise RcVerifyError(f"unreadable {marker} array: {error}") from error
+                if not isinstance(document, list):
+                    raise RcVerifyError(f"the {marker} value is not an array")
+                return document
     return []
 
 
@@ -1302,17 +1583,23 @@ class Prow:
         if status != 200:
             raise RcVerifyError(f"Prow job history for {job} returned HTTP {status}")
         builds = json_array_after(body.decode("utf-8", "replace"), "allBuilds")
-        return [
-            {
-                "id": str(build.get("ID")),
-                "started": build.get("Started") or "",
-                "result": build.get("Result") or "",
-                "url": f"{PROW}{build.get('SpyglassLink')}"
-                if build.get("SpyglassLink")
-                else f"{PROW}/view/gs/{RESULTS_BUCKET}/logs/{job}/{build.get('ID')}",
-            }
-            for build in builds
-        ]
+        runs = []
+        for build in builds:
+            if not isinstance(build, dict) or build.get("ID") is None:
+                continue
+            duration = build.get("Duration")
+            runs.append(
+                {
+                    "id": str(build.get("ID")),
+                    "started": build.get("Started") or "",
+                    "duration": duration if isinstance(duration, int) else 0,
+                    "result": build.get("Result") or "",
+                    "url": f"{PROW}{build.get('SpyglassLink')}"
+                    if build.get("SpyglassLink")
+                    else f"{PROW}/view/gs/{RESULTS_BUCKET}/logs/{job}/{build.get('ID')}",
+                }
+            )
+        return runs
 
     def prowjob(self, job: str, run_id: str) -> dict:
         url = f"{GCS}/{RESULTS_BUCKET}/logs/{job}/{run_id}/prowjob.json"
@@ -1320,9 +1607,10 @@ class Prow:
         if status != 200:
             return {}
         try:
-            return json.loads(body.decode("utf-8"))
-        except json.JSONDecodeError:
+            document = json.loads(body.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
             return {}
+        return document if isinstance(document, dict) else {}
 
     def step_log(self, job: str, run_id: str) -> str | None:
         test = job_test_name(job)
@@ -1335,7 +1623,11 @@ class Prow:
         )
         if status != 200:
             return None
-        prefixes = json.loads(body.decode("utf-8")).get("prefixes") or []
+        try:
+            document = json.loads(body.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return None
+        prefixes = (document.get("prefixes") if isinstance(document, dict) else None) or []
         # A cluster job also writes mapt create/destroy, gather, and alert steps.
         # Only the step that drives RHDH logs which images it deployed.
         candidates = [
@@ -1383,6 +1675,7 @@ def scan_run(
     quay: Quay,
     digest_sets: dict,
     build_lookup,
+    tag_resolver,
     job: str,
     repo_key: str,
     run: dict,
@@ -1393,7 +1686,15 @@ def scan_run(
     log = prow.step_log(job, run["id"])
     parsed = parse_step_log(log) if log else {"observations": [], "operator_csv": None}
     observations = parsed["observations"] + observations_from_overrides(overrides)
-    components = classify_components(observations, announcement, digest_sets, build_lookup)
+    window = run_window(run)
+    components = classify_components(
+        observations,
+        announcement,
+        digest_sets,
+        build_lookup,
+        tag_resolver,
+        window,
+    )
     verdict = run_verdict(
         components, required_components(repo_key, job_short_name(job)), run["result"]
     )
@@ -1408,6 +1709,17 @@ def scan_run(
     }
 
 
+def run_window(run: dict) -> tuple[datetime.datetime, datetime.datetime]:
+    """Return [started, finished or now] for a run, used to time tag lookups."""
+    start = _parse_time(run["started"])
+    duration = run.get("duration") or 0
+    if run.get("result", "").upper() in {"", "PENDING"} or not duration:
+        end = datetime.datetime.now(datetime.timezone.utc)
+    else:
+        end = start + datetime.timedelta(seconds=duration / 1_000_000_000)
+    return start, max(start, end)
+
+
 def scan(
     announcement: dict,
     *,
@@ -1417,18 +1729,34 @@ def scan(
     prow: Prow,
     quay: Quay,
 ) -> dict:
-    """Classify the recent nightly runs of every configured job on the branch."""
-    digest_sets = announced_digest_sets(announcement, quay)
+    """Classify the recent nightly runs of every configured job on the branch.
+
+    Fail closed: a repository whose job list cannot be read, or that has no job
+    on this branch, is reported as a problem instead of producing an empty plan
+    that reads as "nothing to do".
+    """
+    problems: list[str] = []
+    try:
+        digest_sets = announced_digest_sets(announcement, quay)
+    except RcVerifyError as error:
+        digest_sets = {}
+        problems.append(f"the announced digests could not be expanded: {error}")
     build_lookup = quay_build_lookup(quay)
+    tag_resolver = quay_tag_resolver(quay)
 
     configured: dict[str, list[str]] = {}
-    jobs: list[dict] = []
     ranges: list[tuple[str, str, str]] = []
     for repo_key in repo_keys:
         repo = REPOS[repo_key]
-        names = [
-            name for name in prow.configured_jobs(repo) if f"-{announcement['branch']}-" in name
-        ]
+        try:
+            names = [
+                name for name in prow.configured_jobs(repo) if f"-{announcement['branch']}-" in name
+            ]
+        except RcVerifyError as error:
+            names = []
+            problems.append(f"{repo}: the configured job list is unreadable: {error}")
+        if not names:
+            problems.append(f"{repo}: no configured nightly job found for {announcement['branch']}")
         configured[repo_key] = [job_short_name(name) for name in names]
         ranges.extend((repo_key, name, job_short_name(name)) for name in names)
 
@@ -1437,15 +1765,15 @@ def scan(
         entry = {"repo": REPOS[repo_key], "repo_key": repo_key, "name": short, "runs": []}
         try:
             history = prow.job_history(job)
-        except RcVerifyError as error:
+            recent = [
+                run for run in history if run["started"] and _parse_time(run["started"]) >= since
+            ][:max_runs]
+        except (RcVerifyError, ValueError) as error:
             entry["error"] = str(error)
             entry["best_run"] = None
             entry["running"] = None
             entry["verdict"] = "unverified"
             return entry
-        recent = [
-            run for run in history if run["started"] and _parse_time(run["started"]) >= since
-        ][:max_runs]
         for run in recent:
             try:
                 entry["runs"].append(
@@ -1455,13 +1783,23 @@ def scan(
                         quay=quay,
                         digest_sets=digest_sets,
                         build_lookup=build_lookup,
+                        tag_resolver=tag_resolver,
                         job=job,
                         repo_key=repo_key,
                         run=run,
                     )
                 )
-            except RcVerifyError as error:
-                entry["runs"].append({**run, "verdict": "unverified", "error": str(error)})
+            except (RcVerifyError, ValueError, KeyError, TypeError) as error:
+                entry["runs"].append(
+                    {
+                        **run,
+                        "short": short,
+                        "verdict": "unverified",
+                        "components": {},
+                        "overrides": {},
+                        "error": str(error),
+                    }
+                )
         best = best_run(entry["runs"])
         entry["best_run"] = best
         if best is None:
@@ -1475,6 +1813,10 @@ def scan(
         jobs = list(pool.map(collect, ranges))
 
     jobs.sort(key=lambda entry: (entry["repo_key"], entry["name"]))
+    if not jobs:
+        problems.append("the scan produced no jobs for any repository")
+    for problem in problems:
+        print(f"[WARN] {problem}", file=sys.stderr)
     return {
         "version": announcement["version"],
         "branch": announcement["branch"],
@@ -1482,16 +1824,29 @@ def scan(
         "configured": configured,
         "digest_sets": digest_sets,
         "jobs": jobs,
+        "problems": problems,
     }
 
 
 def _parse_time(value: str) -> datetime.datetime:
     """Parse an ISO 8601 timestamp into an aware UTC datetime."""
-    text = value.strip().replace("Z", "+00:00")
-    parsed = datetime.datetime.fromisoformat(text)
+    try:
+        parsed = datetime.datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except (ValueError, AttributeError) as error:
+        raise RcVerifyError(f"unreadable timestamp {value!r}: {error}") from error
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=datetime.timezone.utc)
     return parsed.astimezone(datetime.timezone.utc)
+
+
+def _optional_time(value: str | None) -> datetime.datetime | None:
+    """Parse a timestamp that may be absent, returning None when it is unusable."""
+    if not value:
+        return None
+    try:
+        return _parse_time(value)
+    except RcVerifyError:
+        return None
 
 
 # --- GitHub sanity ---
@@ -1545,7 +1900,20 @@ def workflow_available(branch: str) -> bool:
 def release_sanity(announcement: dict, digest_sets: dict) -> dict:
     """Read the newest `/sanity` result comment for this chart."""
     chart_version = (announcement.get("chart") or {}).get("version")
-    trigger = f'gh issue comment {SANITY_ISSUE} -R {SANITY_REPO} --body "/sanity {chart_version}"'
+    trigger = None
+    if chart_version and CHART_VERSION_RE.fullmatch(chart_version):
+        trigger = shlex.join(
+            [
+                "gh",
+                "issue",
+                "comment",
+                SANITY_ISSUE,
+                "-R",
+                SANITY_REPO,
+                "--body",
+                f"/sanity {chart_version}",
+            ]
+        )
     if stream_below_harness(announcement):
         return {
             "available": False,
@@ -1554,14 +1922,14 @@ def release_sanity(announcement: dict, digest_sets: dict) -> dict:
             "trigger": None,
         }
     comments = gh_json(["api", f"repos/{SANITY_REPO}/issues/{SANITY_ISSUE}/comments?per_page=100"])
-    if comments is None:
+    if comments is None or not isinstance(comments, list):
         return {
             "available": True,
             "status": "unknown",
             "reason": "gh could not read the release sanity issue",
             "trigger": trigger,
         }
-    parsed = parse_release_sanity_comments(comments)
+    parsed = parse_release_sanity_comments([item for item in comments if isinstance(item, dict)])
     return {
         "available": True,
         "trigger": trigger,
@@ -1575,10 +1943,20 @@ def catalog_index_sanity(announcement: dict, digest_sets: dict) -> dict:
     branch = announcement["branch"]
     index = announcement.get("components", {}).get("catalog-index") or {}
     trigger = None
-    if index.get("digest"):
-        trigger = (
-            f"gh workflow run {SANITY_WORKFLOW} -R {SANITY_REPO} --ref {branch} "
-            f"-f catalog_index_image={index['registry']}/{index['repository']}@{index['digest']}"
+    if index.get("digest") and index.get("registry") and index.get("repository"):
+        trigger = shlex.join(
+            [
+                "gh",
+                "workflow",
+                "run",
+                SANITY_WORKFLOW,
+                "-R",
+                SANITY_REPO,
+                "--ref",
+                branch,
+                "-f",
+                f"catalog_index_image={index['registry']}/{index['repository']}@{index['digest']}",
+            ]
         )
     if stream_below_harness(announcement) or not workflow_available(branch):
         return {
@@ -1603,7 +1981,7 @@ def catalog_index_sanity(announcement: dict, digest_sets: dict) -> dict:
             "databaseId,event,headBranch,conclusion,createdAt,url",
         ]
     )
-    if runs is None:
+    if runs is None or not isinstance(runs, list):
         return {
             "available": True,
             "status": "unknown",
@@ -1612,6 +1990,8 @@ def catalog_index_sanity(announcement: dict, digest_sets: dict) -> dict:
         }
     evidence = []
     for run in runs:
+        if not isinstance(run, dict) or run.get("databaseId") is None:
+            continue
         code, log = gh(
             ["run", "view", str(run["databaseId"]), "-R", SANITY_REPO, "--log"], timeout=180
         )
@@ -1679,6 +2059,8 @@ def _evidence_text(run: dict) -> str:
         value = observation["value"]
         if observation["kind"] == "digest":
             value = value.split(":", 1)[1][:8]
+        if observation.get("resolved_from") == "tag-history":
+            value = f"{observation['tag']}@tag-history" if observation.get("tag") else value
         parts.append(f"{component}={entry['state']}({value})")
     if run.get("operator_csv"):
         parts.append(f"csv={run['operator_csv']}")
@@ -1693,8 +2075,8 @@ def render_scan_table(scan_report: dict) -> str:
     ]
     for entry in scan_report["jobs"]:
         best = entry.get("best_run")
-        icon = STATUS_ICON.get(entry["verdict"], "?")
-        status = f"{icon} {STATUS_LABEL.get(entry['verdict'], entry['verdict'])}"
+        icon, label = STATUS.get(entry["verdict"], ("?", entry["verdict"]))
+        status = f"{icon} {label}"
         if best is None:
             detail = entry.get("error") or f"no run since {scan_report['since']}"
             lines.append(f"| {status} | {entry['repo_key']}/{entry['name']} | — | {detail} | — |")
@@ -1720,10 +2102,14 @@ def render_plan_table(report: dict) -> str:
         run_text = f"{run['verdict']} ({run['result']}) {run['url']}" if run else row["reason"]
         trigger = row["trigger"]["command"] if row["status"] != "ok" else "—"
         note = " ⚠ shared cluster" if row["trigger"]["shared_cluster"] else ""
+        if row["trigger"].get("warnings"):
+            note += " ⚠ " + "; ".join(row["trigger"]["warnings"])
         lines.append(
             f"| {icons.get(row['status'], '?')} {row['status']} | {row['name']} | "
             f"{run_text} | `{trigger}`{note} |"
         )
+    for problem in report.get("problems") or []:
+        lines.append(f"\n> {problem}")
     return "\n".join(lines)
 
 
@@ -1759,7 +2145,7 @@ def _since(value: str | None) -> datetime.datetime:
         )
     try:
         return _parse_time(value)
-    except ValueError as error:
+    except RcVerifyError as error:
         raise RcVerifyError(
             f"--since needs an ISO 8601 datetime such as 2026-12-16T00:00:00Z: {error}"
         ) from error

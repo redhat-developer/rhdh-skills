@@ -9,7 +9,10 @@ sneak in unnoticed.
 from __future__ import annotations
 
 import importlib.util
+import io
 import sys
+import tarfile
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -28,6 +31,7 @@ INDEX_DIGEST = "sha256:b343353bda82e7cb8e523e1b1e82711f7c7608866f96a62a1640f370a
 INDEX_CHILD = "sha256:68a14386ea81d7a89b31c4575915f8c0b9655bb986004f28dc36b0d8017169dd"
 OPERATOR_DIGEST = "sha256:4d16cb3312fa481348f4873c7ad475e1e0b5ea9bc1a466c2a6aabf8001f077eb"
 BUNDLE_DIGEST = "sha256:e8072148a3e35614a49be828bba2791144458a0e7e32f13136b56d040385bc7e"
+MUST_GATHER_DIGEST = "sha256:88acc7278f4c5c3bbafab25b5f4190ed56335c6c4cdd2c6fac2dadc554820e6c"
 
 ANNOUNCEMENT_211 = f"""\
 *:announcement: 2.1.1 RC1 is available + ready for testing :announcement:* :quay: *Quay Images:*```\
@@ -94,7 +98,7 @@ def offline(monkeypatch):
     def unexpected_io(*_args, **_kwargs):
         pytest.fail("Unexpected network or subprocess access")
 
-    monkeypatch.setattr(RC.urllib.request, "urlopen", unexpected_io)
+    monkeypatch.setattr(RC.OPENER, "open", unexpected_io)
     monkeypatch.setattr(RC.subprocess, "run", unexpected_io)
 
 
@@ -107,11 +111,40 @@ def build_lookup(mapping: dict):
     return lookup
 
 
-def classify(log: str, result: str = "SUCCESS", repo_key: str = "rhdh", job="e2e-ocp-helm-nightly"):
+def tag_resolver(mapping: dict):
+    """Resolve a floating tag through a fixed history, keyed by repository."""
+
+    def resolve(repository, tag, moment, precise, window):
+        history = mapping.get(repository)
+        if history is None:
+            return None
+        result = RC.tag_history_digest(history, tag, moment, precise, window)
+        return result.get("digest") if result["state"] == "resolved" else None
+
+    return resolve
+
+
+def window(start: str = "2026-12-17T02:30:00Z", end: str = "2026-12-17T04:30:00Z"):
+    return (RC._parse_time(start), RC._parse_time(end))
+
+
+def classify(
+    log: str,
+    result: str = "SUCCESS",
+    repo_key: str = "rhdh",
+    job="e2e-ocp-helm-nightly",
+    resolver=None,
+    run_window=None,
+):
     parsed = RC.parse_step_log(log)
     announcement = RC.parse_announcement(ANNOUNCEMENT_211)
     components = RC.classify_components(
-        parsed["observations"], announcement, DIGEST_SETS, build_lookup({})
+        parsed["observations"],
+        announcement,
+        DIGEST_SETS,
+        build_lookup({}),
+        resolver,
+        run_window,
     )
     required = RC.required_components(repo_key, job)
     return components, RC.run_verdict(components, required, result)
@@ -236,6 +269,7 @@ def test_a_run_on_newer_builds_is_newer():
         "Using image: quay.io/rhdh/rhdh-hub-rhel10:2.1, with digest: "
         "sha256:1111111111111111111111111111111111111111111111111111111111111111\n"
         "oci://quay.io/rhdh/chart --version 2.1-259-CI\n"
+        "Using CATALOG_INDEX_IMAGE: quay.io/rhdh/plugin-catalog-index:2.1-140\n"
     )
     announcement = RC.parse_announcement(ANNOUNCEMENT_211)
     components = RC.classify_components(
@@ -248,6 +282,25 @@ def test_a_run_on_newer_builds_is_newer():
     assert components["hub"]["state"] == "newer"
     assert components["chart"]["state"] == "newer"
     assert RC.run_verdict(components, ("hub", "catalog-index", "chart"), "SUCCESS") == "newer"
+
+
+def test_a_newer_build_with_a_missing_component_is_partial_not_newer():
+    """A complete picture is what makes newer/older meaningful."""
+    log = (
+        "Using image: quay.io/rhdh/rhdh-hub-rhel10:2.1, with digest: "
+        "sha256:1111111111111111111111111111111111111111111111111111111111111111\n"
+        "oci://quay.io/rhdh/chart --version 2.1-259-CI\n"
+    )
+    announcement = RC.parse_announcement(ANNOUNCEMENT_211)
+    components = RC.classify_components(
+        RC.parse_step_log(log)["observations"],
+        announcement,
+        DIGEST_SETS,
+        build_lookup({"sha256:" + "1" * 64: 170}),
+    )
+
+    assert RC.run_verdict(components, ("hub", "catalog-index", "chart"), "SUCCESS") == "partial"
+    assert RC.run_verdict(components, ("hub", "chart"), "SUCCESS") == "newer"
 
 
 def test_a_run_on_older_builds_is_older():
@@ -823,3 +876,559 @@ def test_plan_table_shows_trigger_inputs_only_for_gaps():
 
     assert "/rhdh-prow-trigger" not in ok_table
     assert "--chart-version 2.1-258-CI" in gap_table
+
+
+# --- Tag history: a floating tag traced to the digest it pointed at ---
+
+TAG_HISTORY = [
+    {
+        "name": "2.1",
+        "digest": INDEX_DIGEST,
+        "start_ts": 1797463274,  # 2026-12-16T23:21:14Z
+        "end_ts": None,
+    },
+    {
+        "name": "2.1",
+        "digest": INDEX_CHILD,
+        "start_ts": 1797461723,  # 2026-12-16T22:55:23Z
+        "end_ts": 1797463274,
+    },
+]
+
+
+def test_tag_history_resolves_the_interval_that_contains_the_line_time():
+    result = RC.tag_history_digest(
+        TAG_HISTORY,
+        "2.1",
+        RC._parse_time("2026-12-16T23:00:00Z"),
+        True,
+        window("2026-12-16T22:59:00Z", "2026-12-16T23:30:00Z"),
+    )
+
+    assert result["state"] == "resolved"
+    assert result["digest"] == INDEX_CHILD
+
+
+def test_tag_history_prefers_the_interval_at_the_precise_instant():
+    result = RC.tag_history_digest(
+        TAG_HISTORY,
+        "2.1",
+        RC._parse_time("2026-12-17T02:37:03Z"),
+        True,
+        window(),
+    )
+
+    assert result["state"] == "resolved"
+    assert result["digest"] == INDEX_DIGEST
+
+
+def test_tag_history_is_ambiguous_when_the_tag_moved_and_only_the_run_start_is_known():
+    result = RC.tag_history_digest(
+        TAG_HISTORY,
+        "2.1",
+        RC._parse_time("2026-12-16T22:55:23Z"),
+        False,
+        window("2026-12-16T22:55:23Z", "2026-12-16T23:30:00Z"),
+    )
+
+    assert result["state"] == "ambiguous"
+
+
+def test_tag_history_without_a_matching_interval_is_missing():
+    result = RC.tag_history_digest(
+        TAG_HISTORY,
+        "2.1",
+        RC._parse_time("2026-12-16T21:00:00Z"),
+        True,
+        window(),
+    )
+
+    assert result["state"] == "missing"
+
+
+def test_tag_history_for_an_unknown_tag_is_missing():
+    assert (
+        RC.tag_history_digest([], "2.1", RC._parse_time("2026-12-17T02:37:03Z"), True, window())[
+            "state"
+        ]
+        == "missing"
+    )
+
+
+def test_floating_catalog_index_tag_becomes_rc_through_tag_history():
+    components, verdict = classify(
+        OPERATOR_LOG,
+        resolver=tag_resolver({"rhdh/plugin-catalog-index": TAG_HISTORY}),
+        run_window=window(),
+    )
+
+    assert components["catalog-index"]["state"] == "rc"
+    resolved = [item for item in components["catalog-index"]["evidence"] if item.get("tag")]
+    assert resolved and resolved[0]["resolved_from"] == "tag-history"
+    assert resolved[0]["tag"] == "2.1"
+    assert verdict == "partial"  # the operator component is still unproven
+
+
+def test_floating_tag_without_history_stays_unknown():
+    components, _ = classify(OPERATOR_LOG, resolver=tag_resolver({}), run_window=window())
+
+    assert components["catalog-index"]["state"] == "unknown"
+
+
+def test_evidence_names_a_tag_history_resolution():
+    announcement = RC.parse_announcement(ANNOUNCEMENT_211)
+    components = RC.classify_components(
+        RC.parse_step_log(OPERATOR_LOG)["observations"],
+        announcement,
+        DIGEST_SETS,
+        build_lookup({}),
+        tag_resolver({"rhdh/plugin-catalog-index": TAG_HISTORY}),
+        window(),
+    )
+    run = {"components": components, "operator_csv": None}
+
+    assert "catalog-index=rc(2.1@tag-history)" in RC._evidence_text(run)
+
+
+# --- Preflight against a stub registry ---
+
+HELM_MEDIA_TYPE = "application/vnd.cncf.helm.chart.content.v1.tar+gzip"
+CHART_DIGEST = "sha256:56938625b1be2ddc266876cdcd27b8d8c2302144a3a3d05d66b7144abbdfd2f7"
+CHART_TAG_DIGEST = "sha256:7bf466471839a93b3e0fabed77e48fdd8943c202835e20dbbf784d65f683b6b6"
+
+
+def chart_layer(values: str) -> bytes:
+    """Build the gzipped chart layer a Helm OCI manifest points at."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        data = values.encode()
+        info = tarfile.TarInfo("chart/values.yaml")
+        info.size = len(data)
+        archive.addfile(info, io.BytesIO(data))
+    return buffer.getvalue()
+
+
+def helm_manifest(digest: str, layer_digest: str) -> dict:
+    return {
+        "status": 200,
+        "digest": digest,
+        "media_type": "application/vnd.oci.image.manifest.v1+json",
+        "body": {
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "layers": [{"mediaType": HELM_MEDIA_TYPE, "digest": layer_digest, "size": 1}],
+        },
+    }
+
+
+def index_manifest(digest: str, children: list[str]) -> dict:
+    return {
+        "status": 200,
+        "digest": digest,
+        "media_type": "application/vnd.oci.image.index.v1+json",
+        "body": {
+            "mediaType": "application/vnd.oci.image.index.v1+json",
+            "manifests": [
+                {
+                    "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                    "digest": child,
+                    "platform": {"architecture": "amd64", "os": "linux"},
+                }
+                for child in children
+            ],
+        },
+    }
+
+
+class FakeQuay:
+    """A registry stand-in keyed by (repository, reference) and by blob digest."""
+
+    def __init__(self, manifests=None, blobs=None):
+        self.manifests = manifests or {}
+        self.blobs = blobs or {}
+
+    def manifest(self, repository, reference):
+        return self.manifests.get(
+            (repository, reference),
+            {"status": 404, "digest": None, "media_type": None, "body": None},
+        )
+
+    def children(self, manifest):
+        return [
+            {"digest": child.get("digest"), "platform": child.get("platform") or {}}
+            for child in (manifest.get("body") or {}).get("manifests") or []
+        ]
+
+    def blob(self, repository, digest):
+        return self.blobs[digest]
+
+    def tags(self, repository, like):  # noqa: ARG002 - signature is the contract
+        return []
+
+    def tag_history(self, repository, tag):  # noqa: ARG002 - signature is the contract
+        return []
+
+
+VALUES_PINNING_RC = f"""\
+catalogIndex:
+  image:
+    registry: quay.io
+    repository: rhdh/plugin-catalog-index
+    tag: ''
+    digest: {INDEX_DIGEST}
+"""
+
+VALUES_PINNING_OTHER = f"""\
+catalogIndex:
+  image:
+    registry: quay.io
+    repository: rhdh/plugin-catalog-index
+    tag: ''
+    digest: sha256:{"9" * 64}
+"""
+
+
+def preflight_fixture(chart_values: str, *, tag_manifest: dict | None = None) -> dict:
+    """A registry that agrees with the announcement, with one chart of our choosing."""
+    layer = "sha256:" + "a" * 64
+    manifests = {
+        ("rhdh/rhdh-hub-rhel10", "2.1-169"): index_manifest(HUB_DIGEST, [HUB_CHILD]),
+        ("rhdh/rhdh-hub-rhel10", HUB_DIGEST): index_manifest(HUB_DIGEST, [HUB_CHILD]),
+        ("rhdh/plugin-catalog-index", "2.1-134"): index_manifest(INDEX_DIGEST, [INDEX_CHILD]),
+        ("rhdh/plugin-catalog-index", INDEX_DIGEST): index_manifest(INDEX_DIGEST, [INDEX_CHILD]),
+        ("rhdh/rhdh-rhel10-operator", "2.1-166"): index_manifest(OPERATOR_DIGEST, []),
+        ("rhdh/rhdh-rhel10-operator", OPERATOR_DIGEST): index_manifest(OPERATOR_DIGEST, []),
+        ("rhdh/rhdh-operator-bundle", "2.1-205"): {
+            "status": 200,
+            "digest": BUNDLE_DIGEST,
+            "media_type": "application/vnd.oci.image.manifest.v1+json",
+            "body": {"layers": []},
+        },
+        ("rhdh/rhdh-operator-bundle", BUNDLE_DIGEST): {
+            "status": 200,
+            "digest": BUNDLE_DIGEST,
+            "media_type": "application/vnd.oci.image.manifest.v1+json",
+            "body": {"layers": []},
+        },
+        ("rhdh/rhdh-must-gather-rhel10", "2.1-75"): index_manifest(MUST_GATHER_DIGEST, []),
+        ("rhdh/rhdh-must-gather-rhel10", MUST_GATHER_DIGEST): index_manifest(
+            MUST_GATHER_DIGEST, []
+        ),
+        ("rhdh/chart", "2.1-258-CI"): tag_manifest or helm_manifest(CHART_DIGEST, layer),
+    }
+    return {"manifests": manifests, "blobs": {layer: chart_layer(chart_values)}}
+
+
+def test_preflight_passes_when_everything_agrees_and_the_chart_pins_the_rc_index():
+    fixture = preflight_fixture(VALUES_PINNING_RC)
+    report = RC.preflight(RC.parse_announcement(ANNOUNCEMENT_211), FakeQuay(**fixture))
+
+    assert report["ok"] is True, report["problems"]
+    assert report["chart"]["state"] == "match"
+    assert report["chart"]["pins_announced_index"] is True
+    assert report["chart"]["catalog_index"]["digest"] == INDEX_DIGEST
+    assert {entry["state"] for entry in report["components"].values()} == {"match"}
+
+
+def test_preflight_fails_when_the_chart_pins_a_different_index():
+    report = RC.preflight(
+        RC.parse_announcement(ANNOUNCEMENT_211),
+        FakeQuay(**preflight_fixture(VALUES_PINNING_OTHER)),
+    )
+
+    assert report["ok"] is False
+    assert report["chart"]["pins_announced_index"] is False
+    assert any("not the announced index" in problem for problem in report["problems"])
+
+
+def test_preflight_reads_values_from_the_tag_when_the_chart_tag_moved():
+    fixture = preflight_fixture(
+        VALUES_PINNING_RC, tag_manifest=helm_manifest(CHART_TAG_DIGEST, "sha256:" + "a" * 64)
+    )
+    fixture["manifests"][("rhdh/chart", CHART_DIGEST)] = index_manifest(
+        CHART_DIGEST, ["sha256:" + "b" * 64]
+    )
+    report = RC.preflight(RC.parse_announcement(ANNOUNCEMENT_211), FakeQuay(**fixture))
+
+    assert report["chart"]["state"] == "tag-moved"
+    assert report["chart"]["values_source"] == "tag"
+    assert report["chart"]["pins_announced_index"] is True
+    assert report["ok"] is True
+    assert any("now resolves to" in problem for problem in report["problems"])
+
+
+def test_preflight_falls_back_to_the_announced_index_child_for_values():
+    """The announced chart digest may be an index; the Helm layer can sit below it."""
+    layer = "sha256:" + "c" * 64
+    child = "sha256:" + "d" * 64
+    fixture = preflight_fixture(VALUES_PINNING_RC)
+    fixture["manifests"][("rhdh/chart", "2.1-258-CI")] = index_manifest("sha256:" + "e" * 64, [])
+    fixture["manifests"][("rhdh/chart", CHART_DIGEST)] = index_manifest(CHART_DIGEST, [child])
+    fixture["manifests"][("rhdh/chart", child)] = helm_manifest(child, layer)
+    fixture["blobs"][layer] = chart_layer(VALUES_PINNING_RC)
+    report = RC.preflight(RC.parse_announcement(ANNOUNCEMENT_211), FakeQuay(**fixture))
+
+    assert report["chart"]["values_source"] == "announced-child"
+    assert report["chart"]["pins_announced_index"] is True
+
+
+def test_preflight_reports_a_missing_tag_as_missing():
+    fixture = preflight_fixture(VALUES_PINNING_RC)
+    del fixture["manifests"][("rhdh/plugin-catalog-index", "2.1-134")]
+    fixture["manifests"][("rhdh/plugin-catalog-index", "2.1-134")] = {
+        "status": 404,
+        "digest": None,
+        "media_type": None,
+        "body": None,
+    }
+    report = RC.preflight(RC.parse_announcement(ANNOUNCEMENT_211), FakeQuay(**fixture))
+
+    assert report["components"]["catalog-index"]["state"] == "missing"
+    assert report["ok"] is False
+
+
+def test_preflight_reports_a_moved_tag_whose_digest_is_gone_as_mismatch():
+    fixture = preflight_fixture(VALUES_PINNING_RC)
+    fixture["manifests"][("rhdh/rhdh-hub-rhel10", "2.1-169")] = index_manifest(
+        "sha256:" + "f" * 64, []
+    )
+    del fixture["manifests"][("rhdh/rhdh-hub-rhel10", HUB_DIGEST)]
+    report = RC.preflight(RC.parse_announcement(ANNOUNCEMENT_211), FakeQuay(**fixture))
+
+    assert report["components"]["hub"]["state"] == "mismatch"
+    assert report["ok"] is False
+
+
+def test_preflight_does_not_pass_a_chart_it_could_not_check():
+    announcement = RC.parse_announcement(ANNOUNCEMENT_211)
+    announcement["chart"] = None
+    report = RC.preflight(announcement, FakeQuay(**preflight_fixture(VALUES_PINNING_RC)))
+
+    assert report["chart"]["state"] == "not-announced"
+    assert report["ok"] is False
+    assert any("no chart build" in problem for problem in report["problems"])
+
+
+def test_helm_chart_values_reads_the_top_level_values_file():
+    layer = "sha256:" + "a" * 64
+    manifest = helm_manifest(CHART_DIGEST, layer)
+    quay = FakeQuay(blobs={layer: chart_layer(VALUES_PINNING_RC)})
+
+    text, digest = RC.helm_chart_values(quay, "rhdh/chart", manifest)
+
+    assert "catalogIndex:" in text
+    assert digest == layer
+
+
+def test_helm_chart_values_ignores_a_manifest_without_a_chart_layer():
+    quay = FakeQuay()
+
+    assert RC.helm_chart_values(quay, "rhdh/chart", index_manifest(CHART_DIGEST, [])) is None
+
+
+# --- Untrusted input must not abort the report ---
+
+
+def test_unreadable_job_history_json_is_an_error_not_a_crash():
+    with pytest.raises(RC.RcVerifyError):
+        RC.json_array_after('allBuilds = [{"ID": 1},]', "allBuilds")
+
+
+def test_job_history_without_the_array_is_empty():
+    assert RC.json_array_after("nothing here", "allBuilds") == []
+
+
+@pytest.mark.parametrize("value", ["", "yesterday", "2026-13-01T00:00:00Z"])
+def test_unreadable_timestamps_are_errors(value):
+    with pytest.raises(RC.RcVerifyError):
+        RC._parse_time(value)
+
+
+def test_optional_time_is_none_for_an_unreadable_value():
+    assert RC._optional_time("not a time") is None
+    assert RC._optional_time(None) is None
+
+
+def test_http_response_bodies_are_capped_keeping_head_and_tail(monkeypatch):
+    head = b"head-marker"
+    tail = b"tail-marker"
+    body = head + b"x" * (RC.MAX_RESPONSE_BYTES + 1024 * 1024) + tail
+
+    class FakeResponse:
+        status = 200
+        headers = {"Content-Type": "text/plain"}
+
+        def read(self, *_args):
+            return body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+    monkeypatch.setattr(RC.OPENER, "open", lambda *_a, **_kw: FakeResponse())
+    status, _, received = RC.http_get("https://example.test/log.txt")
+
+    assert status == 200
+    assert received.startswith(head)
+    assert received.endswith(tail)
+    assert len(received) < len(body)
+    assert b"truncated" in received
+
+
+# --- Sanity parsing edge cases ---
+
+
+def test_release_sanity_without_digests_is_unknown_not_a_mismatch():
+    comments = [
+        {
+            "created_at": "2026-12-17T13:58:40Z",
+            "html_url": "https://github.com/new",
+            "body": (
+                "### Release plugin sanity: passed\n\n- Chart: `2.1-258-CI`\n"
+                "- Image: `quay.io/rhdh/rhdh-hub-rhel10:2.1`\n"
+                "- Catalog index: `quay.io/rhdh/plugin-catalog-index:2.1`\n"
+            ),
+        }
+    ]
+    result = RC.release_sanity_result(
+        RC.parse_release_sanity_comments(comments), "2.1-258-CI", DIGEST_SETS
+    )
+
+    assert result["status"] == "unknown"
+
+
+# --- Fail closed ---
+
+
+class FakeProw:
+    """A Prow stand-in: job lists, histories, prowjob specs, and step logs."""
+
+    def __init__(self, jobs=None, history=None, logs=None):
+        self.jobs = jobs or []
+        self.history = history or {}
+        self.logs = logs or {}
+
+    def configured_jobs(self, repo):  # noqa: ARG002 - signature is the contract
+        return list(self.jobs)
+
+    def job_history(self, job):
+        return self.history.get(job, [])
+
+    def prowjob(self, job, run_id):  # noqa: ARG002 - signature is the contract
+        return {}
+
+    def step_log(self, job, run_id):  # noqa: ARG002 - signature is the contract
+        return self.logs.get(job)
+
+
+def test_scan_reports_a_branch_with_no_configured_jobs_as_a_problem():
+    announcement = RC.parse_announcement(ANNOUNCEMENT_211)
+    report = RC.scan(
+        announcement,
+        since=RC._parse_time("2026-12-16T00:00:00Z"),
+        repo_keys=("rhdh",),
+        max_runs=1,
+        prow=FakeProw(jobs=[]),
+        quay=FakeQuay(**preflight_fixture(VALUES_PINNING_RC)),
+    )
+
+    assert report["jobs"] == []
+    assert any("no configured nightly job" in problem for problem in report["problems"])
+
+
+def test_plan_with_an_empty_scan_fails_closed():
+    announcement = RC.parse_announcement(ANNOUNCEMENT_211)
+    report = RC.plan(announcement, {"configured": {}, "jobs": []})
+
+    assert report["ok"] is False
+    assert report["required"] == []
+    assert report["problems"]
+
+
+def test_scan_survives_a_run_whose_history_timestamp_is_unreadable():
+    announcement = RC.parse_announcement(ANNOUNCEMENT_211)
+    job = "periodic-ci-redhat-developer-rhdh-release-2.1-e2e-ocp-helm-nightly"
+    prow = FakeProw(
+        jobs=[job],
+        history={job: [{"id": "1", "started": "not-a-time", "result": "SUCCESS", "url": "u"}]},
+    )
+    report = RC.scan(
+        announcement,
+        since=RC._parse_time("2026-12-16T00:00:00Z"),
+        repo_keys=("rhdh",),
+        max_runs=1,
+        prow=prow,
+        quay=FakeQuay(**preflight_fixture(VALUES_PINNING_RC)),
+    )
+
+    assert report["jobs"][0]["verdict"] == "unverified"
+    assert report["jobs"][0]["error"]
+
+
+def test_scan_classifies_a_run_end_to_end_with_a_stub_registry():
+    announcement = RC.parse_announcement(ANNOUNCEMENT_211)
+    job = "periodic-ci-redhat-developer-rhdh-release-2.1-e2e-ocp-helm-nightly"
+    prow = FakeProw(
+        jobs=[job],
+        history={
+            job: [
+                {
+                    "id": "1",
+                    "started": "2026-12-17T02:37:00Z",
+                    "duration": 3_600_000_000_000,
+                    "result": "SUCCESS",
+                    "url": "https://prow.example/1",
+                }
+            ]
+        },
+        logs={job: HELM_LOG},
+    )
+    report = RC.scan(
+        announcement,
+        since=RC._parse_time("2026-12-16T00:00:00Z"),
+        repo_keys=("rhdh",),
+        max_runs=2,
+        prow=prow,
+        quay=FakeQuay(**preflight_fixture(VALUES_PINNING_RC)),
+    )
+
+    run = report["jobs"][0]["best_run"]
+    assert run["verdict"] == "partial"  # chart 2.1-256-CI is older than the RC
+    assert run["components"]["hub"]["state"] == "rc"
+
+
+def test_trigger_inputs_refuse_a_value_that_is_not_a_build():
+    announcement = RC.parse_announcement(ANNOUNCEMENT_211)
+    announcement["chart"]["version"] = "2.1-258-CI; rm -rf /"
+    requirement = {
+        "name": "e2e-ocp-helm-nightly",
+        "members": ["e2e-ocp-helm-nightly"],
+        "default": "e2e-ocp-helm-nightly",
+        "repo": RC.RHDH_REPO,
+        "repo_key": "rhdh",
+        "group": False,
+    }
+    trigger = RC.trigger_inputs(announcement, requirement, "e2e-ocp-helm-nightly")
+
+    assert "--chart-version" not in trigger["args"]
+    assert trigger["warnings"]
+    assert "rm -rf" not in trigger["command"]
+
+
+def test_redirect_handler_drops_the_token_when_the_host_changes():
+    handler = RC._SafeRedirectHandler()
+    request = urllib.request.Request(
+        "https://quay.io/v2/rhdh/chart/manifests/2.1-258-CI",
+        headers={"Authorization": "Bearer secret"},
+    )
+
+    cross_host = handler.redirect_request(
+        request, None, 302, "Found", {}, "https://cdn.example.test/blob"
+    )
+    same_host = handler.redirect_request(
+        request, None, 302, "Found", {}, "https://quay.io/v2/rhdh/chart/blobs/x"
+    )
+
+    assert cross_host.get_header("Authorization") is None
+    assert same_host.get_header("Authorization") == "Bearer secret"

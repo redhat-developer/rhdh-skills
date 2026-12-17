@@ -135,12 +135,15 @@ public results bucket. It then classifies each component.
 | Run verdict | Meaning |
 |---|---|
 | ✅ `rc` | every required component proved the announced build |
-| ◐ `partial` | some components matched, at least one did not or left no evidence |
-| ⏩ `newer` | the run used a later build of the same stream |
-| ❌ `older` | the run used an earlier build |
+| ◐ `partial` | coverage is incomplete or mixed: a required component left no evidence, or the builds differ |
+| ⏩ `newer` | every required component was proven, and the run used a later build of the stream |
+| ❌ `older` | every required component was proven, and the run used an earlier build |
 | ❔ `unverified` | the log carried nothing that identifies a build |
 | ⏳ `running` | no result yet |
 | ⛔ `not-run` | the job has no run inside the window |
+
+`newer` and `older` describe a complete picture, so a run missing evidence for a
+required component is `partial` no matter how old or new the parts it did prove.
 
 The job verdict is the best run in the window, so one good RC run covers a job
 that later moved on. A run still in flight is reported separately and never
@@ -149,15 +152,20 @@ counts as coverage.
 Read the evidence, not just the icon:
 
 - `hub=rc(65985a07)` — the manifest-list digest matched, or one of its children did.
-- `catalog-index=unknown(2.1)` — the job logged only the floating `2.1` tag. A
-  tag with no build number proves nothing; classify it `unknown` rather than
-  assuming the floating tag pointed at the RC.
+- `catalog-index=rc(2.1@tag-history)` — the job logged only the floating `2.1`
+  tag, and Quay's tag history says that tag pointed at the RC index when the log
+  line was written. A floating tag is resolved this way; the `@tag-history`
+  suffix marks it as derived rather than logged. When the tag moved during the
+  run and the log carried no timestamp, the evidence stays `unknown`: the pull
+  time is unknowable, and a guess would be worse than a gap.
 - `chart=older(2.1-256-CI)` with RC images — a real and common result: the
   floating `2.1` hub tag had already moved to the RC while the chart still
   pointed at the previous build.
-- `operator` absent from an operator job — the run predates the
-  `RHDH operator install: …` log contract. `csv=2.1.1` is a hint that the RC CSV
-  installed, not proof of the digest.
+- `operator` absent from an operator job — the run predates the operator CI
+  change that logs `RHDH operator install: operator=… bundle=…`. `csv=2.1.1` is
+  a hint that the RC CSV installed, not proof of the digest. Whether an
+  unverified operator component is acceptable is the release owner's call: say
+  what is missing and let them decide instead of passing or failing it yourself.
 
 Do not treat `FAILURE` as "not tested". A failed run still proves which build
 failed, and triage needs that. The plan requires a `SUCCESS` for coverage.
@@ -193,7 +201,9 @@ Operator jobs cannot be pinned to the RC operator build: they install the newest
 an operator gap instead of implying the run will exercise the announced operator.
 
 `partial-only` is not a pass. Ask the user whether the unverified component is
-acceptable before counting that job as covered.
+acceptable before counting that job as covered. The plan also fails closed: a
+scan that found no jobs, or a branch with no configured nightly, produces
+`"ok": false` with a problem note rather than an empty plan that reads as done.
 
 ## Step 6 — Fill the gaps (a write)
 
@@ -278,13 +288,17 @@ Then, in prose:
   digests in a pasted message are what the release owner declared.
 - Resolve `-CI` correctly: the announcement's `2.1-258` is the chart version
   `2.1-258-CI` on Quay and in `helm --version`.
-- A run that logs only floating tags (`2.1`, `next`) proves nothing about which
-  build it tested, however green it is.
+- A floating tag (`2.1`, `next`) names no build on its own. It is only evidence
+  once the tag history puts a digest under it at the moment of the log line, and
+  a tag that moved inside the run without a line timestamp stays `unknown`.
 - `test-platform-results` returns 403; the public bucket is
   `test-platform-results-public`.
 - Do not chain `/rhdh-prow-trigger` runs to "save time" on a shared cluster.
 - Do not call an operator gap a coverage failure when the run simply predates the
-  operator digest logging.
+  operator digest logging. Report it as unverified and let the release owner
+  accept or re-run it.
+- A scan or plan that could not read the job list reports a problem and
+  `"ok": false`. Never read an empty table as "nothing to verify".
 
 ## Completion
 
@@ -299,7 +313,10 @@ Verification is complete when all of the following hold:
 - [ ] The scan covered every configured nightly on the branch since the chosen
       window, and every job has a verdict, including `not-run` rows.
 - [ ] The plan lists every required job for the stream with a status and, for
-      each gap, the exact `/rhdh-prow-trigger` input to fix it.
+      each gap, the exact `/rhdh-prow-trigger` input to fix it, or reports
+      `"ok": false` with the reason the job list could not be read.
+- [ ] Floating-tag evidence was resolved through tag history where possible, and
+      anything left `unknown` was explained rather than assumed.
 - [ ] Both GitHub sanity checks were reported, or reported as unavailable for
       this stream.
 - [ ] The smoke test was either run through `/rhdh-smoke-tests` with a cluster, or
