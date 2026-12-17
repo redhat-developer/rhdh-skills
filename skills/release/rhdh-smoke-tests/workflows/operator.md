@@ -143,13 +143,16 @@ esac
 ```
 
 Then install the RC catalog. Run the script with `bash` (`./` exits 126 when the
-download is not executable) and pass `--olm-version v0`: on OCP 4.18+ the OLM v1
-CRDs exist and the installer otherwise picks v1, which creates no
-CatalogSource/Subscription/CSV for this chain.
+download is not executable). Pass `--olm-version v0` on 2.x only: on OCP 4.18+
+the OLM v1 CRDs exist and the installer otherwise picks v1, which creates no
+CatalogSource/Subscription/CSV for this chain. The 1.x installer has no such
+flag and rejects it.
 
 ```bash
+OLM_ARG=()
+[ "${RC_VER%%.*}" -ge 2 ] && OLM_ARG=(--olm-version v0)
 curl -sSfLO "https://raw.githubusercontent.com/redhat-developer/rhdh-operator/refs/heads/release-${STREAM}/.rhdh/scripts/install-rhdh-catalog-source.sh"
-bash ./install-rhdh-catalog-source.sh -v "${STREAM}" --olm-version v0 --install-operator rhdh
+bash ./install-rhdh-catalog-source.sh -v "${STREAM}" "${OLM_ARG[@]}" --install-operator rhdh
 oc -n "${SUB_NS}" wait --for=jsonpath='{.status.state}'=AtLatestKnown \
   sub/rhdh --timeout=15m
 RC_CSV=$(oc -n "${SUB_NS}" get sub rhdh -o jsonpath='{.status.installedCSV}')
@@ -165,16 +168,19 @@ The installer already repoints the Subscription at the IIB CatalogSource
 (`image-registry.openshift-image-registry.svc:5000/rhdh/iib:…`, bundle tag = the
 announced bundle digest hex) — expected, not a failure.
 
-Assert the RC images: the CSV `containerImage` annotation and the operator
-Deployment image must equal the announced operator digest, and the Backstage
-Deployment must run the announced hub digest.
+Assert the RC images by digest: the operator Deployment image and the Backstage
+Deployment image must carry the announced `@sha256:` digests. Refs may be
+rewritten (`registry.redhat.io` → `quay.io`) inside the rebuilt bundle, and the
+CSV `containerImage` annotation may be a tag, so compare only the digest; the
+operator Deployment is authoritative.
 
 ```bash
 oc -n "${SUB_NS}" get csv "${RC_CSV}" -o jsonpath='{.metadata.annotations.containerImage}{"\n"}'
 oc -n "${SUB_NS}" get deploy rhdh-operator -o json \
-  | jq -r '.spec.template.spec.containers[0].image'
+  | jq -r '.spec.template.spec.containers[0].image | split("@")[-1]'
 oc -n "${NS}" get deploy "backstage-${CR}" -o json \
-  | jq -r '.spec.template.spec.containers[] | select(.name == "backstage-backend") | .image'
+  | jq -r '.spec.template.spec.containers[] | select(.name == "backstage-backend")
+           | .image | split("@")[-1]'
 oc -n "${NS}" rollout status "deploy/backstage-${CR}" --timeout=15m
 ```
 
@@ -204,6 +210,8 @@ Then verify. Images must be the GA digests. Live:
 
 ## GA run (only if asked)
 
-Same CR namespace. Steps 1–3 all use OperatorHub `fast` / `fast-1.y` (no IIB).
-`fast` ↔ `fast-1.y` is the same `operator_upgrade.py --channel` invocation. Hub
-and catalog-index images must be `registry.redhat.io/rhdh/…`.
+Same CR namespace. Steps 1–3 all use OperatorHub channels (no IIB): 1.x `fast` /
+`fast-1.y`, 2.x `fast-2.y` only — there is no bare `fast` on 2.x. `fast` ↔
+`fast-1.y` is the same `operator_upgrade.py --channel` invocation. The hub image
+must be `registry.redhat.io/rhdh/…`; the catalog index stays
+`registry.access.redhat.com`.

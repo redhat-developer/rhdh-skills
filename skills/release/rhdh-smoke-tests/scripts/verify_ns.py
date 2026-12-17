@@ -37,8 +37,8 @@ HTTP_TIMEOUT = 30
 POLL_SECONDS = 15
 # Failures that can still clear while the pod starts.
 RETRYABLE = frozenset({"no-guest-token", "packages-low", "pod-pending"})
-# A crashloop only gets worse; do not burn the whole wait.
-TERMINAL = frozenset({"bad-pod"})
+# A crashloop or an auth rejection only gets worse; do not burn the whole wait.
+TERMINAL = frozenset({"bad-pod", "plugin-auth"})
 
 
 def log_err(msg: str) -> None:
@@ -283,6 +283,8 @@ def main(argv: list[str] | None = None) -> int:
 
     start = time.monotonic()
     readiness: list[str] = []
+    plugin_text = ""
+    backend_text = ""
     while not TERMINAL.intersection(failures):
         readiness = []
         pod_json = parse_json(run_oc(oc, ["-n", ns, "get", "pods", "-o", "json"]).stdout or "")
@@ -293,6 +295,18 @@ def main(argv: list[str] | None = None) -> int:
         if rhdh_url:
             packages, guest_failures = guest_probe(rhdh_url, args.min_packages)
             readiness.extend(guest_failures)
+        if deploy:
+            plugin_text, auth_failed = fetch_logs(oc, ns, deploy)
+            backend_text = (
+                run_oc(
+                    oc,
+                    ["-n", ns, "logs", f"deploy/{deploy}", "-c", "backstage-backend", "--tail=50"],
+                ).stdout
+                or ""
+            )
+            if auth_failed:
+                log_err("401/403 in install-dynamic-plugins logs")
+                readiness.append("plugin-auth")
         elapsed = time.monotonic() - start
         if not should_retry(readiness, elapsed, args.wait_seconds):
             break
@@ -303,19 +317,10 @@ def main(argv: list[str] | None = None) -> int:
         log_err(f"not ready after {int(time.monotonic() - start)}s: {' '.join(readiness)}")
         failures.extend(readiness)
 
-    if deploy:
-        plugin_text, auth_failed = fetch_logs(oc, ns, deploy)
-        if auth_failed:
-            log_err("401/403 in install-dynamic-plugins logs")
-            failures.append("plugin-auth")
-        backend = run_oc(
-            oc,
-            ["-n", ns, "logs", f"deploy/{deploy}", "-c", "backstage-backend", "--tail=50"],
-        )
-        if args.verbose or failures or auth_failed:
-            for text in (plugin_text, backend.stdout or ""):
-                if text:
-                    print(text, file=sys.stderr, end="" if text.endswith("\n") else "\n")
+    if args.verbose or failures:
+        for text in (plugin_text, backend_text):
+            if text:
+                print(text, file=sys.stderr, end="" if text.endswith("\n") else "\n")
 
     emit_result(
         as_json=args.as_json,
