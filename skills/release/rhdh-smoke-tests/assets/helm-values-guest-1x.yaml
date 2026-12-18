@@ -1,3 +1,5 @@
+# RHDH 1.x chart (redhat-developer-hub, vendored backstage subchart): app-config
+# under the upstream.backstage.appConfig key.
 upstream:
   backstage:
     appConfig:
