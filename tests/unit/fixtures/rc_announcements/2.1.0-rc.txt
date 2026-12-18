@@ -1,0 +1,8 @@
+*:announcement: RC 2.1.0 is available + ready for testing :announcement:* :quay: *Quay Images:*```quay.io/rhdh/rhdh-must-gather-rhel10@sha256:0415957557e713e202c0761fd1b4adecafe972ef8bbb783ffda350470761567d (2.1-43)
+quay.io/rhdh/rhdh-hub-rhel10@sha256:5a19d76434a807d6f5ac582fcea2fa48e573daf92018a6f37e6fc2f0cfbf970f (2.1-131)
+quay.io/rhdh/rhdh-operator-bundle@sha256:57571806579e7a877e5b56404f5d2c2db9774c0692752c4ed0ec03f7fe2e529e (2.1-79)
+quay.io/rhdh/rhdh-rhel10-operator@sha256:a303c5c4813ee0684fc36b40dfd6db3d64dd8d795a3bf8ada8a529a0757ca458 (2.1-124)
+quay.io/rhdh/chart@sha256:c898a4a84e11548c45d0e518f63a2b7e46d9e447bee7b0a5696ac043d59cc4eb (2.1-196)
+quay.io/rhdh/plugin-catalog-index@sha256:0e059aa661032f31bc36840b9a177bab13da33c4bc4683fe33bc05d4d05248ca (2.1-122)
+``` :helm-3707: *Helm Chart Installation:*```cd /tmp; curl -sSLO https://raw.githubusercontent.com/redhat-developer/rhdh-chart/refs/heads/release-2.1/.rhdh/scripts/install.sh; chmod +x install.sh;
+./install.sh 2.1-131-CI --namespace rhdh-2-1-0-rc``` :operator: *Operator Installation:* https://github.com/redhat-developer/rhdh-operator/blob/release-2.1/.rhdh/docs/installing-ci-builds.adoc (from quay.io/rhdh/iib) :check_list: *Catalog Index Extraction:* https://github.com/redhat-developer/rhdh-plugin-export-overlays/blob/main/user-guide/07-plugin-catalog-index.md#extracting-content-from-a-catalog-index-image <!subteam^S07HB36PXN0> <!subteam^S06E0SM1W77> <!subteam^S07LTQM5JGM> <!subteam^S08DAH1PCF6> <!subteam^S094AHZQ5M4>

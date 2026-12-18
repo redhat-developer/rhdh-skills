@@ -31,6 +31,18 @@ release owner whether the respin was intended; do not call it a coverage failure
 The same announcement's chart can be re-pushed onto the same tag, which is exactly
 the `tag-moved` preflight state.
 
+**The catalog index was re-pushed after the announcement (2.1.1 RC1).** The
+announcement pinned `plugin-catalog-index@sha256:b343353b…` on build `2.1-134`.
+About sixteen hours later the same tag was pushed again and resolved to
+`sha256:7c35abc8…`; the announced digest still existed. A retrigger by tag would
+have tested `7c35abc8`, not the RC, while a nightly that ran before the re-push
+proved the real one. The `2.1.1` tag was created after the RC and points at yet
+another build (`641133f4…`), so it is not a substitute. This is what `tag-moved`
+looks like when it matters: preflight resolves the tag, and `plan --preflight`
+refuses every job whose overrides pin it. rhdh CI cannot take a digest override
+for the index today — `CATALOG_INDEX_IMAGE` is split on `:` — so a tag-pinned job
+cannot be made to test the announced build.
+
 **The operator nightly did not run on RC day (1.10.9).** The operator nightly is
 scheduled per stream, not per candidate, so a candidate announced after the
 scheduled run has no operator coverage at all. Trigger it with
@@ -64,3 +76,12 @@ Separate these from product findings before reporting:
 The shared-cluster rules are operational, not noise: GKE and OSD-GCP each own one
 cluster, so a second job started while one runs fails for reasons that have
 nothing to do with the candidate.
+
+## What the registry does to old builds
+
+**Old CI tags are garbage-collected, history included (rhdh-hub-rhel9:1.4-100).**
+The tag, its digest, and its tag history are all gone: `/tag/?specificTag=` can
+return nothing at all. That is the `pruned` preflight state, and it is different
+from a wrong announcement (`missing`), where the announced digest still exists. A
+pruned candidate cannot be verified by anything in the registry — a retrigger
+only proves the tag is still absent.

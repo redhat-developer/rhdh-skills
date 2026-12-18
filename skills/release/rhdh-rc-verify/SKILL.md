@@ -37,6 +37,7 @@ job sets, and GitHub checks. Do not re-derive any of it by hand.
 | Any RC verification | `scripts/rc_verify.py`, in the order below |
 | Interpreting a surprising result | `references/past-rcs.md` |
 | A gap must be filled by a job run | `/rhdh-prow-trigger` with the plan's inputs |
+| A run failed and must be retriggered, acknowledged, or called a blocker | Step 5b, then `/rhdh-jira-api` with the row's JQL |
 | The candidate needs the manual smoke | `/rhdh-smoke-tests` |
 | About to write anything external | `/mutation-gate` |
 | The Slack reply draft | `/prose-editing` (Slack register) |
@@ -47,13 +48,21 @@ the defects past RCs actually shipped with, the respins that make a nightly look
 
 ## Step 1 — Get the announcement
 
-**Ask the user to paste the whole message.** Do not read Slack, and do not
-reconstruct it from Quay tag lists: the announcement is the only record of which
-digest the release owner declared.
+**Ask the user to paste the whole message** from `#forum-rhdh-releases`. A paste
+is the default: the announcement is the only record of which digest the release
+owner declared, and it needs no connector.
 
-The message comes from `#forum-rhdh-releases` and looks like this (formatting
-drifts — bold with `*`, italic with `_`, emoji, code spans, and Slack links all
-appear):
+If the user gives a Slack permalink or message timestamp, or asks you to fetch
+it, and a Slack connector is available, read that exact message from channel
+`C07EVRDD7KN` with a channel-history or thread read at that timestamp. Keyword
+search returns empty text for the bot's announcements, so never search for the
+text instead. Read the thread too: respin notes ("bundle respun", "RC2 replaces
+RC1") live there and change what is being verified. Quote what you read back so
+the user can confirm it is the right message.
+
+The message looks like this (formatting drifts — bold with `*`, italic with `_`,
+emoji, code spans, Slack links, markdown tables, and `repo:tag (@sha256:...)`
+all appear):
 
 ```text
 *:announcement: 2.1.1 RC1 is available + ready for testing :announcement:*
@@ -65,9 +74,10 @@ quay.io/rhdh/plugin-catalog-index@sha256:b343... (2.1-134)
 ./install.sh 2.1-258-CI --namespace rhdh-2-1-1-rc1
 ```
 
-If the paste is partial — no version line, or no Quay image list — ask again.
-A half announcement produces a half verification, and guessing the rest defeats
-the point of pinning digests.
+Do not reconstruct the announcement from Quay tag lists: tags move, and only the
+message says which digest was declared. If the paste is partial — no version
+line, no hub image, no chart build — never fill the gap from memory or from
+Quay. Say what is missing and ask.
 
 ## Step 2 — Parse
 
@@ -85,36 +95,84 @@ to the user before going further:
 | `rc` | the RC ordinal, `null` when the headline omits it (common for 1.10) |
 | `components` | `hub`, `operator`, `operator-bundle`, `catalog-index`, `must-gather`, `rag-content` with digest and build tag |
 | `chart` | `2.1-258-CI`, the namespace from `install.sh`, and the chart digest if the message lists one |
+| `source` | `text` for a parsed message, `normalized` for the fallback below |
+| `complete`, `missing`, `warnings` | whether every required part was read, what is absent, and what conflicts |
 
 `null` is an answer. A missing RC ordinal or chart digest is not a parse failure;
 carry it forward and say so.
 
+### When the parse is incomplete
+
+`parse` exits 3 and names each missing part on stderr when the message did not
+carry everything a verification needs: the hub image with its digest and tag,
+the catalog index with its digest and tag (1.9 shipped none, so it is not
+required there), and a chart build from the chart image or `install.sh`. The
+JSON is still printed, but no later command accepts it.
+
+Read the message yourself, then write the smallest JSON that says what it says
+and let `parse --normalized` validate it and derive the rest:
+
+```json
+{
+  "version": "2.2.0",
+  "rc": 3,
+  "components": {
+    "hub": {"ref": "quay.io/rhdh/rhdh-hub-rhel10", "tag": "2.2-10", "digest": "sha256:..."},
+    "catalog-index": {"repository": "rhdh/plugin-catalog-index", "tag": "2.2-5", "digest": "sha256:..."}
+  },
+  "chart": {"build": "2.2-30", "digest": "sha256:...", "namespace": "rhdh-2-2-0-rc3"}
+}
+```
+
+```bash
+uv run scripts/rc_verify.py parse --normalized /tmp/rc-normalized.json > /tmp/rc.json
+```
+
+`--normalized` checks every shape (version, digests, tags, chart build, component
+names, `quay.io/rhdh/` refs), reports all problems at once, and prints the same
+fields as a text parse with `"source": "normalized"`. **Never guess a digest**:
+if the message does not carry one, ask the user. Preflight against Quay is the
+factual check once the announcement is complete.
+
 ## Step 3 — Preflight the announced digests
 
 ```bash
-uv run scripts/rc_verify.py preflight --announcement /tmp/rc.json
+uv run scripts/rc_verify.py preflight --announcement /tmp/rc.json > /tmp/preflight.json
 ```
 
 This resolves every announced tag through the anonymous Quay registry API,
 records each image's per-architecture child digests, reads the chart's
 `values.yaml` out of the Helm OCI layer, and checks whether the chart pins the
-announced catalog index.
+announced catalog index. Keep the JSON: Step 5 checks every trigger against it.
 
 | `state` | What it means | What to do |
 |---|---|---|
 | `match` | the tag resolves to the announced digest | continue |
 | `tag-moved` | the tag resolves elsewhere but the announced digest still exists | warning: say which build is on the tag now, and keep going — the chart's own values decide what a Helm run tests |
 | `mismatch` | the tag moved and the announced digest is gone | stop; ask the release owner whether the announcement was superseded |
-| `missing` | the tag does not exist | stop; the announcement is wrong or the build was pruned |
+| `missing` | the tag does not exist, but the announced digest does or Quay has a record of the tag carrying another build | stop; the announcement names the wrong tag; ask the release owner |
+| `pruned` | the tag and the announced digest are both gone, and Quay either has no history for the tag or its history includes the announced digest | stop; Quay garbage-collected the build and this RC cannot be verified any more — ask for a respin |
 | `unknown` | the request failed or the message carried no digest | report `unknown`, never a guess |
+
+A `pruned` build is neither a pass nor a re-run: nothing in the registry proves
+the candidate any more, so only a new build can be verified. A `tag-moved` build
+still exists under its announced digest, so a scan and the smoke can pin it, but
+a trigger that takes a tag cannot — see Steps 5 and 6.
 
 `chart.pins_announced_index` is the one that bites. A chart that pins a stale
 index means every Helm nightly tests a different plugin set than the RC promises,
 and the app looks verified while it is not. If it is `false`, stop and report it
 as a blocking finding with both index digests.
 
-A chart digest that is an OCI index while the tag is a plain Helm manifest is
-normal: report `tag-moved` as a note, not a failure.
+A chart digest that is an OCI image index while the tag names a plain Helm
+manifest is normal, not a failure: the announced digest is the chart pipeline's
+build image, and Helm installs the `-CI` tag. Preflight records the proof in
+`chart.same_build`: `child` when the tag is one of the announced index's children,
+`unmoved-build-tag` when the tag's Quay history is a single interval and its
+`org.opencontainers.image.version` annotation equals the announced chart version,
+and `null` when neither holds — a re-pointed tag, a different version annotation,
+or an unreadable tag history. A `null` proof blocks a chart trigger unless the
+tag already resolves to the announced digest (`match`); see Step 5.
 
 ## Step 4 — Scan the nightly coverage
 
@@ -173,21 +231,40 @@ failed, and triage needs that. The plan requires a `SUCCESS` for coverage.
 ## Step 5 — Turn the scan into a required-job plan
 
 ```bash
-uv run scripts/rc_verify.py plan --announcement /tmp/rc.json --scan /tmp/scan.json
+uv run scripts/rc_verify.py plan --announcement /tmp/rc.json --scan /tmp/scan.json \
+  --preflight /tmp/preflight.json > /tmp/plan.json
 ```
 
-The required set depends on the stream:
+The plan lists **every** configured job the scan read on the branch, each with
+`relevant`. Relevance depends on the stream:
 
 - **y-stream** (`x.y.0`): every configured nightly on the branch, both
   repositories. A new minor ships every platform.
 - **z-stream**: the OCP Helm, OCP Operator, and Helm upgrade chains, the overlay
   Helm nightly (and the overlay Operator nightly when the branch configures it),
-  plus one managed-Kubernetes Helm run and one managed-Kubernetes Operator run.
-  AKS and EKS are interchangeable — a green run on either covers the group, so
-  the plan prints the group's default (`aks-helm`, `eks-operator`) as the job to
-  re-run.
+  plus one managed-Kubernetes Helm run and one managed-Kubernetes Operator run
+  (`k8s-helm`, `k8s-operator`). AKS and EKS are interchangeable — a green run on
+  either covers the group, so the plan prints the group's default (`aks-helm`,
+  `eks-operator`) as the job to re-run.
+- Everything else is informational (`relevant: false`) and never affects `ok`:
+  GKE and OSD-GCP (each owns one shared cluster), the OCP version matrix, FIPS,
+  localization, disconnected, the 1.10 auth-providers jobs, and the overlays
+  `-osl-rc` chain, which is manual-only and never appears in a nightly scan. Do
+  not silently drop a job, and do not count one you are unsure about: ask the
+  user whether it should count.
 
-Every row carries the exact `/rhdh-prow-trigger` input that pins this candidate:
+`--format table` prints one row per job with a Relevant column; informational
+rows are marked `no · informational`. `/tmp/plan.json` carries the same list as
+`jobs`, keyed by `repo` and `name`, with `relevant`, `group` (`k8s-helm`,
+`k8s-operator`, or null), `status`, `verdict`, `result`, `url`, and `running`
+(a run still in flight, or null). Only relevant jobs count toward `"ok"`.
+
+`status` is `ok`, `partial-only`, or `missing`. For a group member it is the
+group's status, so a green AKS run answers for a `not-run` EKS row; that member's
+own `verdict` still says it did not run.
+
+Every `required` row carries the exact `/rhdh-prow-trigger` input that pins this
+candidate:
 
 ```text
 rhdh:     --job <full name> --image-repo rhdh/rhdh-hub-rhel10 --tag 2.1-169 \
@@ -195,6 +272,22 @@ rhdh:     --job <full name> --image-repo rhdh/rhdh-hub-rhel10 --tag 2.1-169 \
           --chart-version 2.1-258-CI
 overlays: --job <full name> --catalog-index-image quay.io/rhdh/plugin-catalog-index:2.1-134
 ```
+
+A trigger is only as good as the tags it pins. For every gap the plan checks the
+tags that job's overrides actually take — a rhdh Helm job pins the hub tag, the
+catalog index, and the chart version; a rhdh Operator job pins the hub and the
+index but not the chart; an overlay job takes only the index — against the
+preflight report. If a pinned tag is not `match`, `trigger.blocked` is `true` and
+`blocked_reason` names the tag, the digest it resolves to now, and the announced
+digest: **a run would test a different build**. An `unknown` pin blocks too, with
+a reason that the tag could not be verified: re-run preflight instead of reading
+it as a moved build. Never run a blocked command. The single exception is the
+chart, and preflight decides it: the announced chart
+digest is the pipeline's build image, so the trigger is allowed when
+`chart.same_build` is `child` or `unmoved-build-tag` — the tag was never
+re-pointed and carries the announced version. It is blocked when the tag was
+re-pointed, the version annotation disagrees, or the tag history could not be
+read. Without `--preflight` every trigger carries an `unchecked` warning instead.
 
 Operator jobs cannot be pinned to the RC operator build: they install the newest
 `-v x.y` IIB and the image override only pins the hub. Say that when you report
@@ -205,11 +298,78 @@ acceptable before counting that job as covered. The plan also fails closed: a
 scan that found no jobs, or a branch with no configured nightly, produces
 `"ok": false` with a problem note rather than an empty plan that reads as done.
 
+## Step 5b — Triage failures
+
+```bash
+uv run scripts/rc_verify.py triage --announcement /tmp/rc.json --scan /tmp/scan.json \
+  --plan /tmp/plan.json > /tmp/triage.json
+```
+
+Every job whose latest in-window run is not `SUCCESS`, or whose best run failed,
+gets a row. A job whose latest run and best run both succeeded is not selected:
+the scan already counts it as covered. `--history` sets how many runs behind the
+window are read (default 10). Each row carries the run, its `stage` and
+`stage_reason`, `failed_tests` (title, file, project, first failure line, `runs`,
+`recurring`), `flaky_tests`, the streak (`consecutive_failures`, `failing_since`,
+`last_success`, `failures_in_history`), `started_with_rc`, `jira`, `hint`, and
+`reason`.
+
+`started_with_rc` is `true` only when the streak began with the first run that
+used the RC, and `false` only when it predates it. A streak that began *after*
+the RC first ran — the RC ran, then the job broke later — is `null` with
+`rc_onset: after-rc`, and the table says `after` rather than `no`.
+
+`stage` comes from the artifacts, not from the result string:
+
+| Stage | What the artifacts show |
+|---|---|
+| `test` | a JUnit testcase failed |
+| `timeout` | only the entrypoint timeout testcase failed |
+| `deploy` | `STATUS_FAILED_TO_DEPLOY=true`; RHDH never became ready |
+| `infra` | a provisioning step (`*-mapt-*`, `ipi-install`, `cluster-claim`) failed, the RHDH step never ran, or its log never showed `Using image:` |
+| `unknown` | the run's artifacts could not be read; a `problems` note says why |
+
+`hint` is a suggestion, never a decision: `retrigger`, `acknowledge-candidate`
+(the same failures for two or more runs and the streak predates the RC),
+`possible-blocker` (the failures began when the RC first ran), or `unclear`.
+
+Run each row's `jira.jql` through `/rhdh-jira-api`: it searches open and
+recently closed `RHDHBUGS` bugs labelled `ci-fail` for the job, the platform,
+and the top failing tests. The script never talks to Jira and holds no
+credential; it only prints the query. Then present **one table** of every failed job,
+relevant and informational, with the ticket key and status:
+
+| Job | Relevant | Stage | Failing for | Recurring | Started with RC | Hint | Ticket |
+|---|---|---|---|---|---|---|---|
+
+Then **ask the user, per failure**, which it is:
+
+- **retrigger** — through `/rhdh-prow-trigger` under `/mutation-gate`;
+- **acknowledge** — cite the ticket that explains it;
+- **blocker** — stop and report it.
+
+Never acknowledge a failure on your own. A persistent failure with no ticket is
+a gap: propose a ticket with label `ci-fail` and component `Test Framework` (a
+test or locator defect) or `Test Infrastructure` (cluster, deployment, or
+timeout), through `/rhdh-jira-create` under `/mutation-gate`. Retrigger a
+`possible-blocker` once to confirm it before escalating. Only a relevant job
+blocks the RC; an informational failure is reported, not chased.
+
 ## Step 6 — Fill the gaps (a write)
 
-For each missing or insufficient requirement, invoke `/rhdh-prow-trigger` with
-the plan's inputs. That skill owns the preview, the execution, and the
-authentication; do not reimplement its flags.
+For each missing or insufficient **relevant** requirement, invoke
+`/rhdh-prow-trigger` with the plan's inputs. That skill owns the preview, the
+execution, and the authentication; do not reimplement its flags.
+
+Re-run `preflight` immediately before you trigger: it takes seconds, and a tag
+can be re-pushed hours after the announcement. If the re-run disagrees with
+`/tmp/preflight.json`, re-plan and treat any `blocked` trigger as a stop, not a
+command. A blocked trigger is the registry saying the run would test a different
+build, or that the pin could not be verified; an `unchecked` trigger means nobody
+has looked. The durable fix is for rhdh CI to accept an `@sha256:` override for
+the hub and the catalog index, so a job can be pinned to the announced digest
+instead of a tag. Recommend it when a tag has moved, and do not claim the
+current flags can do it.
 
 Under `/mutation-gate`, state for each job: the full job name, the exact command,
 that the run consumes CI compute and a test cluster, and that stopping the client
@@ -247,16 +407,38 @@ a gap.
 ## Step 8 — The smoke test
 
 The Prow nightlies and the GitHub checks are automated. The RC also needs the
-manual Helm and Operator chain, which needs a cluster:
+manual Helm and Operator chain, which needs a cluster.
+
+```bash
+uv run scripts/rc_verify.py smoke-inputs --announcement /tmp/rc.json
+uv run scripts/rc_verify.py smoke-inputs --announcement /tmp/rc.json --format env
+```
+
+It prints `MODE=rc`, `STREAM`, `TARGET_VER`, `TARGET_CHART` (`x.y-N-CI`; Quay
+carries no bare `x.y-N` chart tag), `CHART_REF`, `INDEX_TAG`, `INDEX_DIGEST`,
+`PREV_GA`, `NEXT_STREAM`, and `NEXT_GA`, plus notes. The index tag comes from the
+index's own announcement line, never from the chart build: 2.1.1 shipped chart
+`2.1-258` with index `2.1-134`. It needs an announced catalog index: a 1.9-style
+announcement that carries none is out of scope for `smoke-inputs`, so record the
+smoke as out of scope instead of inventing an index.
 
 - Ask for a cluster: DM cluster-bot in Slack (for example `launch 4.22`) or order
   one at <https://catalog.demo.redhat.com>. Ask for its console URL and
   credentials if `oc` is not already logged in.
 - One cluster per stream. Sharing a cluster between a 1.10 and a 2.1 operator
   install breaks the 2.1 chain.
-- Then invoke `/rhdh-smoke-tests` with: the RC version and stream, the RC chart,
-  the previous GA, and the announced catalog index **by digest** as
-  `INDEX_IMAGE` — the `registry.access.redhat.com` tag does not exist until GA.
+- Invoke `/rhdh-smoke-tests` with those values plus `CATALOG_REPO` (an
+  rhdh-plugin-catalog checkout; `/rhdh-context` resolves it) and the
+  `KUBECONFIG` or console URL. The catalog-index check must pull the index by
+  `INDEX_DIGEST`, and the chain by `CHART_REF` + `TARGET_CHART`: the tags may have
+  been re-pushed after the announcement, and only the announced digests still
+  name the candidate.
+- `PREV_GA` is `x.y.(z-1)` for a z-stream, so the chain installs the previous GA
+  first. It is empty for `x.y.0`, the first GA of a stream: install `TARGET_VER`
+  fresh instead of inventing a predecessor.
+- `NEXT_STREAM` and `NEXT_GA` stay empty here: the smoke resolves the next
+  stream's latest GA itself, and only while it stays in the same major. There is
+  no 1.x → 2.x step; do not add one.
 
 Report the smoke as its own row. Never infer it from the Prow results.
 
@@ -288,6 +470,16 @@ Then, in prose:
   digests in a pasted message are what the release owner declared.
 - Resolve `-CI` correctly: the announcement's `2.1-258` is the chart version
   `2.1-258-CI` on Quay and in `helm --version`.
+- The chart and the catalog index are built separately: 2.1.1 shipped chart
+  `2.1-258` with index `2.1-134`. Never derive one build number from the other.
+- A hub or catalog-index tag that moved after the announcement is not the
+  candidate. Preflight is cheap, `plan --preflight` blocks any trigger that pins a
+  moved tag, and a retrigger from stale preflight tests whatever the tag points at
+  now. The chart is different: its announced digest is the pipeline's build image,
+  and an un-moved `-CI` tag is the chart Helm installs.
+- Quay garbage-collects old CI tags and their history together. A `pruned`
+  component cannot be verified, and retriggering cannot recover it; only a new
+  build can.
 - A floating tag (`2.1`, `next`) names no build on its own. It is only evidence
   once the tag history puts a digest under it at the moment of the log line, and
   a tag that moved inside the run without a line timestamp stays `unknown`.
@@ -304,25 +496,42 @@ Then, in prose:
 
 Verification is complete when all of the following hold:
 
-- [ ] The pasted announcement was parsed and its version, stream, RC ordinal, and
-      chart build were stated back to the user.
+- [ ] The announcement was parsed (`complete: true`, from text or
+      `--normalized`) and its version, stream, RC ordinal, and chart build were
+      stated back to the user.
 - [ ] Preflight resolved every announced Quay component, and every `tag-moved`,
-      `mismatch`, `missing`, or `unknown` was reported with its digest pair.
+      `mismatch`, `missing`, `pruned`, or `unknown` was reported with the digest
+      pair that explains it (for `pruned`, the tag and digest that are gone).
 - [ ] The chart's pinned catalog index was compared with the announced index, and
       a mismatch was raised as a blocking finding.
 - [ ] The scan covered every configured nightly on the branch since the chosen
       window, and every job has a verdict, including `not-run` rows.
-- [ ] The plan lists every required job for the stream with a status and, for
-      each gap, the exact `/rhdh-prow-trigger` input to fix it, or reports
-      `"ok": false` with the reason the job list could not be read.
+- [ ] Every configured job was listed with its relevance; only relevant jobs
+      counted toward `"ok"`; each relevant gap has a trigger that preflight did
+      not block, or the blocked reason, or `"ok": false` with the reason the job
+      list could not be read.
+- [ ] Preflight was re-run immediately before any trigger, and the triggered
+      inputs match that fresh report.
 - [ ] Floating-tag evidence was resolved through tag history where possible, and
       anything left `unknown` was explained rather than assumed.
+- [ ] `triage` covered every job whose latest in-window run failed or whose best
+      run failed, and one table showed all of them — relevant and informational —
+      with ticket key and status, failing duration, recurrence, RC onset, and the
+      hint.
+- [ ] The user answered retrigger / acknowledge / blocker for every failure, and
+      no failure was acknowledged without a ticket.
+- [ ] A persistent failure with no ticket got an RHDHBUGS proposal with label
+      `ci-fail` and the right component, through `/rhdh-jira-create` under
+      `/mutation-gate`.
+- [ ] A `possible-blocker` was retriggered once to confirm it before escalation.
 - [ ] Both GitHub sanity checks were reported, or reported as unavailable for
       this stream.
-- [ ] The smoke test was either run through `/rhdh-smoke-tests` with a cluster, or
-      explicitly reported as not run and why.
-- [ ] Each failed run is triaged as product, candidate, or known infra noise, with
-      the evidence line that justifies the call.
+- [ ] The smoke test was either run through `/rhdh-smoke-tests` with the
+      `smoke-inputs` values, `CATALOG_REPO`, and a cluster, or explicitly reported
+      as not run and why.
+- [ ] Each failed run was triaged from its artifacts — `stage`, failing tests,
+      streak — not from the result string, with the evidence line that justifies
+      the call.
 - [ ] A Slack reply draft passed through `/prose-editing` once and was handed to
       the user; nothing was posted.
 - [ ] Every external write went through `/mutation-gate` and was reported per

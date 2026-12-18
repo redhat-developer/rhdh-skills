@@ -11,10 +11,12 @@ required jobs did not.
 
 Subcommands (all read-only; the script never triggers, comments, or posts):
 
-  parse       Slack announcement text (stdin or --file) -> JSON
+  parse       Slack announcement text (--file) or normalized JSON (--normalized) -> JSON
   preflight   resolve every announced Quay tag and digest, read the RC chart
   scan        classify recent nightly runs per job on the release branch
   plan        required-job gaps for the stream, with /rhdh-prow-trigger inputs
+  triage      read every failed run: stage, failing tests, streak, and the JQL
+  smoke-inputs  values the manual Helm and Operator smoke test needs
   sanity      release plugin sanity and catalog index sanity runs on GitHub
 
 Typical session:
@@ -22,7 +24,10 @@ Typical session:
   rc_verify.py parse --file announcement.txt > /tmp/rc.json
   rc_verify.py preflight --announcement /tmp/rc.json
   rc_verify.py scan --announcement /tmp/rc.json --since 2026-12-16T00:00:00Z
-  rc_verify.py plan --announcement /tmp/rc.json --scan /tmp/scan.json
+  rc_verify.py plan --announcement /tmp/rc.json --scan /tmp/scan.json \
+      --preflight /tmp/preflight.json
+  rc_verify.py triage --announcement /tmp/rc.json --scan /tmp/scan.json \
+      --plan /tmp/plan.json
 
 Network: anonymous Quay registry v2, public Prow results bucket, and the `gh`
 CLI for GitHub. Nothing needs a credential. Every request has a timeout and a
@@ -46,6 +51,7 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 
 # --- Constants ---
 
@@ -75,6 +81,10 @@ SCAN_WORKERS = 8
 # lines that name the images sit at the start, the chart pulls and failures at
 # the end, and nothing in between changes a verdict.
 MAX_RESPONSE_BYTES = 64 * 1024 * 1024
+# `parse` exits with its own code when the announcement it read is missing a
+# required part, so a caller can tell a drifted message from a failed command.
+EXIT_ERROR = 2
+EXIT_INCOMPLETE = 3
 
 INDEX_DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
 IMAGE_REF_RE = re.compile(
@@ -131,17 +141,33 @@ class RcVerifyError(RuntimeError):
 # --- Announcement parsing (pure) ---
 
 SLACK_LINK = re.compile(r"<(?P<url>[^|>\s]+)\|(?P<label>[^>]+)>|<(?P<bare>[^>\s]+)>")
-VERSION = re.compile(r"(?<![\d.])(\d+)\.(\d+)\.(\d+)(?![\d.])")
-RC_NUMBER = re.compile(r"\bRC\s*(\d+)(?!\.\d)", re.IGNORECASE)
-ANNOUNCEMENT_IMAGE = re.compile(
-    r"(?:^|[\s`(\[])"
-    r"(?P<ref>(?:(?:[a-z0-9-]+\.)+[a-z0-9-]+|localhost)(?::\d+)?/[A-Za-z0-9._/-]+)"
-    r"(?:@(?P<digest>sha256:[0-9a-f]{64}))?"
-    r"[ \t]*\((?P<tag>[^)\n]{1,80})\)",
-    re.MULTILINE,
+VERSION = re.compile(r"(?<![\w.])(\d+)\.(\d+)\.(\d+)(?![\d.])")
+RC_NUMBER = re.compile(r"(?:\bRC\s*|\brelease candidate\s*)(\d+)(?!\.\d)", re.IGNORECASE)
+# The headline is the line that names the candidate. The hints are tried in
+# order so a link in a later line cannot pass itself off as the headline.
+HEADLINE_HINTS = (
+    re.compile(r"available|ready for testing|release candidate|\brc", re.IGNORECASE),
+    re.compile(r"\brhdh\b", re.IGNORECASE),
 )
+# One tolerant token for an announced image. The tag and the digest may be in
+# the reference (`repo:tag@sha256:...`), in the parenthesized value that follows
+# it, or later on the same line (a markdown table row). A URL path is skipped:
+# only the start of a reference may follow a non-path character.
+ANNOUNCEMENT_REF = re.compile(
+    r"(?<![/\w.-])"
+    r"(?P<ref>(?:(?:[a-z0-9-]+\.)+[a-z0-9-]+|localhost)(?::\d+)?/[A-Za-z0-9._/-]+)"
+    r"(?::(?P<tag>[A-Za-z0-9][A-Za-z0-9._-]*))?"
+    r"(?:@(?P<digest>sha256:[0-9a-f]{64}))?"
+)
+PARENTHESIZED = re.compile(r"^\s*\(\s*(?P<value>[^()\s]{1,80})\s*\)")
+SAFE_TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 CHART_INSTALL = re.compile(r"install\.sh\s+(?P<build>\d+\.\d+-\d+)(?P<ci>-CI)?")
 CHART_NAMESPACE = re.compile(r"--namespace\s+(?P<namespace>[A-Za-z0-9._-]+)")
+# 1.9 shipped no catalog index; from 1.10 on it is part of every announcement.
+CATALOG_INDEX_MIN_STREAM = (1, 10)
+# Component names a normalized announcement may carry. The chart is a top-level
+# object of its own.
+NORMALIZED_COMPONENTS = {name for name in COMPONENT_BY_REPOSITORY.values() if name != "chart"}
 
 
 def _strip_slack_links(text: str) -> str:
@@ -163,6 +189,9 @@ def component_for(repository: str) -> str:
         return COMPONENT_BY_REPOSITORY[repository]
     if "rhdh-hub-rhel" in repository:
         return "hub"
+    # 1.10.7 announced `quay.io/rhdh/rag-content-rhel9`, without the `rhdh-`.
+    if "rag-content" in repository:
+        return "rag-content"
     # Bundle before operator: `rhdh-operator-bundle` also ends in `-bundle`, and
     # a future stream may rename either one.
     if repository.endswith("-operator-bundle"):
@@ -179,13 +208,10 @@ def component_for(repository: str) -> str:
 def _header_line(text: str) -> str:
     """Return the announcement headline, which is the line that names the version."""
     candidates = text.splitlines()
-    for line in candidates:
-        lowered = line.lower()
-        if ("available" in lowered or "ready for testing" in lowered) and VERSION.search(line):
-            return line
-    for line in candidates:
-        if "rc" in line.lower() and VERSION.search(line):
-            return line
+    for hints in HEADLINE_HINTS:
+        for line in candidates:
+            if hints.search(line) and VERSION.search(line):
+                return line
     return ""
 
 
@@ -200,6 +226,86 @@ def announcement_image(ref: str, digest: str, tag: str) -> dict:
         "digest": digest or None,
         "tag": tag.strip(),
     }
+
+
+def _following_line(text: str, offset: int) -> str:
+    """Return the next non-empty line after *offset*, stripped."""
+    for line in text[offset:].splitlines():
+        if line.strip():
+            return line.strip()
+    return ""
+
+
+def _announcement_images(text: str) -> list[dict]:
+    """Collect the announced images, tolerating every format the bot has used.
+
+    The reference itself may carry one field (`repo:tag` or `repo@sha256:...`),
+    both (`repo:tag@sha256:...`), or none. What it does not carry is looked for
+    in the parenthesized value that follows it, later on the same line (a
+    markdown table row), or on the next line (a digest printed underneath).
+    """
+    matches = list(ANNOUNCEMENT_REF.finditer(text))
+    images: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for index, match in enumerate(matches):
+        line_end = text.find("\n", match.end())
+        if line_end < 0:
+            line_end = len(text)
+        tail_end = line_end
+        if index + 1 < len(matches) and matches[index + 1].start() < line_end:
+            tail_end = matches[index + 1].start()
+        tail = text[match.end() : tail_end]
+
+        tag = match.group("tag")
+        digest = match.group("digest")
+        parenthesized = PARENTHESIZED.match(tail)
+        value = parenthesized.group("value") if parenthesized else ""
+        if value.startswith("sha256:"):
+            digest = digest or value
+        elif SAFE_TAG.fullmatch(value):
+            tag = tag or value
+
+        if digest is None:
+            found = INDEX_DIGEST_RE.search(tail)
+            if found is None:
+                following = _following_line(text, line_end)
+                if following and not ANNOUNCEMENT_REF.search(following):
+                    found = INDEX_DIGEST_RE.search(following)
+            digest = found.group(0) if found else None
+        if tag is None:
+            found = TAG_RE.search(tail)
+            tag = found.group(0) if found else None
+        if tag is None and digest is None:
+            continue
+
+        image = announcement_image(match.group("ref"), digest, tag or "")
+        key = (image["ref"], image["tag"])
+        if key in seen:
+            continue
+        seen.add(key)
+        images.append(image)
+    return images
+
+
+def _missing_parts(components: dict, chart: dict | None, stream: str) -> list[str]:
+    """Name every part a verification needs that the announcement did not carry."""
+    required = ["hub"]
+    major, minor = (int(part) for part in stream.split("."))
+    if (major, minor) >= CATALOG_INDEX_MIN_STREAM:
+        required.append("catalog-index")
+    missing: list[str] = []
+    for name in required:
+        image = components.get(name)
+        if not image:
+            missing.append(f"{name}: the announcement lists no image")
+            continue
+        if not image.get("digest"):
+            missing.append(f"{name}: the announcement carries no digest")
+        if not image.get("tag"):
+            missing.append(f"{name}: the announcement carries no build tag")
+    if not chart or not chart.get("build"):
+        missing.append("chart: the announcement carries no chart build")
+    return missing
 
 
 def parse_announcement(text: str) -> dict:
@@ -224,15 +330,7 @@ def parse_announcement(text: str) -> dict:
     stream = f"{major}.{minor}"
     rc_match = RC_NUMBER.search(header)
 
-    images: list[dict] = []
-    seen: set[tuple[str, str]] = set()
-    for match in ANNOUNCEMENT_IMAGE.finditer(cleaned):
-        image = announcement_image(match.group("ref"), match.group("digest"), match.group("tag"))
-        key = (image["ref"], image["tag"])
-        if key in seen:
-            continue
-        seen.add(key)
-        images.append(image)
+    images = _announcement_images(cleaned)
 
     components = {
         image["component"]: dict(image)
@@ -240,18 +338,19 @@ def parse_announcement(text: str) -> dict:
         if image["component"] != "other" and image["component"] != "chart"
     }
 
+    warnings: list[str] = []
     chart: dict | None = None
     chart_image = next((image for image in images if image["component"] == "chart"), None)
     install = CHART_INSTALL.search(cleaned)
     if chart_image is not None or install is not None:
-        build = ""
-        digest = None
-        if chart_image is not None:
-            build = chart_image["tag"].strip()
-            digest = chart_image["digest"]
+        chart_build = chart_image["tag"].strip() if chart_image is not None else ""
+        digest = chart_image["digest"] if chart_image is not None else None
+        if chart_build:
+            build = chart_build[:-3] if chart_build.endswith("-CI") else chart_build
         elif install is not None:
             build = install.group("build")
-        build = build[:-3] if build.endswith("-CI") else build
+        else:
+            build = ""
         namespace = CHART_NAMESPACE.search(cleaned)
         chart = {
             "build": build,
@@ -260,18 +359,182 @@ def parse_announcement(text: str) -> dict:
             "digest": digest,
             "namespace": namespace.group("namespace") if namespace else None,
         }
+        install_build = ""
+        if install is not None:
+            install_build = f"{install.group('build')}{install.group('ci') or ''}"
+        if chart_build and install_build and install.group("build") != build:
+            # Keep the chart image: it is the one the release owner pinned by
+            # digest. Record and report the disagreement instead of choosing.
+            chart["install_build"] = install_build
+            warnings.append(
+                f"chart: the chart image is build {build} but install.sh uses "
+                f"{install_build}; keeping the chart image build"
+            )
 
+    missing = _missing_parts(components, chart, stream)
     return {
         "version": f"{major}.{minor}.{patch}",
         "stream": stream,
         "kind": "y-stream" if patch == 0 else "z-stream",
         "rc": int(rc_match.group(1)) if rc_match else None,
         "branch": f"release-{stream}",
+        "source": "text",
         "header": header.strip(),
         "chart": chart,
         "components": components,
         "images": images,
         "rhec_images": [image for image in images if image["registry"] != "quay.io"],
+        "complete": not missing,
+        "missing": missing,
+        "warnings": warnings,
+    }
+
+
+def _normalized_component(name: str, entry: object, problems: list[str]) -> dict | None:
+    """Validate one normalized component entry and describe it as an image."""
+    label = f"components.{name}"
+    if name not in NORMALIZED_COMPONENTS:
+        expected = ", ".join(sorted(NORMALIZED_COMPONENTS))
+        problems.append(f"{label}: unknown component; expected one of {expected}")
+        return None
+    if not isinstance(entry, dict):
+        problems.append(f"{label}: expected an object with ref or repository, digest, and tag")
+        return None
+    raw_ref = entry.get("ref") or entry.get("repository")
+    if not isinstance(raw_ref, str) or not raw_ref.strip():
+        problems.append(f"{label}: needs a ref or repository")
+        return None
+    raw_ref = raw_ref.strip()
+    parsed = ANNOUNCEMENT_REF.fullmatch(raw_ref)
+    if parsed is not None:
+        registry, repository = _split_ref(parsed.group("ref"))
+        ref_tag, ref_digest = parsed.group("tag"), parsed.group("digest")
+    else:
+        registry, repository = "quay.io", raw_ref.strip("/")
+        ref_tag = ref_digest = None
+    if registry != "quay.io" or not repository.startswith("rhdh/"):
+        problems.append(f"{label}: ref {raw_ref!r} is not under quay.io/rhdh/")
+        return None
+    actual = component_for(repository)
+    if actual != name:
+        problems.append(f"{label}: {repository} is the {actual} component, not {name}")
+        return None
+
+    tag = entry.get("tag")
+    if tag is None:
+        tag = ref_tag
+    if tag is not None and (not isinstance(tag, str) or TAG_RE.fullmatch(tag.strip()) is None):
+        problems.append(f"{label}.tag: expected a build tag such as 2.1-169 (got {tag!r})")
+        tag = None
+    digest = entry.get("digest")
+    if digest is None:
+        digest = ref_digest
+    if digest is not None and (
+        not isinstance(digest, str) or INDEX_DIGEST_RE.fullmatch(digest.strip()) is None
+    ):
+        problems.append(f"{label}.digest: expected sha256:<64 hex> (got {digest!r})")
+        digest = None
+    return announcement_image(f"{registry}/{repository}", digest, tag.strip() if tag else "")
+
+
+def parse_normalized(data: dict) -> dict:
+    """Validate an agent-written announcement and derive the text parse's fields.
+
+    This is the fallback for a message whose format drifted past what
+    `parse_announcement` can read. The input is the smallest set of facts the
+    message states; every shape is checked and every problem is reported at
+    once, so a typo cannot quietly become an empty or partial verification.
+    """
+    problems: list[str] = []
+    if not isinstance(data, dict):
+        raise RcVerifyError("Normalized announcement: expected a JSON object")
+
+    version = data.get("version")
+    match = VERSION.fullmatch(version.strip()) if isinstance(version, str) else None
+    if match is None:
+        problems.append(f"version: expected x.y.z such as 2.1.1 (got {version!r})")
+        major = minor = patch = 0
+    else:
+        major, minor, patch = (int(part) for part in match.groups())
+
+    rc = data.get("rc")
+    if rc is not None and (not isinstance(rc, int) or isinstance(rc, bool) or rc < 0):
+        problems.append(f"rc: expected an integer or null (got {rc!r})")
+
+    components: dict[str, dict] = {}
+    raw_components = data.get("components")
+    if not isinstance(raw_components, dict) or not raw_components:
+        problems.append("components: expected an object with at least the hub image")
+    else:
+        for name, entry in raw_components.items():
+            image = _normalized_component(name, entry, problems)
+            if image is not None:
+                components[name] = image
+
+    chart: dict | None = None
+    raw_chart = data.get("chart")
+    if raw_chart is not None:
+        if not isinstance(raw_chart, dict):
+            problems.append("chart: expected an object with build, digest, and namespace")
+        else:
+            build = raw_chart.get("build")
+            if not isinstance(build, str) or CHART_VERSION_RE.fullmatch(build.strip()) is None:
+                problems.append(
+                    f"chart.build: expected a chart build such as 2.1-258 (got {build!r})"
+                )
+            else:
+                build = build.strip()
+                build = build[:-3] if build.endswith("-CI") else build
+                digest = raw_chart.get("digest")
+                if digest is not None and (
+                    not isinstance(digest, str) or INDEX_DIGEST_RE.fullmatch(digest.strip()) is None
+                ):
+                    problems.append(f"chart.digest: expected sha256:<64 hex> (got {digest!r})")
+                    digest = None
+                namespace = raw_chart.get("namespace")
+                if namespace is not None and (
+                    not isinstance(namespace, str)
+                    or re.fullmatch(r"[A-Za-z0-9._-]+", namespace.strip()) is None
+                ):
+                    problems.append(
+                        f"chart.namespace: expected a namespace such as rhdh-2-1-1-rc1 "
+                        f"(got {namespace!r})"
+                    )
+                    namespace = None
+                chart = {
+                    "build": build,
+                    "version": f"{build}-CI",
+                    "tag": build,
+                    "digest": digest,
+                    "namespace": namespace.strip() if isinstance(namespace, str) else None,
+                }
+
+    if problems:
+        raise RcVerifyError(
+            "Normalized announcement is invalid:\n"
+            + "\n".join(f"  - {problem}" for problem in problems)
+        )
+
+    stream = f"{major}.{minor}"
+    images = list(components.values())
+    if chart is not None:
+        images.append(announcement_image("quay.io/rhdh/chart", chart["digest"], chart["build"]))
+    missing = _missing_parts(components, chart, stream)
+    return {
+        "version": f"{major}.{minor}.{patch}",
+        "stream": stream,
+        "kind": "y-stream" if patch == 0 else "z-stream",
+        "rc": rc,
+        "branch": f"release-{stream}",
+        "source": "normalized",
+        "header": None,
+        "chart": chart,
+        "components": components,
+        "images": images,
+        "rhec_images": [],
+        "complete": not missing,
+        "missing": missing,
+        "warnings": [],
     }
 
 
@@ -668,6 +931,12 @@ K8S_GROUPS = (
     ),
 )
 SHARED_CLUSTER = ("gke", "osd-gcp")
+# Without a preflight report a trigger cannot be checked against the tags as they
+# resolve right now: an RC tag can be re-pushed hours after the announcement.
+UNCHECKED_WARNING = (
+    "preflight was not supplied: re-run it right before triggering, or the run may "
+    "test a build the tag was moved to after the announcement"
+)
 
 
 def required_jobs(kind: str, configured: dict) -> list[dict]:
@@ -728,7 +997,9 @@ def is_shared_cluster(short: str) -> bool:
     return any(marker in short for marker in SHARED_CLUSTER)
 
 
-def trigger_inputs(announcement: dict, requirement: dict, short: str) -> dict:
+def trigger_inputs(
+    announcement: dict, requirement: dict, short: str, preflight: dict | None = None
+) -> dict:
     """Return the /rhdh-prow-trigger flags that pin this candidate.
 
     Operator jobs cannot be pinned to the RC operator build: they install the
@@ -769,10 +1040,16 @@ def trigger_inputs(announcement: dict, requirement: dict, short: str) -> dict:
     elif index_ref:
         args.extend(["--catalog-index-image", index_ref])
 
+    check = trigger_check(announcement, requirement, short, preflight)
+    if check["unchecked"]:
+        warnings.append(UNCHECKED_WARNING)
+
     return {
         "job": job,
         "args": args,
         "command": shlex.join(["/rhdh-prow-trigger", *args]),
+        "blocked": check["blocked"],
+        "blocked_reason": check["blocked_reason"],
         "warnings": warnings,
         "shared_cluster": is_shared_cluster(short),
         "note": (
@@ -783,7 +1060,98 @@ def trigger_inputs(announcement: dict, requirement: dict, short: str) -> dict:
     }
 
 
-def plan(announcement: dict, scan: dict) -> dict:
+def trigger_pins(announcement: dict, requirement: dict, short: str) -> list[dict]:
+    """Return the announced tags a trigger's overrides actually pin.
+
+    A rhdh Helm job pins the hub tag, the catalog index, and the chart version; a
+    rhdh Operator job pins the hub and the index but not the chart; an overlay
+    job takes only the index.
+    """
+    components = announcement.get("components") or {}
+    pins: list[dict] = []
+    if requirement["repo"] == RHDH_REPO:
+        hub = components.get("hub") or {}
+        if hub.get("tag"):
+            pins.append({"component": "hub", "flag": "--tag", "tag": hub["tag"]})
+    index = components.get("catalog-index") or {}
+    if index.get("tag"):
+        pins.append(
+            {"component": "catalog-index", "flag": "--catalog-index-image", "tag": index["tag"]}
+        )
+    chart = announcement.get("chart") or {}
+    if requirement["repo"] == RHDH_REPO and "operator" not in short and chart.get("version"):
+        pins.append({"component": "chart", "flag": "--chart-version", "tag": chart["version"]})
+    return pins
+
+
+def trigger_check(
+    announcement: dict, requirement: dict, short: str, preflight_report: dict | None
+) -> dict:
+    """Decide whether a trigger would still test the announced build.
+
+    Every tag the trigger pins is looked up in the preflight report. Anything but
+    `match` blocks the command: an RC tag that was re-pushed after the
+    announcement sends the run at a different build. The chart is the exception,
+    and the preflight report says whether it applies: the announced chart digest
+    is the pipeline's build image, not the Helm chart, so an `x.y-N-CI` tag that
+    was never re-pointed and carries the announced version is the same build.
+    """
+    if preflight_report is None:
+        return {"blocked": False, "blocked_reason": None, "unchecked": True}
+    for pin in trigger_pins(announcement, requirement, short):
+        if pin["component"] == "chart":
+            entry = preflight_report.get("chart") or {}
+            recorded = entry.get("version")
+        else:
+            entry = (preflight_report.get("components") or {}).get(pin["component"]) or {}
+            recorded = entry.get("tag")
+        state = entry.get("state")
+        if recorded is not None and recorded != pin["tag"]:
+            # A preflight from another candidate says nothing about this tag.
+            return {
+                "blocked": True,
+                "blocked_reason": (
+                    f"{pin['flag']} {pin['tag']} is not the tag preflight checked "
+                    f"({recorded}); re-run preflight against this announcement"
+                ),
+                "unchecked": False,
+            }
+        if pin["component"] == "chart" and entry.get("same_build") in {
+            "child",
+            "unmoved-build-tag",
+        }:
+            continue
+        if state == "match":
+            continue
+        if state in (None, "unknown"):
+            reason = (
+                f"{pin['flag']} {pin['tag']} could not be verified by preflight; "
+                "re-run preflight before triggering this job"
+            )
+            return {"blocked": True, "blocked_reason": reason, "unchecked": False}
+        resolved = entry.get("resolved_digest") or "nothing"
+        announced = entry.get("announced_digest") or "digest"
+        reason = (
+            f"{pin['flag']} {pin['tag']} resolves to {resolved} ({state}), not the "
+            f"announced {announced}; a run would test a different build"
+        )
+        if pin["component"] == "chart" and entry.get("same_build_note"):
+            reason += f" ({entry['same_build_note']})"
+        return {"blocked": True, "blocked_reason": reason, "unchecked": False}
+    return {"blocked": False, "blocked_reason": None, "unchecked": False}
+
+
+def job_status(entry: dict) -> str:
+    """Reduce one scanned job to the plan's ok / partial-only / missing vocabulary."""
+    best = entry.get("best_run")
+    if best is None or best.get("result") != "SUCCESS":
+        return "missing"
+    if best.get("verdict") == "rc":
+        return "ok"
+    return "partial-only" if best.get("verdict") == "partial" else "missing"
+
+
+def plan(announcement: dict, scan: dict, preflight: dict | None = None) -> dict:
     """Compare the required job set with what actually ran."""
     configured = scan.get("configured") or {}
     by_key = {(entry["repo"], entry["name"]): entry for entry in scan.get("jobs", [])}
@@ -856,7 +1224,34 @@ def plan(announcement: dict, scan: dict) -> dict:
                     if chosen
                     else None
                 ),
-                "trigger": trigger_inputs(announcement, requirement, target),
+                "trigger": trigger_inputs(announcement, requirement, target, preflight),
+            }
+        )
+
+    # Every configured job is listed, not only the required ones: the plan is the
+    # coverage picture, and `relevant` is what decides whether a job counts. A
+    # group member is relevant through its group, and shows the group's status so
+    # a red row does not contradict a covered group.
+    covering: dict[tuple[str, str], dict] = {}
+    for requirement, row in zip(requirements, rows):
+        for member in requirement["members"]:
+            covering[(REPOS[requirement["repo_key"]], member)] = row
+    jobs: list[dict] = []
+    for entry in scan.get("jobs", []):
+        key = (entry.get("repo"), entry.get("name"))
+        row = covering.get(key)
+        best = entry.get("best_run") or {}
+        jobs.append(
+            {
+                "repo": key[0],
+                "name": key[1],
+                "relevant": row is not None,
+                "group": row["name"] if row and row["group"] else None,
+                "status": row["status"] if row else job_status(entry),
+                "verdict": entry.get("verdict"),
+                "result": best.get("result"),
+                "url": best.get("url"),
+                "running": entry.get("running"),
             }
         )
 
@@ -866,9 +1261,71 @@ def plan(announcement: dict, scan: dict) -> dict:
         "branch": announcement["branch"],
         "required": rows,
         "gaps": [row for row in rows if row["status"] != "ok"],
+        "jobs": jobs,
         "problems": problems,
         # Fail closed: an empty plan is not a pass.
         "ok": bool(rows) and not problems and all(row["status"] == "ok" for row in rows),
+    }
+
+
+# --- Smoke test inputs (pure) ---
+
+
+def smoke_inputs(announcement: dict) -> dict:
+    """Return the values /rhdh-smoke-tests needs for this candidate.
+
+    The chart and the catalog index are built separately, so the index tag is the
+    one its own announcement line names, never the chart's build number. The
+    smoke installs the previous GA before the candidate; the first GA of a stream
+    has none, so the target is installed fresh. Every value is checked against
+    the shape a build has before it is printed.
+    """
+    version = announcement.get("version") or ""
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", version)
+    if match is None:
+        raise RcVerifyError(f"the announcement carries no usable version ({version!r})")
+    major, minor, patch = (int(part) for part in match.groups())
+    chart = announcement.get("chart") or {}
+    index = (announcement.get("components") or {}).get("catalog-index") or {}
+
+    def checked(name: str, value: str | None, pattern: re.Pattern) -> str:
+        if not value or not pattern.fullmatch(value):
+            raise RcVerifyError(
+                f"the announcement carries no usable {name} for the smoke test ({value!r})"
+            )
+        return value
+
+    chart_build = checked("chart version", chart.get("version"), CHART_VERSION_RE)
+    if not index.get("registry") or not index.get("repository"):
+        raise RcVerifyError("the announcement carries no usable catalog index repository")
+    index_tag = (
+        f"{index['registry']}/{index['repository']}:"
+        f"{checked('catalog index tag', index.get('tag'), TAG_RE)}"
+    )
+    notes = [
+        "INDEX_TAG may no longer resolve to this build: pull INDEX_DIGEST, not the tag.",
+        "NEXT_STREAM and NEXT_GA are left empty: /rhdh-smoke-tests resolves the next "
+        "stream's latest GA itself, and only while it stays in the same major "
+        "(never 1.x to 2.x).",
+    ]
+    if patch == 0:
+        notes.append(
+            f"PREV_GA is empty because {version} is the first GA of its stream: "
+            "install TARGET_VER fresh."
+        )
+    return {
+        "MODE": "rc",
+        "STREAM": f"{major}.{minor}",
+        "TARGET_VER": version,
+        # Quay carries Helm charts as x.y-N-CI, never as a bare x.y-N tag.
+        "TARGET_CHART": chart_build if chart_build.endswith("-CI") else f"{chart_build}-CI",
+        "CHART_REF": "oci://quay.io/rhdh/chart",
+        "INDEX_TAG": index_tag,
+        "INDEX_DIGEST": checked("catalog index digest", index.get("digest"), INDEX_DIGEST_RE),
+        "PREV_GA": f"{major}.{minor}.{patch - 1}" if patch else None,
+        "NEXT_STREAM": None,
+        "NEXT_GA": None,
+        "NOTES": notes,
     }
 
 
@@ -1315,6 +1772,84 @@ def parse_chart_catalog_index(values: str) -> dict | None:
 
 # --- Preflight ---
 
+# A Helm chart manifest carries this config media type; the OCI image index the
+# chart pipeline announces wraps a build image with the plain OCI one instead.
+HELM_CONFIG_MEDIA_TYPE = "application/vnd.cncf.helm.config.v1+json"
+CHART_VERSION_ANNOTATION = "org.opencontainers.image.version"
+
+
+def chart_build_proof(
+    quay: Quay,
+    repository: str,
+    version: str,
+    manifest: dict,
+    announced_children: list[str],
+) -> dict:
+    """Show whether the chart tag installs the announced build.
+
+    The announced chart digest is the OCI image index the chart pipeline built,
+    not the Helm chart: Helm installs the `x.y-N-CI` tag. The tag is the same
+    build when it is one of the announced index's children, or when its Quay
+    history shows it was never re-pointed and the manifest on it is a Helm chart
+    carrying the announced version. Anything else is reported with a note, which
+    the plan uses as the blocked reason.
+    """
+    resolved = manifest.get("digest")
+    if resolved and resolved in set(announced_children):
+        return {"same_build": "child", "same_build_note": None}
+    if manifest.get("status") != 200:
+        return {"same_build": None, "same_build_note": "the tag has no manifest to inspect"}
+    try:
+        history = quay.tag_history(repository, version)
+    except RcVerifyError as error:
+        return {
+            "same_build": None,
+            "same_build_note": f"the tag history could not be read ({error})",
+        }
+    if not history:
+        return {"same_build": None, "same_build_note": "the tag has no readable history"}
+    if len(history) > 1:
+        return {"same_build": None, "same_build_note": "the tag was re-pointed"}
+    body = manifest.get("body") or {}
+    config = (body.get("config") or {}).get("mediaType")
+    if config != HELM_CONFIG_MEDIA_TYPE:
+        return {
+            "same_build": None,
+            "same_build_note": (
+                f"the tag manifest is not a Helm chart ({config or 'no config media type'})"
+            ),
+        }
+    recorded = (body.get("annotations") or {}).get(CHART_VERSION_ANNOTATION)
+    if recorded != version:
+        return {
+            "same_build": None,
+            "same_build_note": f"the tag manifest is chart version {recorded!r}, not {version}",
+        }
+    return {"same_build": "unmoved-build-tag", "same_build_note": None}
+
+
+def absent_tag_state(image: dict, quay: Quay) -> str:
+    """Tell a pruned build apart from a wrong announcement when the tag is gone.
+
+    Quay garbage-collects old CI tags together with their history, so a tag that
+    is absent, whose announced digest is absent too, and that Quay has no record
+    of was deleted: the candidate cannot be verified any more. If the announced
+    digest still exists, only the tag is wrong, which is `missing`.
+    """
+    if not image.get("digest"):
+        return "missing"
+    announced = quay.manifest(image["repository"], image["digest"])
+    if announced["status"] == 200:
+        return "missing"
+    history = quay.tag_history(image["repository"], image["tag"])
+    if not history:
+        return "pruned"
+    # A retained history that once carried the announced digest proves the build
+    # was published, then removed.
+    if any(entry.get("digest") == image["digest"] for entry in history):
+        return "pruned"
+    return "missing"
+
 
 def resolve_announced(announcement: dict, quay: Quay) -> dict:
     """Resolve every announced image and return the digests a run may match.
@@ -1337,34 +1872,66 @@ def resolve_announced(announcement: dict, quay: Quay) -> dict:
             "children": [],
         }
         try:
-            manifest = quay.manifest(image["repository"], image["tag"])
-            entry["resolved_digest"] = manifest["digest"]
-            entry["children"] = [child["digest"] for child in quay.children(manifest)]
-            if manifest["status"] == 404:
-                entry["state"] = "missing"
-                problems.append(f"{image['repository']}:{image['tag']} does not exist in Quay")
-            elif not image.get("digest"):
+            tag = image.get("tag") or ""
+            digest = image.get("digest")
+            if not tag and not digest:
                 entry["state"] = "unknown"
-                problems.append(f"{component}: the announcement carries no digest to compare")
-            elif manifest["digest"] == image["digest"]:
-                entry["state"] = "match"
+                problems.append(f"{component}: the announcement carries neither a tag nor a digest")
             else:
-                announced = quay.manifest(image["repository"], image["digest"])
-                if announced["status"] == 200:
-                    entry["state"] = "tag-moved"
-                    entry["announced_children"] = [
-                        child["digest"] for child in quay.children(announced)
-                    ]
-                    problems.append(
-                        f"{component}: tag {image['tag']} now resolves to {manifest['digest']}, "
-                        f"not the announced {image['digest']} (the announced digest still exists)"
-                    )
+                # A digest-only announcement names no tag. Resolving the empty
+                # string would 404 and be misread as a missing build, so resolve
+                # the digest and report the absent tag instead.
+                manifest = quay.manifest(image["repository"], tag or digest)
+                entry["resolved_digest"] = manifest["digest"]
+                entry["children"] = [child["digest"] for child in quay.children(manifest)]
+                if not tag:
+                    if manifest["status"] == 200:
+                        entry["state"] = "match"
+                        problems.append(
+                            f"{component}: the announcement lists no tag; {digest} exists and "
+                            "is the announced build"
+                        )
+                    else:
+                        entry["state"] = "pruned"
+                        problems.append(
+                            f"{component}: the announced digest {digest} is gone and no tag "
+                            "names the build; it was garbage-collected"
+                        )
+                elif manifest["status"] == 404:
+                    entry["state"] = absent_tag_state(image, quay)
+                    if entry["state"] == "pruned":
+                        problems.append(
+                            f"{component}: tag {image['tag']} and the announced digest "
+                            f"{image['digest']} are both gone; the build was garbage-collected "
+                            "and this RC cannot be verified any more"
+                        )
+                    else:
+                        problems.append(
+                            f"{image['repository']}:{image['tag']} does not exist in Quay"
+                        )
+                elif not digest:
+                    entry["state"] = "unknown"
+                    problems.append(f"{component}: the announcement carries no digest to compare")
+                elif manifest["digest"] == digest:
+                    entry["state"] = "match"
                 else:
-                    entry["state"] = "mismatch"
-                    problems.append(
-                        f"{component}: tag {image['tag']} resolves to {manifest['digest']} and "
-                        f"the announced {image['digest']} is not in the repository"
-                    )
+                    announced = quay.manifest(image["repository"], digest)
+                    if announced["status"] == 200:
+                        entry["state"] = "tag-moved"
+                        entry["announced_children"] = [
+                            child["digest"] for child in quay.children(announced)
+                        ]
+                        problems.append(
+                            f"{component}: tag {image['tag']} now resolves to "
+                            f"{manifest['digest']}, not the announced {digest} "
+                            "(the announced digest still exists)"
+                        )
+                    else:
+                        entry["state"] = "mismatch"
+                        problems.append(
+                            f"{component}: tag {image['tag']} resolves to {manifest['digest']} "
+                            f"and the announced {digest} is not in the repository"
+                        )
         except RcVerifyError as error:
             entry["state"] = "unknown"
             problems.append(f"{component}: {error}")
@@ -1388,7 +1955,13 @@ def preflight(announcement: dict, quay: Quay) -> dict:
     resolution = resolve_announced(announcement, quay)
     problems = list(resolution["problems"])
     chart = announcement.get("chart") or {}
-    chart_report: dict = {"version": chart.get("version"), "state": "unknown"}
+    chart_report: dict = {
+        "version": chart.get("version"),
+        "announced_digest": chart.get("digest"),
+        "state": "unknown",
+        "same_build": None,
+        "same_build_note": None,
+    }
     components = resolution["components"]
     index_entry = components.get("catalog-index") or {}
     index_digests = set(index_entry.get("digests") or [])
@@ -1415,6 +1988,9 @@ def preflight(announcement: dict, quay: Quay) -> dict:
                 if announced["status"] == 200:
                     chart_report["state"] = "tag-moved"
                     candidates.append(("announced", announced))
+                    chart_report["announced_children"] = [
+                        child["digest"] for child in quay.children(announced)
+                    ]
                     for child in quay.children(announced):
                         child_manifest = quay.manifest(repository, child["digest"])
                         if child_manifest["status"] == 200:
@@ -1428,6 +2004,21 @@ def preflight(announcement: dict, quay: Quay) -> dict:
                     problems.append(
                         f"chart: tag {chart['version']} resolves to {by_tag['digest']} and the "
                         f"announced {chart['digest']} is not in the repository"
+                    )
+
+            if chart_report["state"] in {"tag-moved", "mismatch"}:
+                proof = chart_build_proof(
+                    quay,
+                    repository,
+                    chart["version"],
+                    by_tag,
+                    chart_report.get("announced_children") or [],
+                )
+                chart_report.update(proof)
+                if proof["same_build"] is None:
+                    problems.append(
+                        f"chart: {chart['version']} cannot be shown to be the announced build: "
+                        f"{proof['same_build_note']}"
                     )
 
             values = None
@@ -1849,6 +2440,821 @@ def _optional_time(value: str | None) -> datetime.datetime | None:
         return None
 
 
+# --- Failure triage ---
+
+TRIAGE_WORKERS = 4
+DEFAULT_HISTORY = 10
+# Recurrence only needs to know whether a test failed before, not how often it
+# ever did, so a handful of earlier runs is enough and keeps the fetch small.
+TRIAGE_RECURRENCE_RUNS = 5
+JQL_MAX_TERMS = 8
+JQL_MAX_TERM_CHARS = 80
+# A result Prow writes for a run that ended: anything else is still in flight.
+FAILED_RESULTS = {"FAILURE", "ERROR", "ABORTED"}
+RC_PROOF_VERDICTS = {"rc", "partial"}
+# The first run that *used* the RC, as opposed to one that proved a newer build:
+# a newer build says nothing about when the RC first reached this job.
+TIMEOUT_TESTCASE = "Job run should complete before timeout"
+# A step named after one of these never tests the candidate: it provisions the
+# cluster, tears it down, or reports the result. Its failure says the job never
+# got as far as the build.
+PROVISIONING_STEP = re.compile(
+    r"(send-alert|gather-|-mapt-|cluster-claim|ipi-install|install-operators"
+    r"|configure-cincinnati|firewall|destroy)"
+)
+PLATFORM_KEYWORDS = (
+    ("osd-gcp", "OSD GCP"),
+    ("gke", "GKE"),
+    ("eks", "EKS"),
+    ("aks", "AKS"),
+    ("ocp", "OCP"),
+)
+FAILURE_LOCATION = re.compile(r"^\S+:\d+:\d+\s")
+FAILURE_SIGNATURE = re.compile(r"(?:^|[\s:])(?:[A-Za-z]*Error|[A-Za-z]+Exception)\b")
+
+
+class RunArtifacts:
+    """Read one run's artifacts from the public results bucket, with a cache.
+
+    A run keeps everything under its own prefix, in ci-operator's layout:
+
+      finished.json, prowjob.json, prowjob_junit.xml      run level
+      artifacts/junit_operator.xml                        one testcase per step
+      artifacts/<test>/<step>/build-log.txt               the step that tests RHDH
+      artifacts/<test>/<step>/artifacts/reporting/*.txt   RHDH jobs only
+      artifacts/<test>/<step>/artifacts/<namespace>/junit-results.xml
+      artifacts/<test>/<step>/artifacts/playwright-report/junit-results.xml
+
+    The overlay job has no `reporting/` directory and keeps its one JUnit report
+    under `playwright-report/`; every other job writes one report per namespace.
+    """
+
+    def __init__(self, job: str, run_id: str, timeout: int = DEFAULT_TIMEOUT) -> None:
+        self.job = job
+        self.run_id = run_id
+        self.timeout = timeout
+        self.prefix = f"logs/{job}/{run_id}/"
+        self._listings: dict[str, tuple[list[str], list[str]]] = {}
+        self._texts: dict[str, str | None] = {}
+        self._lock = threading.Lock()
+
+    def listing(self, path: str = "") -> tuple[list[str], list[str]]:
+        """Return the directories and files under a run-relative directory."""
+        key = path.strip("/")
+        with self._lock:
+            if key in self._listings:
+                return self._listings[key]
+        prefix = f"{self.prefix}{key}/" if key else self.prefix
+        query = urllib.parse.urlencode({"prefix": prefix, "delimiter": "/", "maxResults": 300})
+        status, _, body = http_get(
+            f"{GCS}/storage/v1/b/{RESULTS_BUCKET}/o?{query}", timeout=self.timeout
+        )
+        if status != 200:
+            raise RcVerifyError(
+                f"the artifact listing for {key or 'the run'} returned HTTP {status}"
+            )
+        try:
+            document = json.loads(body.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError) as error:
+            raise RcVerifyError(f"the artifact listing for {key} is unreadable: {error}") from error
+        directories = sorted(
+            item[len(self.prefix) :]
+            for item in document.get("prefixes") or []
+            if isinstance(item, str) and item.startswith(self.prefix)
+        )
+        files = sorted(
+            item["name"][len(self.prefix) :]
+            for item in document.get("items") or []
+            if isinstance(item, dict) and str(item.get("name") or "").startswith(self.prefix)
+        )
+        result = (directories, files)
+        with self._lock:
+            self._listings[key] = result
+        return result
+
+    def text(self, path: str) -> str | None:
+        """Return one artifact as text, or None when the run did not write it."""
+        key = path.strip("/")
+        with self._lock:
+            if key in self._texts:
+                return self._texts[key]
+        status, _, body = http_get(
+            f"{GCS}/{RESULTS_BUCKET}/{self.prefix}{key}", timeout=self.timeout
+        )
+        value = body.decode("utf-8", "replace") if status == 200 else None
+        with self._lock:
+            self._texts[key] = value
+        return value
+
+
+def run_artifacts_for(timeout: int = DEFAULT_TIMEOUT):
+    """Return the artifact factory `triage` uses, with the request timeout bound."""
+
+    def build(job: str, run_id: str) -> RunArtifacts:
+        return RunArtifacts(job, run_id, timeout)
+
+    return build
+
+
+def run_summary(run: dict) -> dict:
+    """The run fields every triage row carries, whether or not the run has them."""
+    return {key: run.get(key) for key in ("id", "started", "duration", "result", "url", "verdict")}
+
+
+def _directory_name(path: str) -> str:
+    return path.rstrip("/").rsplit("/", 1)[-1]
+
+
+def _first_line(value: str, limit: int = 200) -> str:
+    for line in value.splitlines():
+        line = " ".join(line.split())
+        if line:
+            return line[:limit]
+    return ""
+
+
+def junit_document(text: str):
+    """Parse a JUnit document, naming the artifact rather than raising a traceback."""
+    try:
+        return ET.fromstring(text)
+    except ET.ParseError as error:
+        raise RcVerifyError(f"unreadable JUnit XML: {error}") from error
+
+
+def failure_message(element) -> str:
+    """Return the one-line failure a JUnit `<failure>` or `<error>` carries.
+
+    Playwright writes the real error into the `message` attribute from 1.60 on.
+    Before that the attribute is `file:line:column title`, and the error sits in
+    the element text, so the first line that looks like an exception wins.
+    """
+    message = (element.get("message") or "").strip()
+    if message and not FAILURE_LOCATION.match(message):
+        return _first_line(message)
+    for line in (element.text or "").splitlines():
+        stripped = line.strip()
+        if stripped and FAILURE_SIGNATURE.search(stripped):
+            return _first_line(stripped)
+    return _first_line(message or element.text or "")
+
+
+def test_identity(test: dict) -> str:
+    """Return a key that names the same test in two runs of the same job."""
+    return f"{test.get('project') or ''}/{test.get('file') or ''}::{test.get('title') or ''}"
+
+
+def _flaky_testcase(case) -> bool:
+    """Report whether a passing testcase failed an attempt first.
+
+    Playwright 1.60 emits `flakyFailure`/`flakyError`; older versions only leave
+    the failed attempt in `system-out` as `Retry #1` and as `-retry1` attachment
+    paths. Neither is a `<failure>`, so a retried pass is not a failing test.
+    """
+    if case.find("flakyFailure") is not None or case.find("flakyError") is not None:
+        return True
+    output = case.find("system-out")
+    text = (output.text if output is not None else "") or ""
+    return "Retry #" in text or "-retry1" in text
+
+
+def parse_junit(text: str, project: str | None = None) -> dict:
+    """Split a Playwright JUnit document into failing, flaky, and passing tests."""
+    root = junit_document(text)
+    failed: list[dict] = []
+    flaky: list[dict] = []
+    passed: set[str] = set()
+    for suite in root.iter("testsuite"):
+        suite_name = suite.get("name") or ""
+        suite_project = suite.get("hostname") or project
+        for case in suite.findall("testcase"):
+            entry = {
+                "title": case.get("name") or "",
+                "file": case.get("classname") or suite_name,
+                "project": suite_project,
+            }
+            failures = [child for child in case if child.tag in {"failure", "error"}]
+            if failures:
+                failed.append({**entry, "message": failure_message(failures[0])})
+            elif _flaky_testcase(case):
+                flaky.append(entry)
+            else:
+                passed.add(test_identity(entry))
+    return {"failed": failed, "flaky": flaky, "passed": passed}
+
+
+def _junit_project(path: str, step: str) -> str | None:
+    """Name the directory a JUnit report sits in when Playwright did not."""
+    name = path.split(f"{step}/artifacts/", 1)[-1].split("/", 1)[0]
+    return None if name.startswith("junit-results") or name == "playwright-report" else name
+
+
+def collect_junit(artifacts: RunArtifacts, step: str) -> dict:
+    """Parse every JUnit report the candidate step wrote."""
+    directories, files = artifacts.listing(f"{step}/artifacts/")
+    names = {_directory_name(directory) for directory in directories}
+    if "playwright-report" in names:
+        paths = [f"{step}/artifacts/playwright-report/junit-results.xml"]
+    else:
+        paths = [
+            f"{step}/artifacts/{name}/junit-results.xml"
+            for name in sorted(names)
+            if name != "reporting"
+        ]
+    if f"{step}/artifacts/junit-results.xml" in files:
+        paths.append(f"{step}/artifacts/junit-results.xml")
+    merged = {"failed": [], "flaky": [], "passed": set(), "sources": []}
+    for path in paths:
+        text = artifacts.text(path)
+        if text is None:
+            continue
+        parsed = parse_junit(text, _junit_project(path, step))
+        merged["sources"].append(path)
+        merged["failed"].extend(parsed["failed"])
+        merged["flaky"].extend(parsed["flaky"])
+        merged["passed"] |= parsed["passed"]
+    seen: set[str] = set()
+    unique = []
+    for test in merged["failed"]:
+        identity = test_identity(test)
+        if identity not in seen:
+            seen.add(identity)
+            unique.append(test)
+    merged["failed"] = unique
+    return merged
+
+
+def failed_steps(artifacts: RunArtifacts) -> list[str] | None:
+    """Return the failed ci-operator steps, or None when the step graph is absent."""
+    text = artifacts.text("artifacts/junit_operator.xml")
+    if text is None:
+        return None
+    steps = []
+    for case in junit_document(text).iter("testcase"):
+        if case.find("failure") is None and case.find("error") is None:
+            continue
+        name = case.get("name") or ""
+        if name.startswith("Run multi-stage step "):
+            steps.append(name[len("Run multi-stage step ") :])
+    return steps
+
+
+def candidate_step(job: str, artifacts: RunArtifacts) -> tuple[str | None, list[str]]:
+    """Find the step that tests the candidate under the run's test directory."""
+    test = job_test_name(job)
+    if test is None:
+        return None, []
+    directories, _ = artifacts.listing(f"artifacts/{test}")
+    steps = [directory.rstrip("/") for directory in directories]
+    candidates = [
+        step
+        for step in steps
+        if step.rsplit("/", 1)[-1].startswith("redhat-developer-rhdh-")
+        and not PROVISIONING_STEP.search(step.rsplit("/", 1)[-1])
+    ]
+    return (candidates[0] if candidates else None), steps
+
+
+def deployment_status(artifacts: RunArtifacts, step: str) -> dict:
+    """Read the per-namespace deployment and test counters an RHDH job writes."""
+
+    def lines(name: str) -> list[str]:
+        text = artifacts.text(f"{step}/artifacts/reporting/{name}")
+        return [line.strip() for line in (text or "").splitlines() if line.strip()]
+
+    namespaces = lines("STATUS_DEPLOYMENT_NAMESPACE.txt")
+    deploy_flags = lines("STATUS_FAILED_TO_DEPLOY.txt")
+    counts = lines("STATUS_NUMBER_OF_TEST_FAILED.txt")
+    failed_namespaces = [
+        namespace for namespace, flag in zip(namespaces, deploy_flags) if flag.lower() == "true"
+    ]
+    return {
+        "namespaces": namespaces,
+        "deploy_failed": bool(failed_namespaces),
+        "failed_namespaces": failed_namespaces,
+        "test_failures": counts,
+    }
+
+
+def run_timed_out(artifacts: RunArtifacts) -> bool:
+    """Report whether Prow's own testcase says the process hit the job timeout."""
+    text = artifacts.text("prowjob_junit.xml")
+    if text is None:
+        return False
+    try:
+        root = junit_document(text)
+    except RcVerifyError:
+        return False
+    for case in root.iter("testcase"):
+        if (case.get("name") or "") != TIMEOUT_TESTCASE:
+            continue
+        failures = case.findall("failure") + case.findall("error")
+        body = " ".join((item.text or "") + (item.get("message") or "") for item in failures)
+        return bool(failures) and "timeout" in body.lower()
+    return False
+
+
+def deployed_candidate(artifacts: RunArtifacts, step: str, repo_key: str) -> bool | None:
+    """Report whether the step log shows RHDH being deployed, None when unknown.
+
+    The rhdh jobs log `Using image:` right before the Helm or Operator install,
+    and its absence is the tell for a cluster that never got an RHDH instance.
+    The overlay job installs through its own harness and never logs that line,
+    so there the line proves nothing.
+    """
+    if repo_key == "overlays":
+        return None
+    log = artifacts.text(f"{step}/build-log.txt")
+    if log is None:
+        return None
+    return "Using image:" in log
+
+
+def run_stage(
+    *,
+    step: str | None,
+    steps: list[str] | None,
+    junit: dict,
+    timed_out: bool,
+    deploy_failed: bool,
+    deployed: bool | None,
+) -> tuple[str, str]:
+    """Name the stage a run died in, evidence first.
+
+    A failing test beats everything: it is the only evidence that the build was
+    exercised and judged. The entrypoint timeout comes next because a truncated
+    log has no failure to read. A deployment that never became ready is a stage
+    of its own, and anything failing outside the RHDH step means the job died
+    before it could test the build.
+    """
+    step_name = step.rsplit("/", 1)[-1] if step else None
+    outside = [name for name in steps or [] if name != step_name]
+    if junit["failed"]:
+        return "test", f"{len(junit['failed'])} failing test(s) in the JUnit report"
+    if timed_out:
+        return "timeout", "the entrypoint testcase reports the job timeout"
+    if deploy_failed:
+        return "deploy", "RHDH did not become ready in every namespace"
+    if outside:
+        return "infra", f"{outside[0]} failed before the RHDH step could test the build"
+    if step is not None and step_name in (steps or []) and deployed is False:
+        return "infra", "the step log never showed RHDH being deployed"
+    if step is None and steps is not None:
+        return "infra", "the RHDH test step never ran"
+    return "unknown", "no failing test, timeout, or provisioning failure was found"
+
+
+def analyze_run(job: str, run: dict, artifacts: RunArtifacts, repo_key: str) -> dict:
+    """Collect the facts one failed run's artifacts carry about its failure."""
+    steps = failed_steps(artifacts)
+    step, _ = candidate_step(job, artifacts)
+    junit = {"failed": [], "flaky": [], "passed": set(), "sources": []}
+    reporting = None
+    if step is not None:
+        junit = collect_junit(artifacts, step)
+        directories, _ = artifacts.listing(f"{step}/artifacts")
+        if "reporting" in {_directory_name(directory) for directory in directories}:
+            reporting = deployment_status(artifacts, step)
+    timed_out = run_timed_out(artifacts)
+    deployed = deployed_candidate(artifacts, step, repo_key) if step is not None else None
+    deploy_failed = bool(reporting and reporting["deploy_failed"])
+    stage, reason = run_stage(
+        step=step,
+        steps=steps,
+        junit=junit,
+        timed_out=timed_out,
+        deploy_failed=deploy_failed,
+        deployed=deployed,
+    )
+    return {
+        "stage": stage,
+        "stage_reason": reason,
+        "timed_out": timed_out,
+        "deploy_failed": deploy_failed,
+        "deploy_namespaces": (reporting or {}).get("failed_namespaces") or [],
+        "failed_steps": steps or [],
+        "failed_tests": junit["failed"],
+        "flaky_tests": junit["flaky"],
+        "junit_sources": junit["sources"],
+    }
+
+
+def collect_run_tests(job: str, run_id: str, make_artifacts) -> dict | None:
+    """Read one run's JUnit report alone; None when the run wrote none."""
+    artifacts = make_artifacts(job, run_id)
+    step, _ = candidate_step(job, artifacts)
+    if step is None:
+        return None
+    junit = collect_junit(artifacts, step)
+    return junit if junit["sources"] else None
+
+
+def history_streak(history: list[dict], limit: int, anchor: dict | None = None) -> dict:
+    """Count the failure streak that ends at *anchor*, or at the newest run."""
+    runs = sorted(history, key=lambda run: run.get("started") or "", reverse=True)
+    if anchor is not None:
+        runs = [run for run in runs if (run.get("started") or "") <= (anchor.get("started") or "")]
+    runs = runs[: max(1, limit)]
+    failures: list[dict] = []
+    last_success = None
+    considered = 0
+    for run in runs:
+        result = (run.get("result") or "").upper()
+        if result in {"", "PENDING"}:
+            continue
+        considered += 1
+        if result == "SUCCESS":
+            last_success = {
+                "id": run.get("id"),
+                "started": run.get("started"),
+                "url": run.get("url"),
+            }
+            break
+        failures.append(run)
+    return {
+        "consecutive_failures": len(failures),
+        "failing_since": failures[-1].get("started") if failures else None,
+        "failing_run_id": failures[-1].get("id") if failures else None,
+        "last_success": last_success,
+        "failures_in_history": f"{len(failures)}/{considered}",
+        "history_window": len(runs),
+    }
+
+
+def rc_onset(window_runs: list[dict], streak: dict) -> tuple[str, str]:
+    """Classify when the current streak began relative to the first RC run.
+
+    Returns a state and a reason. `with-rc` means the streak started at the
+    first run that used the RC; `before-rc` means it predates that run;
+    `after-rc` means the streak began later than that run — a regression after
+    the RC arrived, not a pre-existing failure. `unknown` is the honest answer
+    when there is no RC run to compare against or a timestamp cannot be read.
+    """
+    rc_runs = [run for run in window_runs if run.get("verdict") in RC_PROOF_VERDICTS]
+    if not rc_runs:
+        return "unknown", "no run in the scan window used the RC or a partial RC build"
+    if not streak["consecutive_failures"]:
+        return "unknown", "the job has no failure in the streak to date"
+    first_rc = min(rc_runs, key=lambda run: run.get("started") or "")
+    if streak.get("failing_run_id") == first_rc.get("id"):
+        return "with-rc", f"the streak began with {first_rc['id']}, the first run that used the RC"
+    failure_at = _optional_time(streak.get("failing_since"))
+    rc_at = _optional_time(first_rc.get("started"))
+    if failure_at is None or rc_at is None:
+        return "unknown", "the failure or RC start time could not be read"
+    if failure_at < rc_at:
+        return "before-rc", "the failures predate the first run that used the RC"
+    return "after-rc", "the failures began after the RC build first ran"
+
+
+def triage_target(entry: dict) -> dict | None:
+    """Pick the failed run to inspect: the latest one, else the best one."""
+    runs = [
+        run
+        for run in entry.get("runs") or []
+        if (run.get("result") or "").upper() not in {"", "PENDING"}
+    ]
+    if not runs:
+        return None
+    runs.sort(key=lambda run: run.get("started") or "", reverse=True)
+    latest = runs[0]
+    if (latest.get("result") or "").upper() in FAILED_RESULTS:
+        return latest
+    best = entry.get("best_run")
+    if best and (best.get("result") or "").upper() in FAILED_RESULTS:
+        return best
+    return None
+
+
+def platform_keyword(short: str) -> str | None:
+    """Name the platform and install method as a ticket summary would."""
+    for token, label in PLATFORM_KEYWORDS:
+        if token not in short:
+            continue
+        method = "operator" if "operator" in short else "helm" if "helm" in short else ""
+        return f"{label} {method} nightly".strip()
+    return None
+
+
+def jql_term(term: str) -> str:
+    """Make a term safe inside the double-quoted JQL phrase we emit.
+
+    The length cap applies to the raw term, before escaping: truncating after
+    escaping can cut an escape sequence in half and leave a lone trailing
+    backslash, which makes the whole JQL unparseable.
+    """
+    value = " ".join(str(term).split())
+    value = re.sub(r"[\x00-\x1f]", " ", value)[:JQL_MAX_TERM_CHARS]
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def jira_search(job_name: str, short: str, repo_key: str, failed_tests: list[dict]) -> dict:
+    """Build the search terms and the JQL for opening and closed ci-fail bugs."""
+    terms: list[str] = []
+
+    def add(term: str | None) -> None:
+        if not term:
+            return
+        value = jql_term(term)
+        if value and value not in terms:
+            terms.append(value)
+
+    add(short)
+    platform = platform_keyword(short)
+    add(platform)
+    if platform:
+        add(platform.replace(" helm", "").replace(" operator", ""))
+    if repo_key == "overlays":
+        add("plugin export overlays")
+    projects = sorted({test.get("project") for test in failed_tests if test.get("project")})
+    for project in projects[:2]:
+        add(project)
+    for test in failed_tests[:2]:
+        add((test.get("title") or "").split(" › ")[-1])
+    terms = terms[:JQL_MAX_TERMS]
+    jql = "project = RHDHBUGS AND labels = ci-fail AND (statusCategory != Done OR resolved >= -30d)"
+    if terms:
+        clauses = " OR ".join(f'text ~ "\\"{term}\\""' for term in terms)
+        jql = f"{jql} AND ({clauses})"
+    return {"job": job_name, "terms": terms, "jql": jql}
+
+
+def triage_hint(
+    *,
+    stage: str,
+    failed_tests: list[dict],
+    flaky_tests: list[dict],
+    streak: dict,
+    onset_state: str,
+    onset_reason: str,
+    previous_passed: bool | None,
+) -> tuple[str, str]:
+    """Suggest what to do with a failure. A suggestion, never a decision."""
+    if stage in {"infra", "timeout"}:
+        return "retrigger", f"the run died in the {stage} stage, before the suite judged the build"
+    consecutive = streak["consecutive_failures"]
+    if not failed_tests:
+        if flaky_tests:
+            return "retrigger", "every test that failed passed on retry"
+        if consecutive >= 2 and onset_state == "with-rc":
+            return "possible-blocker", "the job has failed since the RC build first ran"
+        if consecutive >= 2 and onset_state == "before-rc":
+            return "acknowledge-candidate", "the job keeps failing and the streak predates the RC"
+        return "unclear", f"the run failed without a failing test to name; {onset_reason}"
+    consistent = any(test["recurring"] for test in failed_tests)
+    if consecutive <= 1:
+        if previous_passed:
+            return "retrigger", "the same tests passed in the previous run"
+        if onset_state == "after-rc":
+            return "unclear", onset_reason
+        return "unclear", "the first failure in the history window, with no earlier pass"
+    if onset_state == "with-rc" and consistent:
+        return "possible-blocker", "the same failures began when the RC build first ran"
+    if onset_state == "before-rc" and consistent:
+        return (
+            "acknowledge-candidate",
+            "the same failures repeat and the streak predates the RC",
+        )
+    if onset_state == "after-rc":
+        return "unclear", onset_reason
+    return "unclear", "the failure repeats, but its onset cannot be tied to the RC"
+
+
+def relevance_index(plan_report: dict | None) -> dict[tuple[str, str], object]:
+    """Index a plan's `relevant` flag by repository and job name.
+
+    `plan` emits one entry per scan job, so a group member carries its own
+    `relevant` and `group`; no member lookup is needed here.
+    """
+    index: dict[tuple[str, str], object] = {}
+    for job in (plan_report or {}).get("jobs") or []:
+        if not isinstance(job, dict) or not job.get("repo"):
+            continue
+        name = job.get("name")
+        if isinstance(name, str) and name:
+            index[(job["repo"], name)] = job.get("relevant")
+    return index
+
+
+def _row_tests(job: str, run: dict, make_artifacts) -> dict | None:
+    """Read a run's tests, swallowing an unreadable one: recurrence is optional."""
+    try:
+        return collect_run_tests(job, run["id"], make_artifacts)
+    except (RcVerifyError, ValueError, KeyError, TypeError):
+        return None
+
+
+def triage_row(
+    entry: dict,
+    run: dict,
+    *,
+    job: str,
+    history: list[dict],
+    history_limit: int,
+    relevant: object,
+    analysis: dict,
+    make_artifacts,
+) -> dict:
+    """Assemble one triage row from the analysis and the job history."""
+    streak = history_streak(history, history_limit, anchor=run)
+    failed_tests = analysis["failed_tests"]
+    ordered = sorted(history, key=lambda item: item.get("started") or "", reverse=True)
+    previous = [
+        item
+        for item in ordered
+        if item.get("id") != run.get("id")
+        and (item.get("started") or "") < (run.get("started") or "")
+    ]
+    counts: dict[str, int] = {}
+    for older in [
+        item for item in previous if (item.get("result") or "").upper() in FAILED_RESULTS
+    ][:TRIAGE_RECURRENCE_RUNS]:
+        older_tests = _row_tests(job, older, make_artifacts)
+        if older_tests is None:
+            continue
+        for test in older_tests["failed"]:
+            identity = test_identity(test)
+            counts[identity] = counts.get(identity, 0) + 1
+    for test in failed_tests:
+        identity = test_identity(test)
+        test["runs"] = counts.get(identity, 0) + 1
+        test["recurring"] = test["runs"] >= 2
+        test["new"] = not test["recurring"]
+
+    previous_passed: bool | None = None
+    before = previous[0] if previous else None
+    if before is not None and (before.get("result") or "").upper() == "SUCCESS" and failed_tests:
+        older_tests = _row_tests(job, before, make_artifacts)
+        if older_tests is not None:
+            previous_passed = all(
+                test_identity(test) in older_tests["passed"] for test in failed_tests
+            )
+
+    onset_state, onset_reason = rc_onset(entry.get("runs") or [], streak)
+    started_with_rc = {"with-rc": True, "before-rc": False}.get(onset_state)
+    hint, reason = triage_hint(
+        stage=analysis["stage"],
+        failed_tests=failed_tests,
+        flaky_tests=analysis["flaky_tests"],
+        streak=streak,
+        onset_state=onset_state,
+        onset_reason=onset_reason,
+        previous_passed=previous_passed,
+    )
+    return {
+        "repo": entry["repo"],
+        "repo_key": entry["repo_key"],
+        "job": job,
+        "name": entry["name"],
+        "relevant": relevant,
+        "run": run_summary(run),
+        "stage": analysis["stage"],
+        "stage_reason": analysis["stage_reason"],
+        "timed_out": analysis["timed_out"],
+        "deploy_failed": analysis["deploy_failed"],
+        "deploy_namespaces": analysis.get("deploy_namespaces") or [],
+        "failed_steps": analysis["failed_steps"],
+        "failed_tests": failed_tests,
+        "flaky_tests": analysis["flaky_tests"],
+        "streak": streak,
+        "started_with_rc": started_with_rc,
+        "rc_onset": onset_state,
+        "started_with_rc_reason": onset_reason,
+        "jira": jira_search(job, entry["name"], entry["repo_key"], failed_tests),
+        "hint": hint,
+        "reason": reason,
+    }
+
+
+def triage(
+    announcement: dict,
+    scan_report: dict,
+    *,
+    plan_report: dict | None = None,
+    history: int = DEFAULT_HISTORY,
+    prow: Prow,
+    timeout: int = DEFAULT_TIMEOUT,
+    make_artifacts=None,
+) -> dict:
+    """Triage every job whose latest or best run failed, one row per job."""
+    make_artifacts = make_artifacts or run_artifacts_for(timeout)
+    problems: list[str] = []
+    relevant = relevance_index(plan_report)
+    if not scan_report.get("jobs"):
+        problems.append("the scan reported no jobs, so there is no failure to triage")
+
+    targets: list[tuple[dict, dict]] = []
+    for entry in scan_report.get("jobs") or []:
+        run = triage_target(entry)
+        if run is not None:
+            targets.append((entry, run))
+
+    def collect(target: tuple[dict, dict]) -> dict:
+        entry, run = target
+        job = full_job_name(entry["repo"], announcement["branch"], entry["name"])
+        row_problems: list[str] = []
+        try:
+            history_runs = prow.job_history(job)
+        except (RcVerifyError, ValueError) as error:
+            history_runs = []
+            row_problems.append(f"{job}: the job history is unreadable: {error}")
+        try:
+            analysis = analyze_run(
+                job, run, make_artifacts(job, run["id"]), entry.get("repo_key") or "rhdh"
+            )
+        except (RcVerifyError, ValueError, KeyError, TypeError) as error:
+            analysis = {
+                "stage": "unknown",
+                "stage_reason": f"the run's artifacts could not be read: {error}",
+                "timed_out": False,
+                "deploy_failed": False,
+                "deploy_namespaces": [],
+                "failed_steps": [],
+                "failed_tests": [],
+                "flaky_tests": [],
+            }
+            row_problems.append(f"{job} run {run['id']}: {error}")
+        try:
+            row = triage_row(
+                entry,
+                run,
+                job=job,
+                history=history_runs,
+                history_limit=history,
+                relevant=relevant.get((entry["repo"], entry["name"])),
+                analysis=analysis,
+                make_artifacts=make_artifacts,
+            )
+        except (RcVerifyError, ValueError, KeyError, TypeError) as error:
+            row = {
+                "repo": entry.get("repo"),
+                "repo_key": entry.get("repo_key"),
+                "job": job,
+                "name": entry.get("name"),
+                "relevant": relevant.get((entry.get("repo"), entry.get("name"))),
+                "run": run_summary(run),
+                "stage": "unknown",
+                "stage_reason": f"the row could not be assembled: {error}",
+                "timed_out": False,
+                "deploy_failed": False,
+                "deploy_namespaces": [],
+                "failed_steps": [],
+                "failed_tests": [],
+                "flaky_tests": [],
+                "streak": history_streak([], 1),
+                "started_with_rc": None,
+                "rc_onset": "unknown",
+                "started_with_rc_reason": "the row could not be assembled",
+                "jira": jira_search(job, entry.get("name") or "", entry.get("repo_key") or "", []),
+                "hint": "unclear",
+                "reason": "the row could not be assembled",
+            }
+            row_problems.append(f"{job} run {run['id']}: {error}")
+        return {"row": row, "problems": row_problems}
+
+    rows: list[dict] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=TRIAGE_WORKERS) as pool:
+        for result in pool.map(collect, targets):
+            rows.append(result["row"])
+            problems.extend(result["problems"])
+    for problem in problems:
+        print(f"[WARN] {problem}", file=sys.stderr)
+    return {
+        "version": announcement["version"],
+        "branch": announcement["branch"],
+        "rows": rows,
+        "problems": problems,
+    }
+
+
+def render_triage_table(report: dict) -> str:
+    """Render the failure triage table."""
+    lines = [
+        "| Job | Relevant | Result | Stage | Failing for | Recurring | Started with RC | Hint | Link |",
+        "|:--|:--|:--|:--|:--|:--|:--|:--|:--|",
+    ]
+    labels = {True: "yes", False: "no", None: "—"}
+    onsets = {"with-rc": "yes", "before-rc": "no", "after-rc": "after", "unknown": "?"}
+    for row in report["rows"]:
+        streak = row["streak"]
+        failing = f"{streak['consecutive_failures']} run(s)"
+        if streak.get("failing_since"):
+            failing += f" since {streak['failing_since']}"
+        if row["failed_tests"]:
+            recurring = sum(1 for test in row["failed_tests"] if test.get("recurring"))
+            recurring_text = f"{recurring}/{len(row['failed_tests'])}"
+        else:
+            recurring_text = "—"
+        onset = onsets.get(row.get("rc_onset"), labels.get(row["started_with_rc"], "?"))
+        lines.append(
+            f"| {row['repo_key']}/{row['name']} | {labels.get(row['relevant'], '—')} | "
+            f"{row['run']['result']} | {row['stage']} | {failing} | {recurring_text} | "
+            f"{onset} | {row['hint']} | {row['run']['url']} |"
+        )
+    for problem in report.get("problems") or []:
+        lines.append(f"\n> {problem}")
+    return "\n".join(lines)
+
+
 # --- GitHub sanity ---
 
 
@@ -2090,26 +3496,71 @@ def render_scan_table(scan_report: dict) -> str:
     return "\n".join(lines)
 
 
+def _covering_row(report: dict, job: dict) -> dict | None:
+    """Return the requirement that covers a scanned job, or None."""
+    for row in report["required"]:
+        if row["repo"] == job["repo"] and job["name"] in row["members"]:
+            return row
+    return None
+
+
 def render_plan_table(report: dict) -> str:
-    """Render the required-job gap table."""
+    """Render every scanned job with its relevance, plus the trigger for each gap."""
     lines = [
-        "| Status | Requirement | Run | Trigger |",
-        "|:--|:--|:--|:--|",
+        "| Relevant | Status | Job | Group | Run result | Trigger |",
+        "|:--|:--|:--|:--|:--|:--|",
     ]
     icons = {"ok": "✅", "partial-only": "◐", "missing": "⛔"}
-    for row in report["required"]:
-        run = row["run"]
-        run_text = f"{run['verdict']} ({run['result']}) {run['url']}" if run else row["reason"]
-        trigger = row["trigger"]["command"] if row["status"] != "ok" else "—"
-        note = " ⚠ shared cluster" if row["trigger"]["shared_cluster"] else ""
-        if row["trigger"].get("warnings"):
-            note += " ⚠ " + "; ".join(row["trigger"]["warnings"])
-        lines.append(
-            f"| {icons.get(row['status'], '?')} {row['status']} | {row['name']} | "
-            f"{run_text} | `{trigger}`{note} |"
+    repo_key = {repo: key for key, repo in REPOS.items()}
+    warnings: list[str] = []
+    for job in report["jobs"]:
+        row = _covering_row(report, job)
+        relevant = "yes" if job["relevant"] else "no · informational"
+        if job["relevant"]:
+            status = f"{icons.get(job['status'], '?')} {job['status']}"
+        else:
+            # An informational job is not a gap; show what it did, never a
+            # missing icon beside "no · informational".
+            state = f"{job['verdict']} ({job['result']})" if job["result"] else job["verdict"]
+            status = f"ℹ️ informational · {state or 'no run'}"
+        run_text = (
+            f"{job['verdict']} ({job['result']}) {job['url']}"
+            if job["result"]
+            else f"{job['verdict'] or 'no run'}"
         )
+        running = job.get("running") or {}
+        if running.get("url"):
+            run_text += f" · ⏳ in flight {running['url']}"
+        trigger = "—"
+        if row is not None and row["status"] != "ok":
+            entry = row["trigger"]
+            for warning in entry.get("warnings") or []:
+                if warning not in warnings:
+                    warnings.append(warning)
+            if entry.get("blocked"):
+                trigger = f"⛔ blocked: {entry.get('blocked_reason')}"
+            elif entry["job"].endswith(f"-{job['name']}"):
+                trigger = f"`{entry['command']}`"
+        note = " ⚠ shared cluster" if is_shared_cluster(job["name"]) else ""
+        lines.append(
+            f"| {relevant} | {status} | {repo_key.get(job['repo'], job['repo'])}/{job['name']} | "
+            f"{job['group'] or '—'} | {run_text} | {trigger}{note} |"
+        )
+    for warning in warnings:
+        lines.append(f"\n> ⚠ {warning}")
     for problem in report.get("problems") or []:
         lines.append(f"\n> {problem}")
+    return "\n".join(lines)
+
+
+def render_smoke_env(values: dict) -> str:
+    """Render smoke inputs as shell assignments, with the notes as comments."""
+    lines = [
+        f"{key}={shlex.quote(value if value is not None else '')}"
+        for key, value in values.items()
+        if key != "NOTES"
+    ]
+    lines.extend(f"# {note}" for note in values.get("NOTES") or [])
     return "\n".join(lines)
 
 
@@ -2126,6 +3577,28 @@ def _load_json(path: str) -> dict:
         raise RcVerifyError(f"Cannot read {path}: {error}") from error
     except json.JSONDecodeError as error:
         raise RcVerifyError(f"{path} is not JSON: {error}") from error
+
+
+def _require_complete(announcement: dict) -> None:
+    """Refuse an announcement that `parse` did not report as complete.
+
+    Both parsers always set `complete`, so a missing key means the JSON did not
+    come from this script; failing open there would verify a hand-built half
+    announcement.
+    """
+    if announcement.get("complete") is True:
+        return
+    missing = "; ".join(announcement.get("missing") or [])
+    if not missing:
+        raise RcVerifyError(
+            "The announcement has no completeness report. Re-run `rc_verify.py parse` "
+            "(or `parse --normalized`) to rebuild it before this step."
+        )
+    raise RcVerifyError(
+        f"The announcement is incomplete ({missing}). Read the message, write the missing "
+        "values into a normalized JSON, and run `rc_verify.py parse --normalized` before "
+        "this step."
+    )
 
 
 def _read_text(path: str | None) -> str:
@@ -2165,7 +3638,8 @@ Examples:
   rc_verify.py parse --file announcement.txt > /tmp/rc.json
   rc_verify.py preflight --announcement /tmp/rc.json
   rc_verify.py scan --announcement /tmp/rc.json --since 2026-12-16T00:00:00Z --format table
-  rc_verify.py plan --announcement /tmp/rc.json --scan /tmp/scan.json
+  rc_verify.py plan --announcement /tmp/rc.json --scan /tmp/scan.json --preflight /tmp/preflight.json
+  rc_verify.py smoke-inputs --announcement /tmp/rc.json --format env
   rc_verify.py sanity --announcement /tmp/rc.json
 
 Every subcommand is read-only. Triggering a job, commenting on the sanity issue,
@@ -2175,8 +3649,17 @@ and dispatching a workflow are separate writes that go through /mutation-gate.
     subcommands = parser.add_subparsers(dest="command", required=True)
 
     parse_command = subcommands.add_parser("parse", help="Parse an RC announcement into JSON.")
-    parse_command.add_argument(
+    parse_source = parse_command.add_mutually_exclusive_group()
+    parse_source.add_argument(
         "--file", help="Announcement text file. Reads stdin when omitted or '-'."
+    )
+    parse_source.add_argument(
+        "--normalized",
+        metavar="FILE",
+        help=(
+            "Agent-written normalized JSON instead of announcement text; '-' reads stdin. "
+            "Use it when `parse` reports the message as incomplete."
+        ),
     )
 
     preflight_command = subcommands.add_parser(
@@ -2216,7 +3699,40 @@ and dispatching a workflow are separate writes that go through /mutation-gate.
     plan_command.add_argument("--announcement", required=True, help="JSON from `parse`.")
     plan_command.add_argument("--scan", required=True, help="JSON from `scan`.")
     plan_command.add_argument(
+        "--preflight",
+        help="JSON from `preflight`; without it no trigger is checked against the tags.",
+    )
+    plan_command.add_argument(
         "--format", choices=("json", "table"), default="json", help="Output format."
+    )
+
+    smoke_command = subcommands.add_parser(
+        "smoke-inputs", help="Print the values the Helm and Operator smoke test needs."
+    )
+    smoke_command.add_argument("--announcement", required=True, help="JSON from `parse`.")
+    smoke_command.add_argument(
+        "--format", choices=("json", "env"), default="json", help="Output format."
+    )
+
+    triage_command = subcommands.add_parser(
+        "triage", help="Read the failed runs and report the facts that decide a retry."
+    )
+    triage_command.add_argument("--announcement", required=True, help="JSON from `parse`.")
+    triage_command.add_argument("--scan", required=True, help="JSON from `scan`.")
+    triage_command.add_argument(
+        "--plan", help="JSON from `plan`; its `relevant` flag is copied onto each row."
+    )
+    triage_command.add_argument(
+        "--history",
+        type=int,
+        default=DEFAULT_HISTORY,
+        help=f"Runs of job history to read behind the window (default: {DEFAULT_HISTORY}).",
+    )
+    triage_command.add_argument(
+        "--format", choices=("json", "table"), default="json", help="Output format."
+    )
+    triage_command.add_argument(
+        "--timeout", type=int, default=DEFAULT_TIMEOUT, help="Per-request timeout."
     )
 
     sanity_command = subcommands.add_parser(
@@ -2234,10 +3750,28 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         if args.command == "parse":
-            print(json.dumps(parse_announcement(_read_text(args.file)), indent=2))
+            if args.normalized is not None:
+                announcement = parse_normalized(_load_json(args.normalized))
+            else:
+                announcement = parse_announcement(_read_text(args.file))
+            print(json.dumps(announcement, indent=2))
+            if not announcement["complete"]:
+                print(
+                    "[INCOMPLETE] The announcement is missing: "
+                    + "; ".join(announcement["missing"]),
+                    file=sys.stderr,
+                )
+                print(
+                    "[INCOMPLETE] Read the message yourself, write the missing values into a "
+                    "normalized JSON, and rerun: rc_verify.py parse --normalized <file|->. "
+                    "Never guess a digest.",
+                    file=sys.stderr,
+                )
+                return EXIT_INCOMPLETE
             return 0
 
         announcement = _load_json(args.announcement)
+        _require_complete(announcement)
         if args.command == "preflight":
             print(json.dumps(preflight(announcement, Quay(args.timeout)), indent=2))
             return 0
@@ -2258,9 +3792,34 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(report, indent=2))
             return 0
         if args.command == "plan":
-            report = plan(announcement, _load_json(args.scan))
+            report = plan(
+                announcement,
+                _load_json(args.scan),
+                _load_json(args.preflight) if args.preflight else None,
+            )
             if args.format == "table":
                 print(render_plan_table(report))
+            else:
+                print(json.dumps(report, indent=2))
+            return 0
+        if args.command == "smoke-inputs":
+            values = smoke_inputs(announcement)
+            if args.format == "env":
+                print(render_smoke_env(values))
+            else:
+                print(json.dumps(values, indent=2))
+            return 0
+        if args.command == "triage":
+            report = triage(
+                announcement,
+                _load_json(args.scan),
+                plan_report=_load_json(args.plan) if args.plan else None,
+                history=max(1, args.history),
+                prow=Prow(args.timeout),
+                timeout=args.timeout,
+            )
+            if args.format == "table":
+                print(render_triage_table(report))
             else:
                 print(json.dumps(report, indent=2))
             return 0
@@ -2269,10 +3828,10 @@ def main(argv: list[str] | None = None) -> int:
             return 0
     except RcVerifyError as error:
         print(f"[ERROR] {error}", file=sys.stderr)
-        return 2
+        return EXIT_ERROR
     except KeyboardInterrupt:
         return 130
-    return 2
+    return EXIT_ERROR
 
 
 if __name__ == "__main__":
