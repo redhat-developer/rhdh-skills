@@ -17,8 +17,9 @@ description: >-
   "z-stream smoke", "smoke test 2.1.0", or "SMOKE_TESTS helm and operator".
 compatibility: >-
   oc, helm, python3, podman, skopeo, jq, yq, umoci, opm, timeout (GNU coreutils
-  on macOS); a dedicated smoke kubeconfig (not Konflux); an rhdh-plugin-catalog
+  on macOS); a dedicated smoke cluster login (not Konflux); an rhdh-plugin-catalog
   checkout with build/scripts/checkIndexRefsPullable.sh.
+allowed-tools: Bash(oc:*) Bash(helm:*) Bash(python3:*) Bash(curl:*) Bash(jq:*) Bash(skopeo:*) Bash(podman:*) Bash(yq:*) Bash(opm:*) Bash(umoci:*) Read WebFetch
 ---
 
 # RHDH Helm and Operator smoke tests
@@ -44,7 +45,7 @@ This is not full QE, Prow e2e, local compose, or an operator-PR catalog test.
 2. Catalog-index OCI check **first**, before any Helm install/upgrade or
    Operator CSV work. Load `workflows/catalog-index.md`. That agent gets
    `MODE`, `CATALOG_REPO`, `INDEX_TAG`, `TARGET_VER` and `INDEX_DIGEST` only (no
-   kubeconfig). Wait until it finishes. A catalog fail does not skip
+   cluster access). Wait until it finishes. A catalog fail does not skip
    Helm/Operator.
 3. Establish `oc` (login below). Derive `CLUSTER_ROUTER_BASE` before Helm.
 4. Follow `/mutation-gate` **once** for both cluster chains (login + Helm +
@@ -81,7 +82,7 @@ That value is `CLUSTER_ROUTER_BASE` (example:
 `apps.ci-ln-ibvnlsb-72292.gcp-2.ci.openshift.org`). Never leave Helm on
 `apps.example.com`.
 
-If the user did not supply a kubeconfig, API URL, or working `oc` session,
+If the user did not supply a cluster login, API URL, or working `oc` session,
 **stop and ask** for a console URL of this shape:
 
 `https://console-openshift-console.apps.ci-ln-ibvnlsb-72292.gcp-2.ci.openshift.org/`
@@ -157,12 +158,20 @@ Two chain exceptions:
   `operator_upgrade.py --target-csv ${TARGET_CSV}` — and mark the "Install …
   previous GA" rows `⚠️ skip (first GA of the stream)`.
 
-Each cluster subagent gets absolute `SKILL_DIR`, `KUBECONFIG`, `MODE`, tags,
+Each cluster subagent gets absolute `SKILL_DIR`, the dedicated smoke `oc` login
+file from Shared setup (never the user's default or Konflux one), `MODE`, tags,
 namespace, and (Helm only) `CLUSTER_ROUTER_BASE` with the `ROUTER_KEY` /
-`GUEST_VALUES` layout pair. The catalog agent gets `MODE`, `CATALOG_REPO`,
+`GUEST_VALUES` layout pair. A subagent shell does not inherit the parent's
+environment: each one runs the Shared setup `export` line for that file before
+its first `oc` or `helm` command. The catalog agent gets `MODE`, `CATALOG_REPO`,
 `INDEX_TAG`, `TARGET_VER` and `INDEX_DIGEST` only.
 
 ## Shared setup
+
+Use a config file of your own for the smoke login: `oc login` rewrites the
+current context of whichever config it uses, and this file is also what each
+Helm/Operator subagent gets, so parallel chains never touch (or inherit) the
+user's default or Konflux login.
 
 ```bash
 export KUBECONFIG=/path/to/smoke.kubeconfig

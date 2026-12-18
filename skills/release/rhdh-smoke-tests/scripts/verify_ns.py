@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Verify an RHDH smoke-test namespace: pods, Guest token, packages API.
 
-Requires: oc. Python 3.9+ stdlib only. A current oc session (KUBECONFIG).
+Requires: oc. Python 3.9+ stdlib only. A current oc session.
 The Guest JWT is held in memory for the packages request and is never printed.
 Guest and packages are retried until ok or ``--wait-seconds`` (default 600), so a
 still-starting pod reports "not ready after Ns" instead of a hard auth failure.
@@ -18,6 +18,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -164,7 +165,18 @@ def parse_json(raw: str) -> Any:
         return None
 
 
+def is_https_url(url: str) -> bool:
+    """Whether *url* is an https URL with a host: the only kind this tool opens."""
+    parts = urllib.parse.urlsplit(url)
+    return parts.scheme == "https" and bool(parts.hostname)
+
+
 def http_body(url: str, *, method: str = "GET", token: str | None = None) -> str:
+    # This is the only urlopen call site. A Route is always https, so anything
+    # else is refused up front: a mis-set --url cannot become a file:// or
+    # plaintext request.
+    if not is_https_url(url):
+        return ""
     headers: dict[str, str] = {}
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -172,7 +184,9 @@ def http_body(url: str, *, method: str = "GET", token: str | None = None) -> str
     if method == "POST":
         req.data = b""
     try:
-        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
+        # Scheme is https-only per the guard above; B310 is about urlopen also
+        # accepting file: and custom schemes.
+        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:  # nosec B310
             return resp.read().decode("utf-8", errors="replace")
     except (urllib.error.URLError, OSError, TimeoutError, ValueError):
         return ""
@@ -217,7 +231,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument("-n", "--namespace", required=True, help="Namespace to check")
-    parser.add_argument("--url", default="", help="RHDH base URL (default: first matching Route)")
+    parser.add_argument(
+        "--url", default="", help="RHDH base URL, https (default: first matching Route)"
+    )
     parser.add_argument(
         "--min-packages",
         type=int,
@@ -324,8 +340,12 @@ def main(argv: list[str] | None = None) -> int:
         if host:
             rhdh_url = f"https://{host}"
 
+    if rhdh_url and not is_https_url(rhdh_url):
+        log_err(f"--url must be an https URL, not {rhdh_url!r}")
+        rhdh_url = ""
+
     if not rhdh_url:
-        log_err("no Route host and --url not set")
+        log_err("no Route host and no https --url")
         failures.append("no-url")
 
     start = time.monotonic()
