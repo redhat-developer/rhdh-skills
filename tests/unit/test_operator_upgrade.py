@@ -32,11 +32,15 @@ def plan(
     *csvs: str,
     approved: bool = False,
     phase: str = "RequiresApproval",
+    generation: int | None = None,
 ) -> dict:
     """An InstallPlan item; approving it installs the listed CSVs."""
+    spec: dict = {"approved": approved, "clusterServiceVersionNames": list(csvs)}
+    if generation is not None:
+        spec["generation"] = generation
     return {
         "metadata": {"name": name},
-        "spec": {"approved": approved, "clusterServiceVersionNames": list(csvs)},
+        "spec": spec,
         "status": {"phase": phase},
     }
 
@@ -51,6 +55,7 @@ class FakeOc:
         installed: str = "",
         csv_phases: dict[str, str] | None = None,
         fail_reads: list[tuple[str, str]] | None = None,
+        install_delay: int = 0,
     ) -> None:
         self.listings = listings
         self.installed = installed
@@ -61,9 +66,18 @@ class FakeOc:
             for listing in listings
             for item in listing["items"]
         }
+        self.install_delay = install_delay
+        self.install_at: int | None = None
+        self.pending_install = ""
         self.plan_rounds = 0
         self.reads: list[list[str]] = []
         self.approved: list[str] = []
+
+    def _install(self) -> None:
+        self.installed = self.pending_install
+        self.pending_install = ""
+        if self.installed:
+            self.csv_phases[self.installed] = "Succeeded"
 
     def __call__(self, oc: str, args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
         self.reads.append(args)
@@ -71,10 +85,16 @@ class FakeOc:
         if verb == "patch":
             name = args[4]
             self.approved.append(name)
+            # the cluster persists the approval, so later listings show it
+            for listing in self.listings:
+                for item in listing["items"]:
+                    if item["metadata"]["name"] == name:
+                        item["spec"]["approved"] = True
             csvs = self.csvs_by_plan.get(name) or []
-            self.installed = csvs[0] if csvs else ""
-            if self.installed:
-                self.csv_phases[self.installed] = "Succeeded"
+            self.pending_install = csvs[0] if csvs else ""
+            self.install_at = self.plan_rounds + self.install_delay
+            if self.install_delay == 0:
+                self._install()
             return _completed(args, 0, "", "")
         failure = next(
             (err for needle, err in self.fail_reads for arg in args if needle in arg), None
@@ -84,6 +104,9 @@ class FakeOc:
         if resource == "installplan":
             listing = self.listings[min(self.plan_rounds, len(self.listings) - 1)]
             self.plan_rounds += 1
+            if self.pending_install and self.install_at is not None:
+                if self.plan_rounds >= self.install_at:
+                    self._install()
             return _completed(args, 0, json.dumps(listing), "")
         if resource.startswith("csv/"):
             name = resource.split("/", 1)[1]
@@ -208,6 +231,34 @@ def test_newest_unapproved_installplan_none_when_all_approved() -> None:
     assert UPGRADE.newest_unapproved_installplan(None) is None
 
 
+def test_newest_unapproved_installplan_for_target_skips_other_csvs_and_approved_plans() -> None:
+    payload = {
+        "items": [
+            plan("older-target", TARGET, generation=1),
+            plan("newer-target", TARGET, generation=2),
+            plan("head", NEWER, generation=5),
+            plan("approved-target", TARGET, approved=True, generation=9),
+        ]
+    }
+    assert UPGRADE.newest_unapproved_installplan_for_target(payload, TARGET) == "newer-target"
+    assert UPGRADE.newest_unapproved_installplan_for_target(payload, "rhdh-operator.v2.2.0") is None
+    assert UPGRADE.newest_unapproved_installplan_for_target(None, TARGET) is None
+
+
+def test_approved_plan_for_target_ignores_pending_failed_and_other_plans() -> None:
+    payload = {
+        "items": [
+            plan("pending-target", TARGET),
+            plan("failed-target", TARGET, approved=True, phase="Failed"),
+            plan("approved-head", NEWER, approved=True),
+        ]
+    }
+    assert UPGRADE.approved_plan_for_target(payload, TARGET) is None
+    payload["items"].append(plan("installing-target", TARGET, approved=True))
+    assert UPGRADE.approved_plan_for_target(payload, TARGET) == "installing-target"
+    assert UPGRADE.approved_plan_for_target(None, TARGET) is None
+
+
 def test_failed_plans_for_target_matches_csv_reference() -> None:
     payload = {
         "items": [
@@ -326,16 +377,110 @@ def test_wait_for_target_approves_the_plan_that_installs_the_target(monkeypatch,
     assert "approving InstallPlan plan-a" in capsys.readouterr().out
 
 
-def test_wait_for_target_refuses_a_plan_for_a_newer_csv(monkeypatch, capsys) -> None:
+def test_wait_for_target_approves_the_target_plan_not_a_newer_head_plan(
+    monkeypatch, capsys
+) -> None:
+    """With startingCSV, OLM creates the initial and the head plan in one round."""
+    cluster = FakeOc(
+        [
+            {
+                "items": [
+                    plan("plan-target", TARGET, generation=1),
+                    plan("plan-head", NEWER, generation=2),
+                ]
+            }
+        ]
+    )
+
+    code, sleeps = wait(monkeypatch, cluster)
+
+    assert code == 0
+    assert cluster.approved == ["plan-target"]
+    assert sleeps == [10.0]
+    captured = capsys.readouterr()
+    assert "approving InstallPlan plan-target" in captured.out
+    assert "refusing" not in captured.err
+
+
+def test_wait_for_target_waits_out_a_pending_head_plan_while_the_target_installs(
+    monkeypatch, capsys
+) -> None:
+    """The head plan stays unapproved beside the approved target plan for the install."""
+    cluster = FakeOc(
+        [
+            {
+                "items": [
+                    plan("plan-target", TARGET, generation=1),
+                    plan("plan-head", NEWER, generation=2),
+                ]
+            }
+        ],
+        install_delay=3,
+    )
+
+    code, sleeps = wait(monkeypatch, cluster)
+
+    assert code == 0
+    assert cluster.approved == ["plan-target"]
+    assert len(sleeps) == 4
+    assert "refusing" not in capsys.readouterr().err
+
+
+def test_wait_for_target_refuses_a_persistent_plan_for_a_newer_csv(monkeypatch, capsys) -> None:
+    """The same non-target plan on two polls is a refusal, not a stale plan."""
     cluster = FakeOc([{"items": [plan("plan-head", NEWER)]}])
 
     code, sleeps = wait(monkeypatch, cluster)
 
     assert code == 1
     assert cluster.approved == []
-    assert sleeps == []
+    assert cluster.plan_rounds == 2
+    assert sleeps == [10.0]
     err = capsys.readouterr().err
     assert f"InstallPlan plan-head resolves {NEWER}, not {TARGET}" in err
+    assert "refusing to approve" in err
+
+
+def test_wait_for_target_waits_out_a_stale_plan_then_approves_the_target(
+    monkeypatch, capsys
+) -> None:
+    """A stale plan that is newest for one poll must not block the target."""
+    cluster = FakeOc(
+        [
+            {"items": [plan("plan-stale", NEWER)]},
+            {"items": [plan("plan-target", TARGET)]},
+        ]
+    )
+
+    code, sleeps = wait(monkeypatch, cluster)
+
+    assert code == 0
+    assert cluster.approved == ["plan-target"]
+    assert sleeps == [10.0, 10.0]
+    captured = capsys.readouterr()
+    assert "rechecking in 10s before refusing" in captured.err
+    assert "refusing to approve" not in captured.err
+    assert "approving InstallPlan plan-target" in captured.out
+
+
+def test_wait_for_target_refuses_a_plan_that_reappears_after_a_poll(monkeypatch, capsys) -> None:
+    """A non-target plan is refused once it is newest on consecutive polls."""
+    cluster = FakeOc(
+        [
+            {"items": [plan("plan-stale", NEWER)]},
+            {"items": []},
+            {"items": [plan("plan-stale", NEWER)]},
+        ]
+    )
+
+    code, sleeps = wait(monkeypatch, cluster)
+
+    assert code == 1
+    assert cluster.approved == []
+    assert cluster.plan_rounds == 4
+    assert sleeps == [10.0, 10.0, 10.0]
+    err = capsys.readouterr().err
+    assert "rechecking in 10s before refusing" in err
     assert "refusing to approve" in err
 
 

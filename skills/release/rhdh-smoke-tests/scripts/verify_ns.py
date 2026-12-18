@@ -5,6 +5,7 @@ Requires: oc. Python 3.9+ stdlib only. A current oc session (KUBECONFIG).
 The Guest JWT is held in memory for the packages request and is never printed.
 Guest and packages are retried until ok or ``--wait-seconds`` (default 600), so a
 still-starting pod reports "not ready after Ns" instead of a hard auth failure.
+A successful run also reports the Guest ``userEntityRef`` as sign-in evidence.
 """
 
 from __future__ import annotations
@@ -22,6 +23,16 @@ from pathlib import Path
 from typing import Any
 
 BAD_POD_RE = re.compile(r"ImagePullBackOff|ErrImagePull|CrashLoopBackOff|OOMKilled")
+# install-dynamic-plugins is an init container, so its faults live under
+# status.initContainerStatuses; read both lists.
+POD_STATUS_JSONPATH = (
+    "jsonpath={range .items[*]}"
+    "{range .status.containerStatuses[*]}"
+    '{.state.waiting.reason}{"\\n"}{.lastState.terminated.reason}{"\\n"}{end}'
+    "{range .status.initContainerStatuses[*]}"
+    '{.state.waiting.reason}{"\\n"}{.lastState.terminated.reason}{"\\n"}{end}'
+    "{end}"
+)
 DEPLOY_RE = re.compile(r"developer-hub|backstage")
 # Real auth failures only. A bare "401"/"403" matches inside sha256/sha512 digests,
 # which made a healthy install look like an auth failure.
@@ -53,6 +64,20 @@ def guest_token(data: Any) -> str:
         ident = {}
     token = ident.get("token") or data.get("token") or ""
     return str(token) if token else ""
+
+
+def guest_user(data: Any) -> str:
+    """``userEntityRef`` from a guest refresh response, for sign-in evidence."""
+    if not isinstance(data, dict):
+        return ""
+    ident = data.get("backstageIdentity") or {}
+    if not isinstance(ident, dict):
+        ident = {}
+    identity = ident.get("identity") or {}
+    if not isinstance(identity, dict):
+        identity = {}
+    ref = identity.get("userEntityRef") or ""
+    return str(ref) if ref else ""
 
 
 def packages_len(data: Any) -> int:
@@ -90,6 +115,32 @@ def pod_pending(data: Any) -> list[str]:
             name = (pod.get("metadata") or {}).get("name") or "?"
             names.append(str(name))
     return names
+
+
+def bad_container_reasons(text: str) -> list[str]:
+    """Container/init-container reasons that will not clear by waiting.
+
+    ``text`` is the newline-separated ``state.waiting.reason`` and
+    ``lastState.terminated.reason`` output of ``POD_STATUS_JSONPATH``.
+    """
+    reasons: list[str] = []
+    for line in text.splitlines():
+        reason = line.strip()
+        if reason and BAD_POD_RE.search(reason) and reason not in reasons:
+            reasons.append(reason)
+    return reasons
+
+
+def pod_fault(oc: str, ns: str) -> list[str]:
+    """Terminal container faults across regular and init container statuses."""
+    out = run_oc(oc, ["-n", ns, "get", "pods", "-o", POD_STATUS_JSONPATH])
+    return bad_container_reasons(out.stdout or "")
+
+
+def report_pod_faults(ns: str, reasons: list[str]) -> None:
+    log_err(f"bad pod reason in {ns}:")
+    for reason in reasons:
+        log_err(reason)
 
 
 def should_retry(failures: list[str], elapsed: float, wait_seconds: int) -> bool:
@@ -131,17 +182,18 @@ def run_oc(oc: str, args: list[str], *, check: bool = False) -> subprocess.Compl
     return subprocess.run([oc, *args], check=check, text=True, capture_output=True)
 
 
-def guest_probe(url: str, min_packages: int) -> tuple[int, list[str]]:
-    """One Guest sign-in and packages attempt."""
+def guest_probe(url: str, min_packages: int) -> tuple[int, list[str], str]:
+    """One Guest sign-in and packages attempt: (packages, failures, userEntityRef)."""
     refresh = parse_json(http_body(f"{url}/api/auth/guest/refresh", method="POST"))
     token = guest_token(refresh)
     if not token:
-        return 0, ["no-guest-token"]
+        return 0, ["no-guest-token"], ""
+    user = guest_user(refresh)
     pack_json = parse_json(http_body(f"{url}/api/extensions/packages", token=token))
     packages = packages_len(pack_json)
     if packages < min_packages:
-        return packages, ["packages-low"]
-    return packages, []
+        return packages, ["packages-low"], user
+    return packages, [], user
 
 
 def fetch_logs(oc: str, ns: str, deploy: str) -> tuple[str, bool]:
@@ -199,6 +251,7 @@ def emit_result(
     url: str,
     deploy: str,
     packages: int,
+    guest_user_ref: str,
     failures: list[str],
 ) -> None:
     if as_json:
@@ -207,6 +260,10 @@ def emit_result(
                 "namespace": namespace,
                 "url": url,
                 "packages": packages,
+                "guest": {
+                    "ok": bool(guest_user_ref),
+                    "userEntityRef": guest_user_ref or None,
+                },
                 "ok": not failures,
                 "failures": failures,
             },
@@ -218,6 +275,8 @@ def emit_result(
     print(f"url: {url}")
     print(f"deploy: {deploy}")
     print(f"Total items: {packages}")
+    if guest_user_ref:
+        print(f"Guest: ok ({guest_user_ref})")
     if failures:
         print(f"failures: {' '.join(failures)}")
     else:
@@ -236,27 +295,15 @@ def main(argv: list[str] | None = None) -> int:
     deploy = ""
     rhdh_url = args.url
     ns = args.namespace
+    guest_user_ref = ""
 
     if run_oc(oc, ["get", "ns", ns]).returncode != 0:
         log_err(f"namespace not found: {ns}")
         failures.append("namespace-missing")
 
-    pods = run_oc(
-        oc,
-        [
-            "-n",
-            ns,
-            "get",
-            "pods",
-            "-o",
-            "jsonpath={range .items[*].status.containerStatuses[*]}"
-            '{.state.waiting.reason}{"\\n"}{.lastState.terminated.reason}{"\\n"}{end}',
-        ],
-    )
-    bad_reasons = pods.stdout or ""
-    if BAD_POD_RE.search(bad_reasons):
-        log_err(f"bad pod reason in {ns}:")
-        log_err(bad_reasons)
+    faults = pod_fault(oc, ns)
+    if faults:
+        report_pod_faults(ns, faults)
         failures.append("bad-pod")
 
     deploys = run_oc(
@@ -287,13 +334,17 @@ def main(argv: list[str] | None = None) -> int:
     backend_text = ""
     while not TERMINAL.intersection(failures):
         readiness = []
+        faults = pod_fault(oc, ns)
+        if faults:
+            report_pod_faults(ns, faults)
+            readiness.append("bad-pod")
         pod_json = parse_json(run_oc(oc, ["-n", ns, "get", "pods", "-o", "json"]).stdout or "")
         pending = pod_pending(pod_json)
         if pending:
             log_err(f"Pending/Unschedulable pods in {ns}: {' '.join(pending)}")
             readiness.append("pod-pending")
         if rhdh_url:
-            packages, guest_failures = guest_probe(rhdh_url, args.min_packages)
+            packages, guest_failures, guest_user_ref = guest_probe(rhdh_url, args.min_packages)
             readiness.extend(guest_failures)
         if deploy:
             plugin_text, auth_failed = fetch_logs(oc, ns, deploy)
@@ -328,6 +379,7 @@ def main(argv: list[str] | None = None) -> int:
         url=rhdh_url,
         deploy=deploy,
         packages=packages,
+        guest_user_ref=guest_user_ref,
         failures=failures,
     )
     return 1 if failures else 0
