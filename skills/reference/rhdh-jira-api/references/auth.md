@@ -62,6 +62,7 @@ read the values from `fields.customFields`, not as top-level `customfield_*` key
 | Batch edit by JQL | `acli --jql ... --yes` | Host adapter has no batch capability |
 | Board and sprint reads | `acli` | Host adapter reaches these only via `discover` + `executeRead` (`listJiraBoardSprints`); `acli` is one call |
 | Greenhopper sprint/board paths | Bundled token-file adapter (`scripts/greenhopper.py`) | `acli` has no verb for Greenhopper REST |
+| Authenticated Jira REST from another skill's bundled script | Bundled token-file adapter (`scripts/jira_rest.py`) | Importable module: fixed host, redirects refused, one 429 retry, and name-based custom-field resolution so no skill hard-codes field IDs |
 | Saved filter lookup | `acli` | Same shape — host adapter has `listJiraFilters` via `discover`; `acli` is one call |
 | Attachment list/delete | `acli` | Same shape — host adapter has `downloadJiraIssueAttachment` and `deleteJiraIssueAttachment` via `discover` |
 | Confluence read/write | Host adapter (primary tools) | `acli` has no Confluence commands |
@@ -73,6 +74,16 @@ read the values from `fields.customFields`, not as top-level `customfield_*` key
 target site rather than reusing a name from another instance. On Jira Service Management this alone
 does not make a comment internal: a restricted comment stays customer-visible, and an internal note
 there needs `jsmCommentType: "internalNote"`.
+
+**The token file.** The bundled adapters (`scripts/greenhopper.py`,
+`scripts/jira_rest.py`) authenticate with a token file rather than the agent's
+session: one line in `email:token` form, found at `JIRA_TOKEN_FILE` if set,
+otherwise `.jira-token` next to the real acli binary. It must not be readable
+by group or others — `chmod 600`. Creating, storing, or repairing it belongs to
+the human-invoked `/setup-rhdh-skills`; these scripts only read it and never
+print it. Skills whose scripts import `jira_rest` (today
+`/rhdh-jira-lint`) require this file, so its presence is part of their
+compatibility.
 
 The agent never reads, prints, copies, transforms, or repairs credential
 material in model context. Never construct an Authorization header, a token

@@ -25,6 +25,12 @@ host Atlassian adapter covers relationship-heavy GraphQL reads and REST-only gap
    plaintext credential file. If a required REST or GraphQL operation is unavailable through the
    authenticated CLI, configure the host connector through `/setup-rhdh-skills atlassian-mcp` or
    report the capability as unavailable instead of copying credentials into another store.
+6. The bundled token-file adapters are the one documented exception to step 5. Skills whose
+   scripts do authenticated Jira REST in-process — `/rhdh-jira-lint` (scanner and executor) and
+   the Greenhopper paths in `/rhdh-jira-api` — read a token file rather than the CLI session:
+   one line in `email:token` form at `JIRA_TOKEN_FILE` if set, otherwise `.jira-token` next to
+   the real acli binary, `chmod 600`. Surface this requirement when those skills are installed;
+   the same API token from step 2 goes in it. The adapters read it directly and never print it.
 
 The Red Hat Jira cloud ID is `2b9e35e3-6bd3-4cec-b838-f4249ee02432`. Discover another site's ID
 from `https://<site>/_edge/tenant_info` rather than copying this value.
