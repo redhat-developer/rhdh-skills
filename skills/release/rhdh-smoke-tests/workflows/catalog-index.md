@@ -59,7 +59,8 @@ inspect — and the live line still names `${INDEX_TAG##*/}`.
 ```bash
 IMAGE="${INDEX_TAG}"
 [ "${TAG_MOVED:-}" = 1 ] && IMAGE="quay.io/rhdh/plugin-catalog-index@${INDEX_DIGEST}"
-UNPACK_DIR="/tmp/$(printf '%s' "${IMAGE}" | sed 's|:|_|g; s|/|-|g')"
+UNPACK_DIR="${IMAGE//:/_}"
+UNPACK_DIR="/tmp/${UNPACK_DIR//\//-}"
 
 "${CATALOG_REPO}/build/scripts/checkIndexRefsPullable.sh" "${IMAGE}"
 rm -rf "${UNPACK_DIR}"
