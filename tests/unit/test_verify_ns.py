@@ -311,3 +311,75 @@ def test_unknown_option_exits_two() -> None:
     result = _run("--namespace", "ns", "--not-a-real-flag")
     assert result.returncode == 2
     assert "unrecognized arguments" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://rhdh.example.com", True),
+        ("https://rhdh.example.com/api/auth/guest/refresh", True),
+        ("http://rhdh.example.com", False),
+        ("file:///etc/passwd", False),
+        ("ftp://rhdh.example.com", False),
+        ("https://", False),
+        ("", False),
+    ],
+)
+def test_is_https_url_accepts_only_a_hosted_https_url(url: str, expected: bool) -> None:
+    assert VERIFY.is_https_url(url) is expected
+
+
+def test_http_body_refuses_a_non_https_url(monkeypatch) -> None:
+    def fail(*_args, **_kwargs):
+        raise AssertionError("urlopen must not be reached for a non-https URL")
+
+    monkeypatch.setattr(VERIFY.urllib.request, "urlopen", fail)
+
+    assert VERIFY.http_body("file:///etc/passwd") == ""
+    assert VERIFY.http_body("http://rhdh.example.com/api/auth/guest/refresh", method="POST") == ""
+
+
+def test_main_uses_an_https_url_argument(monkeypatch, capsys) -> None:
+    cluster = FakeCluster([""])
+    requested: list[str] = []
+    refresh = {
+        "backstageIdentity": {
+            "identity": {"userEntityRef": "user:development/guest"},
+            "token": "jwt",
+        }
+    }
+
+    def fake_http(url: str, **_kwargs) -> str:
+        requested.append(url)
+        if url.endswith("/api/auth/guest/refresh"):
+            return json.dumps(refresh)
+        return json.dumps({"totalItems": 59})
+
+    monkeypatch.setattr(VERIFY, "run_oc", cluster)
+    monkeypatch.setattr(VERIFY.shutil, "which", lambda _name: "/usr/bin/oc")
+    monkeypatch.setattr(VERIFY, "http_body", fake_http)
+
+    code = VERIFY.main(["-n", "smoke", "--url", "https://rhdh.example.com", "--json"])
+    out, _err = capsys.readouterr()
+
+    assert code == 0
+    assert json.loads(out)["url"] == "https://rhdh.example.com"
+    assert requested and all(url.startswith("https://rhdh.example.com/") for url in requested)
+
+
+def test_main_rejects_a_non_https_url(monkeypatch, capsys) -> None:
+    cluster = FakeCluster([""])
+
+    def fail(*_args, **_kwargs):
+        raise AssertionError("no request for a rejected --url")
+
+    monkeypatch.setattr(VERIFY, "run_oc", cluster)
+    monkeypatch.setattr(VERIFY.shutil, "which", lambda _name: "/usr/bin/oc")
+    monkeypatch.setattr(VERIFY, "http_body", fail)
+
+    code = VERIFY.main(["-n", "smoke", "--url", "http://rhdh.example.com", "--json"])
+    out, err = capsys.readouterr()
+
+    assert code == 1
+    assert json.loads(out)["failures"] == ["no-url"]
+    assert "--url must be an https URL" in err

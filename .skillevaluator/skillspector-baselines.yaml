@@ -8,3 +8,4 @@ version: 1
 baselines:
   skills/ci/rhdh-base-images: .skillevaluator/rhdh-base-images.yaml
   skills/ci/rhdh-pr-mr: .skillevaluator/rhdh-pr-mr.yaml
+  skills/release/rhdh-smoke-tests: .skillevaluator/rhdh-smoke-tests.yaml
