@@ -74,6 +74,7 @@
         "./skills/release/rhdh-release-date-update",
         "./skills/reference/rhdh-forge",
         "./skills/release/rhdh-release-sos",
+        "./skills/release/rhdh-rc-verify",
         "./skills/release/rhdh-smoke-tests",
         "./skills/release/rhdh-translation-upload",
         "./skills/release/rhdh-translation-deploy",

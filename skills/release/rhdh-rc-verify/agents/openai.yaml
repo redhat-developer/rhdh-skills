@@ -1,0 +1,3 @@
+interface:
+  display_name: "RHDH RC Verify"
+  short_description: "RC digests, nightly coverage gaps, GitHub sanity, smoke"
