@@ -43,7 +43,7 @@ This is not full QE, Prow e2e, local compose, or an operator-PR catalog test.
    `redhat-operators`). Stop and ask when it is unclear.
 2. Catalog-index OCI check **first**, before any Helm install/upgrade or
    Operator CSV work. Load `workflows/catalog-index.md`. That agent gets
-   `CATALOG_REPO`, `INDEX_TAG`, `TARGET_VER` and `INDEX_DIGEST` only (no
+   `MODE`, `CATALOG_REPO`, `INDEX_TAG`, `TARGET_VER` and `INDEX_DIGEST` only (no
    kubeconfig). Wait until it finishes. A catalog fail does not skip
    Helm/Operator.
 3. Establish `oc` (login below). Derive `CLUSTER_ROUTER_BASE` before Helm.
@@ -146,8 +146,10 @@ Two chain exceptions:
 
 - **Operator lands on the channel head only.** A GA target that is not the
   current head of `fast-${STREAM}` (`1.10.4` after `1.10.6` shipped) cannot be
-  smoked on the Operator chain: those steps report `⚠️ skip (not the channel
-  head)`. Helm still pins the exact chart.
+  smoked on the Operator chain: the target step reports
+  `⚠️ skip (not the channel head)` without running the upgrade script, and the
+  higher-stream step skips because it starts from the target. Step 1 keeps its
+  real result. Helm still pins the exact chart.
 - **First GA of a stream** (`x.y.0`, e.g. `2.1.0`) has no in-stream previous GA,
   and `1.x` → `2.x` is never exercised: install the target fresh instead — Helm
   `helm install` of the target chart, Operator Subscription with
@@ -157,8 +159,8 @@ Two chain exceptions:
 
 Each cluster subagent gets absolute `SKILL_DIR`, `KUBECONFIG`, `MODE`, tags,
 namespace, and (Helm only) `CLUSTER_ROUTER_BASE` with the `ROUTER_KEY` /
-`GUEST_VALUES` layout pair. The catalog agent gets `CATALOG_REPO`, `INDEX_TAG`,
-`TARGET_VER` and `INDEX_DIGEST` only.
+`GUEST_VALUES` layout pair. The catalog agent gets `MODE`, `CATALOG_REPO`,
+`INDEX_TAG`, `TARGET_VER` and `INDEX_DIGEST` only.
 
 ## Shared setup
 
@@ -194,7 +196,7 @@ INDEX_DIGEST=sha256:…               # announced; compare with INDEX_TAG
 # Operator CSVs: workflows/operator.md approves exactly one per step
 PREV_CSV=rhdh-operator.v${PREV_GA}
 TARGET_CSV=rhdh-operator.v${TARGET_VER}
-NEXT_GA_CSV=rhdh-operator.v${NEXT_GA}
+NEXT_GA_CSV=${NEXT_GA:+rhdh-operator.v${NEXT_GA}}   # empty on the newest stream
 
 # Helm chart layout follows the stream major: 1.x backstage chart, 2.x new chart
 if [ "${TARGET_VER%%.*}" -ge 2 ]; then
@@ -230,9 +232,10 @@ that is unavoidable. Do not repeat that sequence here.
 
 ## Verify
 
-`scripts/verify_ns.py --namespace "${NS}"` after Guest. It retries Guest and
-packages until ok or `--wait-seconds` (600, poll 15s), and fails on
-`Pending`/`Unschedulable` pods, `ImagePullBackOff`, `CrashLoopBackOff`,
+`scripts/verify_ns.py --namespace "${NS_HELM}"` for Helm or
+`--namespace "${NS_OP}"` for Operator, after Guest. It retries Guest, packages
+and `Pending`/`Unschedulable` pods until ok or `--wait-seconds` (600, poll 15s),
+and fails fast on `CrashLoopBackOff`, `ImagePullBackOff`/`ErrImagePull`,
 `OOMKilled`, or 401/403 in `install-dynamic-plugins`. A still-starting pod
 reports `not ready after Ns`. 504 right after install = still starting.
 
@@ -268,14 +271,20 @@ Failure: same sentence, then `FAILED` and the reason. Skip:
 - GA steps: only the hub must be `registry.redhat.io/rhdh/…`. The catalog index
   stays on `registry.access.redhat.com/rhdh/plugin-catalog-index@sha256:…`
   (unauthenticated on purpose, RHDHBUGS-2767). Quay `*-CI` images after a GA
-  step mean the install is still on CI tags. On 2.x the chart and operator also
-  pull `rhel10/postgresql-18` and `lightspeed-stack-rhel9` legitimately.
+  step mean the install is still on CI tags. Both majors legitimately pull
+  `lightspeed-stack-rhel9` and `rhdh-rag-content-rhel9` (the 2.x hub is
+  `rhel10`); the database image is `rhel9/postgresql-15` on 1.x and
+  `rhel10/postgresql-18` on 2.x.
 - Run `helm repo update` before any version lookup: a stale local index listed a
   newer GA than the one you meant to install.
 - A CI tag usually does not exist on `registry.access.redhat.com`; use the Quay
   ref from the announcement. Quay chart tags keep `-CI`
   (`quay.io/rhdh/chart:2.1-258-CI`; `2.1-258` does not exist), and the chart and
   index build numbers differ (chart `2.1-258-CI`, index `2.1-134`).
+- The announced `quay.io/rhdh/chart@sha256:…` digest is the CI run's chart build
+  image index, not a Helm chart, so it never matches the `x.y-N-CI` tag's chart
+  digest. Do not compare them; the step-2 hub and `CATALOG_INDEX_IMAGE`
+  assertions prove the RC build was installed.
 - A catalog-index tag can be re-pushed after the announcement; test the
   announced digest, not the tag (`workflows/catalog-index.md`).
 - arm64 host: skopeo needs `--override-arch amd64 --override-os linux`, and the
@@ -307,8 +316,10 @@ After catalog and both cluster agents finish, print this table (Status first,
 fixed-width column). **Seven** rows; catalog is **row 1**. Higher-stream stays
 `⚠️ skip` when this stream is newest or the next stream crosses a major, with
 that reason after the test name. Do not drop a row. Substitute real versions; GA
-runs use `(GA)` in place of the RC tag. Failed: `❌ fail` and put the reason after
-the test name in column two.
+runs use `(GA)` in place of the RC tag. Row 1 names the real `${INDEX_TAG}` (the
+`registry.access.redhat.com` form on GA); after a moved-tag run it gets the suffix
+`(tag re-pushed; tested announced digest sha256:<first 12>)`. Failed: `❌ fail`
+and put the reason after the test name in column two.
 
 ```
 | Status     | Smoke Test |

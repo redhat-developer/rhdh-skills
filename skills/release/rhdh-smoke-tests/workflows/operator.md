@@ -15,8 +15,9 @@ past the version the step is meant to verify and the step proves nothing.
 everything else is one chain. In GA mode the hub image must be
 `registry.redhat.io/rhdh/…` and the catalog index stays
 `registry.access.redhat.com`. The Subscription channel is `fast-${STREAM}`: 1.x
-publishes `fast` and `fast-1.y` (same content), 2.x publishes `fast-2.y` only —
-there is no bare `fast` on 2.x.
+publishes `fast` and `fast-1.y` (same content). 2.x uses `fast-2.y`; a bare
+`fast` also exists, but carries 1.x CSVs only (redhat-operators `fast` →
+1.10.9), so it would silently install 1.10.z.
 
 One cluster per stream: the operator is AllNamespaces and copies its CSV into
 every namespace, so a leftover Subscription/CSV/CatalogSource from another stream
@@ -25,8 +26,8 @@ breaks both chains. Remove the other stream's operator first. Never make `rhdh`
 
 Catalog source for an RC CSV:
 [install-rhdh-catalog-source.sh](https://github.com/redhat-developer/rhdh-operator/blob/release-1.10/.rhdh/scripts/install-rhdh-catalog-source.sh)
-— always download from `refs/heads/release-${STREAM}`, never `main` (`main`
-rejects `-v` below 2.2).
+(example: `release-1.10`; use `release-${STREAM}`) — always download from
+`refs/heads/release-${STREAM}`, never `main` (`main` rejects `-v` below 2.2).
 
 CSV upgrades (channel / `startingCSV` / `source` / InstallPlan) go through
 `scripts/operator_upgrade.py`. Do not hand-roll `oc patch` for those. Its
@@ -103,7 +104,9 @@ patch is unavoidable, roll it yourself:
 
 Record after each step's rollout. Expected here: Deployment generation 1 at
 create, +1 for the step 2 operator re-roll, nothing else (a higher-stream
-operator re-rolls it once more).
+operator re-rolls it once more). The same upgrade also re-rolls the local DB
+StatefulSet `backstage-psql-${CR}` — a new pod on the same image, expected, not
+an extra restart.
 
 ```bash
 oc -n "${NS}" get deploy "backstage-${CR}" -o jsonpath='{.metadata.generation}{"\n"}'
@@ -152,8 +155,11 @@ spec:
 EOF
 ```
 
-`Manual` makes OLM resolve the initial InstallPlan for `${PREV_CSV}` and stop.
-Approve it and wait for that CSV, not for the channel head:
+`Manual` makes OLM resolve the initial InstallPlan for `${PREV_CSV}`. With a
+`startingCSV` it also resolves an upgrade plan for the channel head — sometimes
+alongside the initial plan, usually right after it is approved — and that plan
+must stay pending. Approve the initial plan and wait for that CSV, not for the
+channel head:
 
 ```bash
 python3 "${SKILL_DIR}/scripts/operator_upgrade.py" \
@@ -162,11 +168,13 @@ python3 "${SKILL_DIR}/scripts/operator_upgrade.py" \
   --target-csv "${PREV_CSV}"
 ```
 
-Prove `Manual` held: `installPlanApproval Manual`, and `installedCSV` /
-`currentCSV` equal the CSV just approved (`${PREV_CSV}`, or `${TARGET_CSV}` on a
-first GA) with `state AtLatestKnown`. When a newer CSV is the channel head, a
-plan for it stays unapproved and `RequiresApproval`; when the approved CSV is the
-head there is none.
+Prove `Manual` held: `installPlanApproval Manual`, and `installedCSV` equal to
+the CSV just approved (`${PREV_CSV}`, or `${TARGET_CSV}` on a first GA).
+`currentCSV` is the resolved channel head, not the approved CSV when the stream
+has moved on: when the approved CSV is the head, `currentCSV` equals
+`installedCSV` with `state AtLatestKnown`; otherwise it is `${TARGET_CSV}` (or
+newer) with `state UpgradePending`, and the plan for that head stays unapproved
+at `RequiresApproval` until step 2 approves it.
 
 ```bash
 oc -n "${SUB_NS}" get sub rhdh -o jsonpath='{.spec.installPlanApproval} {.status.installedCSV} {.status.currentCSV} {.status.state}{"\n"}'
@@ -193,10 +201,31 @@ MODE=rc installs the RC catalog first; MODE=ga skips the installer because step 
 already left the Subscription on `redhat-operators`. Both modes then approve the
 pending plan through the same command.
 
-The Operator can only land on the channel head: a GA target that is not the
-current head of `fast-${STREAM}` (e.g. `1.10.4` after `1.10.6` shipped) cannot be
-smoked here. Skip the Operator steps with `⚠️ skip (not the channel head)`; Helm
-still pins the exact chart.
+Record the Backstage Deployment generation before approving the upgrade. The new
+operator re-rolls the Deployment asynchronously, so `rollout status` right after
+`operator_upgrade.py` returns passes against the old generation and the digest
+read still returns the previous GA image:
+
+```bash
+GEN_BEFORE=$(oc -n "${NS}" get deploy "backstage-${CR}" \
+  -o jsonpath='{.metadata.generation}' 2>/dev/null) || true
+```
+
+First-GA path: the CR does not exist yet, so this stays empty and the poll below
+is skipped.
+
+The Operator can only land on the channel head. In GA mode, before running the
+upgrade, compare step 1's Subscription `status.currentCSV` with `${TARGET_CSV}`:
+
+```bash
+oc -n "${SUB_NS}" get sub rhdh -o jsonpath='{.status.currentCSV}{"\n"}'
+```
+
+Equal: continue. Different: the target is not the current head of
+`fast-${STREAM}` (e.g. `1.10.4` after `1.10.6` shipped) — report
+`⚠️ skip (not the channel head)` for the Operator target row without invoking
+the script, keep step 1's real result, and skip higher-stream with it. Helm still
+pins the exact chart.
 
 In RC mode only, check the installer's local tools and make the internal
 registry reachable. A ROSA hosted-control-plane cluster starts without the
@@ -252,11 +281,15 @@ python3 "${SKILL_DIR}/scripts/operator_upgrade.py" \
   --target-csv "${TARGET_CSV}"
 ```
 
+Ignore the installer's closing `run this to create an RHDH instance` snippet
+(`developer-hub` in `rhdh-operator`): the chain's CR is `${CR}` in `${NS_OP}`.
+
 The installer repoints the Subscription at the IIB CatalogSource
 `rhdh-fast-${STREAM}` and re-applies it without `startingCSV` (which OLM ignores
-after the first install anyway), so nothing pins the previous GA. RHDH channel
-heads carry `olm.skipRange` over the whole stream, so OLM resolves an upgrade as
-one hop straight to the channel head — never through intermediate CSVs.
+after the first install anyway), so nothing pins the previous GA. Each channel
+head's `olm.skipRange` covers the earlier versions of its stream (v2.1.1:
+`>=2.1.0 <2.1.1`), so OLM resolves an upgrade as one hop to the head — never
+through intermediate CSVs.
 `operator_upgrade.py` approves only an InstallPlan whose
 `spec.clusterServiceVersionNames` contains `${TARGET_CSV}` and waits until that
 CSV is `installedCSV` and `Succeeded`. When the pending plan resolves a newer
@@ -265,7 +298,17 @@ anything — report that as the reason; do not loosen the target.
 
 The IIB and bundle are internal-registry rebuilds
 (`image-registry.openshift-image-registry.svc:5000/rhdh/iib:…`, bundle tag = the
-announced bundle digest hex) — expected, not a failure.
+announced bundle digest hex) — expected, not a failure: the rebuilt bundle has a
+different digest of its own. In RC mode, assert the announced digest where it is
+authoritative, the source IIB's FBC (`<ocp>` is the cluster minor, e.g. `v4.19`):
+
+```bash
+opm render "quay.io/rhdh/iib:${STREAM}-v<ocp>-x86_64" \
+  | jq -r 'select(.schema=="olm.bundle" and .name=="'"${TARGET_CSV}"'") .image'
+```
+
+Its output must end in the announced `@sha256:` bundle digest. GA mode has no
+IIB rebuild, so there is nothing to check.
 
 Assert the images by digest: the operator Deployment image and the Backstage
 Deployment image must carry the announced `@sha256:` digests. Refs may be
@@ -277,6 +320,18 @@ operator Deployment is authoritative.
 oc -n "${SUB_NS}" get csv "${TARGET_CSV}" -o jsonpath='{.metadata.annotations.containerImage}{"\n"}'
 oc -n "${SUB_NS}" get deploy rhdh-operator -o json \
   | jq -r '.spec.template.spec.containers[0].image | split("@")[-1]'
+# wait for the new operator's re-roll before reading the hub digest
+if [ -n "${GEN_BEFORE}" ]; then
+  for _ in $(seq 1 60); do
+    GEN=$(oc -n "${NS}" get deploy "backstage-${CR}" -o jsonpath='{.metadata.generation}')
+    [ "${GEN}" -gt "${GEN_BEFORE}" ] && break
+    sleep 10
+  done
+  if [ "${GEN}" -le "${GEN_BEFORE}" ]; then
+    echo "Backstage Deployment did not re-roll: generation still ${GEN}, expected > ${GEN_BEFORE} after 10m" >&2
+    exit 1
+  fi
+fi
 oc -n "${NS}" rollout status "deploy/backstage-${CR}" --timeout=15m
 oc -n "${NS}" get deploy "backstage-${CR}" -o json \
   | jq -r '.spec.template.spec.containers[] | select(.name == "backstage-backend")
@@ -284,17 +339,20 @@ oc -n "${NS}" get deploy "backstage-${CR}" -o json \
 ```
 
 `operator_upgrade.py` fails fast if an InstallPlan referencing `${TARGET_CSV}`
-goes `Failed`. The new operator re-rolls the Backstage Deployment once, so wait
-for that rollout before reading the hub digest — otherwise a slow operator
-reports the previous image. Then the restart evidence (above): generation +1.
+goes `Failed`. The new operator re-rolls the Backstage Deployment once, ~20 s
+after it starts: the generation poll above is what proves it happened.
+`rollout status` alone returns instantly against the old generation and the
+digest read stays on the previous GA image. Then the restart evidence (above):
+generation +1.
 Live: `Operator: deployed target ${TARGET_VER} (RC)` in RC mode,
 `Operator: deployed target ${TARGET_VER} (GA)` in GA mode.
 
 ## 3. Higher-stream (older branch only)
 
 Skip when this stream is already the newest. Skip when the next stream crosses a
-major (`1.x` → `2.x`): the PostgreSQL 18 default breaks an in-place upgrade.
-Live skip: `Operator: skipped higher-stream (this stream is newest)` or
+major (`1.x` → `2.x`): the PostgreSQL 18 default breaks an in-place upgrade. Skip
+when step 2 was skipped (not the channel head): there is no target to upgrade
+from. Live skip: `Operator: skipped higher-stream (this stream is newest)` or
 `Operator: skipped higher-stream (1.x → 2.x not exercised)`.
 
 Repoint the Subscription from the IIB CatalogSource back to `redhat-operators`
@@ -302,14 +360,33 @@ and switch channel in the same patch — that is the customer path to the next
 stream's published GA. Changing only the channel would keep the IIB source,
 whose channel does not carry `${NEXT_GA_CSV}`.
 
+Guard the command on `${NEXT_GA_CSV}`: an empty `--target-csv ""` falls back to
+approving every pending plan.
+
 ```bash
-python3 "${SKILL_DIR}/scripts/operator_upgrade.py" \
-  --subscription-namespace "${SUB_NS}" \
-  --source redhat-operators \
-  --source-namespace openshift-marketplace \
-  --channel "fast-${NEXT_STREAM}" \
-  --target-csv "${NEXT_GA_CSV}"
-oc -n "${NS}" rollout status "deploy/backstage-${CR}" --timeout=15m
+if [ -n "${NEXT_GA_CSV}" ]; then
+  GEN_BEFORE=$(oc -n "${NS}" get deploy "backstage-${CR}" \
+    -o jsonpath='{.metadata.generation}')
+  python3 "${SKILL_DIR}/scripts/operator_upgrade.py" \
+    --subscription-namespace "${SUB_NS}" \
+    --source redhat-operators \
+    --source-namespace openshift-marketplace \
+    --channel "fast-${NEXT_STREAM}" \
+    --target-csv "${NEXT_GA_CSV}"
+  # step 2's generation gate: the higher-stream operator re-rolls asynchronously
+  for _ in $(seq 1 60); do
+    GEN=$(oc -n "${NS}" get deploy "backstage-${CR}" -o jsonpath='{.metadata.generation}')
+    [ "${GEN}" -gt "${GEN_BEFORE}" ] && break
+    sleep 10
+  done
+  if [ "${GEN}" -le "${GEN_BEFORE}" ]; then
+    echo "Backstage Deployment did not re-roll: generation still ${GEN}, expected > ${GEN_BEFORE} after 10m" >&2
+    exit 1
+  fi
+  oc -n "${NS}" rollout status "deploy/backstage-${CR}" --timeout=15m
+else
+  echo "skip higher-stream (no next-stream GA CSV)"
+fi
 ```
 
 Then verify, with the restart evidence (above). Images must be the GA digests.

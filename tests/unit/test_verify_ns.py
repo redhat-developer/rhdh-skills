@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -26,6 +27,10 @@ def _run(*args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _completed(args: list[str], returncode: int, stdout: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(["oc", *args], returncode, stdout, "")
+
+
 def test_script_exists() -> None:
     assert SCRIPT.is_file()
 
@@ -35,6 +40,66 @@ def test_guest_token_prefers_backstage_identity() -> None:
     assert VERIFY.guest_token({"token": "xyz"}) == "xyz"
     assert VERIFY.guest_token("not-json") == ""
     assert VERIFY.guest_token(None) == ""
+
+
+def test_guest_user_reads_the_identity_ref() -> None:
+    assert (
+        VERIFY.guest_user(
+            {"backstageIdentity": {"identity": {"userEntityRef": "user:development/guest"}}}
+        )
+        == "user:development/guest"
+    )
+    assert VERIFY.guest_user({"backstageIdentity": {"token": "abc"}}) == ""
+    assert VERIFY.guest_user({"token": "abc"}) == ""
+    assert VERIFY.guest_user(None) == ""
+
+
+def test_guest_probe_returns_the_guest_identity(monkeypatch) -> None:
+    refresh = {
+        "backstageIdentity": {
+            "identity": {"type": "user", "userEntityRef": "user:development/guest"},
+            "token": "jwt",
+        }
+    }
+
+    def fake_http(url: str, **_kwargs) -> str:
+        if url.endswith("/api/auth/guest/refresh"):
+            return json.dumps(refresh)
+        return json.dumps({"totalItems": 59})
+
+    monkeypatch.setattr(VERIFY, "http_body", fake_http)
+
+    assert VERIFY.guest_probe("https://rhdh.example.com", 1) == (
+        59,
+        [],
+        "user:development/guest",
+    )
+    assert VERIFY.guest_probe("https://rhdh.example.com", 100) == (
+        59,
+        ["packages-low"],
+        "user:development/guest",
+    )
+
+
+def test_guest_probe_reports_a_missing_token(monkeypatch) -> None:
+    monkeypatch.setattr(VERIFY, "http_body", lambda url, **_: "")
+    assert VERIFY.guest_probe("https://rhdh.example.com", 1) == (0, ["no-guest-token"], "")
+
+
+def test_emit_result_prints_the_guest_user(capsys) -> None:
+    VERIFY.emit_result(
+        as_json=False,
+        namespace="smoke",
+        url="https://rhdh.example.com",
+        deploy="developer-hub",
+        packages=59,
+        guest_user_ref="user:development/guest",
+        failures=[],
+    )
+
+    out = capsys.readouterr().out
+    assert "Guest: ok (user:development/guest)" in out
+    assert "ok: true" in out
 
 
 def test_packages_len_prefers_total_items() -> None:
@@ -104,6 +169,103 @@ def test_pod_pending_flags_phase_and_unschedulable() -> None:
     assert VERIFY.pod_pending(pods) == ["starting", "unschedulable"]
     assert VERIFY.pod_pending(None) == []
     assert VERIFY.pod_pending("not-json") == []
+
+
+def test_pod_status_jsonpath_reads_regular_and_init_containers() -> None:
+    path = VERIFY.POD_STATUS_JSONPATH
+    assert ".status.containerStatuses[*]" in path
+    assert ".status.initContainerStatuses[*]" in path
+    assert ".state.waiting.reason" in path
+    assert ".lastState.terminated.reason" in path
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("ImagePullBackOff\n\n", ["ImagePullBackOff"]),
+        ("\nErrImagePull\n", ["ErrImagePull"]),
+        ("Running\nOOMKilled\n", ["OOMKilled"]),
+        ("\n\n", []),
+        ("", []),
+        ("Pending\nContainerCreating\n", []),
+        (
+            "CrashLoopBackOff\nOOMKilled\nCrashLoopBackOff\n",
+            ["CrashLoopBackOff", "OOMKilled"],
+        ),
+    ],
+)
+def test_bad_container_reasons_flags_terminal_states(text: str, expected: list[str]) -> None:
+    assert VERIFY.bad_container_reasons(text) == expected
+
+
+def test_pod_fault_reads_init_container_reasons(monkeypatch) -> None:
+    jsonpath_out = "\nImagePullBackOff\n"
+    reads: list[list[str]] = []
+
+    def fake_oc(oc: str, args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+        reads.append(args)
+        return _completed(args, 0, jsonpath_out)
+
+    monkeypatch.setattr(VERIFY, "run_oc", fake_oc)
+
+    assert VERIFY.pod_fault("/usr/bin/oc", "smoke") == ["ImagePullBackOff"]
+    assert reads[0][-1] == VERIFY.POD_STATUS_JSONPATH
+
+
+class FakeCluster:
+    """Scripted oc for main(): each pods jsonpath read consumes the next output."""
+
+    def __init__(self, pod_reasons: list[str]) -> None:
+        self.pod_reasons = list(pod_reasons)
+        self.jsonpath_reads = 0
+
+    def __call__(self, oc: str, args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
+        if args[:2] == ["get", "ns"]:
+            return _completed(args, 0, "namespace/smoke\n")
+        if "logs" in args:
+            return _completed(args, 0, "")
+        if "deploy" in args:
+            return _completed(args, 0, "developer-hub\n")
+        if "route" in args:
+            return _completed(args, 0, "developer-hub-smoke.apps.example.com\n")
+        if "pods" in args and args[-1] == VERIFY.POD_STATUS_JSONPATH:
+            self.jsonpath_reads += 1
+            index = min(self.jsonpath_reads - 1, len(self.pod_reasons) - 1)
+            return _completed(args, 0, self.pod_reasons[index])
+        if "pods" in args:
+            return _completed(args, 0, json.dumps({"items": []}))
+        raise AssertionError(args)
+
+
+def test_main_fails_fast_when_an_init_container_faults_during_the_wait(monkeypatch, capsys) -> None:
+    """A fault that appears after the first check must not be retried as pod-pending."""
+    cluster = FakeCluster(["", "ImagePullBackOff\n"])
+    refresh = {
+        "backstageIdentity": {
+            "identity": {"userEntityRef": "user:development/guest"},
+            "token": "jwt",
+        }
+    }
+
+    def fake_http(url: str, **_kwargs) -> str:
+        if url.endswith("/api/auth/guest/refresh"):
+            return json.dumps(refresh)
+        return json.dumps({"totalItems": 59})
+
+    monkeypatch.setattr(VERIFY, "run_oc", cluster)
+    monkeypatch.setattr(VERIFY.shutil, "which", lambda _name: "/usr/bin/oc")
+    monkeypatch.setattr(VERIFY, "http_body", fake_http)
+
+    code = VERIFY.main(["-n", "smoke", "--json"])
+    out, err = capsys.readouterr()
+
+    assert code == 1
+    assert cluster.jsonpath_reads == 2
+    payload = json.loads(out)
+    assert payload["failures"] == ["bad-pod"]
+    assert payload["guest"] == {"ok": True, "userEntityRef": "user:development/guest"}
+    assert "bad pod reason in smoke" in err
+    assert "ImagePullBackOff" in err
 
 
 @pytest.mark.parametrize(

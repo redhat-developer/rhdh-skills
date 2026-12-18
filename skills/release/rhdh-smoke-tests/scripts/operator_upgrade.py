@@ -8,11 +8,19 @@ optionally startingCSV, source and sourceNamespace), then:
 
 - with `--target-csv`: approves a pending plan only when that plan installs
   `--target-csv`, then waits until the Subscription reports that CSV as
-  `status.installedCSV` and the CSV itself is `Succeeded`. RHDH channel heads
-  carry an `olm.skipRange` covering the whole stream, so OLM resolves an upgrade
-  as one hop straight to the head; a plan that installs any other CSV is
-  refused instead of approved. Polling also covers a plan not being generated
-  yet.
+  `status.installedCSV` and the CSV itself is `Succeeded`. OLM can hold several
+  unapproved plans at once: with a `startingCSV` it also resolves an upgrade plan
+  for the channel head — sometimes alongside the initial plan, usually right
+  after it is approved — and that plan must stay pending. So each poll approves
+  the newest unapproved plan whose `spec.clusterServiceVersionNames` contains
+  `--target-csv`, and never approves a plan that installs any other CSV. RHDH
+  channel heads carry an `olm.skipRange` covering the whole stream, so OLM
+  resolves an upgrade as one hop straight to the head. A non-target plan is
+  refused only while no plan references the target at all — the target is
+  neither approved nor installing — and only once it is still the newest
+  unapproved plan on the next poll, so a stale plan lingering for one poll
+  after a source repoint does not block anything. Polling also covers a plan
+  not being generated yet.
 - without `--target-csv`: approves whatever is pending right now and waits on
   `startingCSV`, else `installedCSV` (the original behaviour).
 
@@ -108,6 +116,36 @@ def newest_unapproved_installplan(payload: Any) -> str | None:
     if not pending:
         return None
     return _plan_name(max(pending, key=_plan_key))
+
+
+def newest_unapproved_installplan_for_target(payload: Any, target_csv: str) -> str | None:
+    """The newest pending plan that installs target_csv, or None when none does."""
+    candidates: list[dict[str, Any]] = []
+    for item in _items(payload):
+        if not _plan_name(item) or not _is_unapproved(item):
+            continue
+        references = _mapping(item.get("spec")).get("clusterServiceVersionNames")
+        if isinstance(references, list) and target_csv in references:
+            candidates.append(item)
+    if not candidates:
+        return None
+    return _plan_name(max(candidates, key=_plan_key))
+
+
+def approved_plan_for_target(payload: Any, target_csv: str) -> str | None:
+    """An approved plan for target_csv that has not failed: the target is installing."""
+    for item in _items(payload):
+        if _mapping(item.get("spec")).get("approved") is not True:
+            continue
+        references = _mapping(item.get("spec")).get("clusterServiceVersionNames")
+        if not isinstance(references, list) or target_csv not in references:
+            continue
+        if _mapping(item.get("status")).get("phase") == "Failed":
+            continue
+        name = _plan_name(item)
+        if name:
+            return name
+    return None
 
 
 def failed_plans_for_target(payload: Any, target_csv: str) -> list[str]:
@@ -307,8 +345,19 @@ def wait_for_target(
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> int:
-    """Approve a plan only when it installs target_csv; wait for that CSV to succeed."""
+    """Approve a plan only when it installs target_csv; wait for that CSV to succeed.
+
+    OLM may hold several unapproved plans at once — the `startingCSV` initial
+    plan and a channel-head upgrade plan, which can appear alongside it or right
+    after it is approved — so each poll approves the newest plan that contains
+    target_csv and leaves every other plan alone, including a newer head plan
+    that stays pending during the install. A non-target plan is refused only when no plan references target_csv
+    at all, and only once it is still the newest unapproved plan on the next
+    poll: a stale plan can still be newest for one poll right after the
+    Subscription source is repointed.
+    """
     deadline = clock() + wait_seconds
+    stale_plan: str | None = None
     while True:
         try:
             if target_reached(oc, namespace, sub_name, target_csv):
@@ -322,18 +371,36 @@ def wait_for_target(
                     "and re-run to force a fresh resolution"
                 )
                 return 1
-            pending = newest_unapproved_installplan(plans)
-            if pending:
-                resolves = plan_csv_names(plans, pending)
-                if target_csv not in resolves:
+            target_plan = newest_unapproved_installplan_for_target(plans, target_csv)
+            if target_plan:
+                stale_plan = None
+                print(f"approving InstallPlan {target_plan}")
+                if not approve_installplan(oc, namespace, target_plan):
+                    return 1
+            elif approved_plan_for_target(plans, target_csv):
+                # The target is already installing. A newer head plan may stay
+                # pending beside the approved plan for the whole install; that
+                # is not the channel head running past the target.
+                stale_plan = None
+            else:
+                # Nothing references the target, so the newest unapproved plan is
+                # a non-target one: the only plan that may be refused.
+                pending = newest_unapproved_installplan(plans)
+                resolves = plan_csv_names(plans, pending) if pending else []
+                if not pending:
+                    stale_plan = None
+                elif pending != stale_plan:
+                    stale_plan = pending
+                    log_err(
+                        f"InstallPlan {pending} resolves {', '.join(resolves) or 'nothing'}, "
+                        f"not {target_csv}; rechecking in {poll_seconds:g}s before refusing"
+                    )
+                else:
                     log_err(
                         f"InstallPlan {pending} resolves {', '.join(resolves) or 'nothing'}, "
                         f"not {target_csv}; the channel head is past the target "
                         "— refusing to approve"
                     )
-                    return 1
-                print(f"approving InstallPlan {pending}")
-                if not approve_installplan(oc, namespace, pending):
                     return 1
             if clock() >= deadline:
                 current = installed_csv(oc, namespace, sub_name) or "none"

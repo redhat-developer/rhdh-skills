@@ -44,15 +44,20 @@ Record after each step's rollout:
 
 ```bash
 oc -n "${NS}" get deploy redhat-developer-hub -o jsonpath='{.metadata.generation}{"\n"}'
+oc -n "${NS}" get sts redhat-developer-hub-postgresql -o jsonpath='{.metadata.generation}/{.status.observedGeneration} {.status.updateRevision}{"\n"}'
 oc -n "${NS}" get rs -o custom-columns='REV:.metadata.annotations.deployment\.kubernetes\.io/revision,NAME:.metadata.name,DESIRED:.spec.replicas'
 oc -n "${NS}" get pods -o custom-columns='NAME:.metadata.name,RESTARTS:.status.containerStatuses[*].restartCount,CREATED:.metadata.creationTimestamp'
 helm -n "${NS}" history redhat-developer-hub
 ```
 
 Expected: Deployment generation +1 per `helm` command, and `helm history` shows
-one revision per step. The PostgreSQL StatefulSet may roll too when the chart
-bumps its image. A superseded ReplicaSet legitimately stays at desired 0, and a
-replaced pod resets `restartCount`, so compare it against `creationTimestamp`.
+one revision per step. On `oci://quay.io/rhdh/chart` installs `helm history`
+names the chart `chart-<tag>` — the OCI artifact's chart name is `chart`; that is
+expected. The PostgreSQL StatefulSet may roll whenever the chart changes its pod
+template (image or annotations), not only on an image bump:
+`2.1.0` → `2.1-258-CI` rolled it with an identical `postgresql-18` digest. A
+superseded ReplicaSet legitimately stays at desired 0, and a replaced pod resets
+`restartCount`, so compare it against `creationTimestamp`.
 
 ## Layout
 
@@ -60,24 +65,36 @@ Probe the target chart. Both modes use the same command, and it must fail
 loudly: an unreadable chart must not fall back to 1x.
 
 ```bash
-if ! VALUES=$(helm show values "${CHART_REF}" --version "${TARGET_CHART}" 2>/dev/null); then
+SHOW_ERR=$(mktemp)
+if ! VALUES=$(helm show values "${CHART_REF}" --version "${TARGET_CHART}" 2>"${SHOW_ERR}"); then
   echo "cannot read values for ${CHART_REF} ${TARGET_CHART}" >&2
+  cat "${SHOW_ERR}" >&2
   exit 1
 fi
 if grep -qE '^openshift:' <<< "${VALUES}"; then LAYOUT=2x; else LAYOUT=1x; fi
+grep '^Digest:' "${SHOW_ERR}" || true   # MODE=rc only: Helm 4 prints it for OCI refs
 echo "layout ${LAYOUT} stream ${STREAM} ROUTER_KEY=${ROUTER_KEY} GUEST_VALUES=${GUEST_VALUES}"
 ```
+
+Keep stderr: `2>/dev/null` would discard the `Pulled:`/`Digest:` lines Helm 4 prints
+on stderr. Those lines exist in `MODE=rc` only, because `CHART_REF` is `oci://...`;
+there, record the digest — it is the chart actually read. `MODE=ga` pulls the chart
+from the `openshift-helm-charts` repo: stderr is empty, there is no digest line, and
+nothing is recorded. `--version "${TARGET_CHART}"` already pins that chart.
 
 The probe result must match the stream major (`1x` for `1.x`, `2x` for `2.x`);
 otherwise stop. A mismatch means the chart and the values disagree and the Route
 falls back to `apps.example.com`.
 
 Both layouts ship the same shape: a PostgreSQL StatefulSet
-(`redhat-developer-hub-postgresql`) with a PVC, and a 2/2 hub
-(`backstage-backend` + `lightspeed-core`) with `install-dynamic-plugins` and
-`lightspeed-rag-init` init containers. 2.x only moves the database image to
-`rhel10/postgresql-18`; 1.x uses `rhel9/postgresql-15`. Both need
-`registry.redhat.io` pull access and a default StorageClass.
+(`redhat-developer-hub-postgresql`) with a data PVC
+(`data-redhat-developer-hub-postgresql-0`), and a 2/2 hub (`backstage-backend` +
+`lightspeed-core`) with a `<pod>-dynamic-plugins-root` PVC. Init containers
+differ per major: 1.x runs `install-dynamic-plugins` + `lightspeed-rag-init`;
+2.x runs `install-dynamic-plugins` + `wait-for-db` (no rag-init in the 2.x
+chart). 2.x moves the database image to `rhel10/postgresql-18`; 1.x uses
+`rhel9/postgresql-15`. Both need `registry.redhat.io` pull access and a default
+StorageClass.
 
 Fail the chain if an upgrade rolls back, CrashLoops, or Guest/catalog breaks.
 Equal `Total items` across a z-stream upgrade is expected; a drop is the finding.
@@ -107,6 +124,9 @@ Live: `Helm: deployed previous GA ${PREV_GA}`.
 
 ### 2. Upgrade to the target
 
+First GA of a stream: there is no step 2 upgrade — step 1 is the fresh
+`helm install` of the target (see step 1).
+
 ```bash
 helm upgrade redhat-developer-hub "${CHART_REF}" --version "${TARGET_CHART}" \
   -n "${NS}" \
@@ -119,6 +139,14 @@ oc -n "${NS}" rollout status statefulset/redhat-developer-hub-postgresql --timeo
 Assert the target images before verify, in either mode: the `backstage-backend`
 image and the `install-dynamic-plugins` initContainer `CATALOG_INDEX_IMAGE` env
 must equal the announced hub and index digests (or their amd64 child digests).
+
+Do not compare the chart tag against the announced
+`quay.io/rhdh/chart@sha256:…` digest: that artifact is the CI run's chart build
+image index, not a Helm chart (`helm show chart` on it fails with
+`could not load config with mediatype application/vnd.cncf.helm.config.v1+json`),
+so it never equals the `x.y-N-CI` tag's chart digest. These two image assertions
+— hub and `CATALOG_INDEX_IMAGE`, read from the chart defaults — are what prove
+the RC build was installed.
 
 ```bash
 oc -n "${NS}" get deploy redhat-developer-hub -o json \
