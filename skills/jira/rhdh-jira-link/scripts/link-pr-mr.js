@@ -370,15 +370,26 @@ async function resolveAssigneeAccountId(cfg, email) {
   return json[0].accountId;
 }
 
-async function resolveActiveSprint(cfg, boardId) {
+async function resolveActiveSprint(cfg, boardId, teamName) {
   const { json } = await jiraFetch(
     cfg,
     'GET',
     `/rest/agile/1.0/board/${boardId}/sprint?state=active`,
   );
-  const sprint = json?.values?.[0];
-  if (!sprint?.id) {
+  const sprints = (json?.values || []).filter((s) => s?.id);
+  if (sprints.length === 0) {
     throw new Error(`No active sprint on board ${boardId}`);
+  }
+  // Shared boards can carry several team sprints at once (e.g. the COPE
+  // board also hosts the F&UI sprint); fall back to the first only when
+  // no team name is known or none matches.
+  let sprint = sprints[0];
+  if (teamName && sprints.length > 1) {
+    const needle = String(teamName).toLowerCase().replace(/\s+/g, ' ').trim();
+    sprint =
+      sprints.find((s) =>
+        String(s.name || '').toLowerCase().replace(/\s+/g, ' ').includes(needle),
+      ) || sprint;
   }
   return { id: sprint.id, name: sprint.name };
 }
@@ -433,7 +444,7 @@ async function applyMissingDefaults(cfg, issue, fields) {
     if (d.boardId) {
       if (isEmpty(fields[d.sprintField])) {
         try {
-          const sprint = await resolveActiveSprint(cfg, d.boardId);
+          const sprint = await resolveActiveSprint(cfg, d.boardId, d.teamName);
           update[d.sprintField] = sprint.id;
           summary.sprint = `set ${sprint.name}`;
         } catch (err) {
