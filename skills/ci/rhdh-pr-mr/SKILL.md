@@ -156,6 +156,20 @@ Override the link scripts directory with `RHDH_JIRA_LINK_SCRIPTS` when the
 sibling skill is not next to this one in the pack checkout. The default
 resolves both the repo checkout layout and the flat installed pack.
 
+### Jira comments are ADF, never plaintext
+
+When a run of this skill posts a Jira comment by hand (`acli jira workitem
+comment create` / `update`) — a fix-up note the linker does not cover, extra
+context beyond the structured link comment — always send Atlassian Document
+Format with `--body-adf <file.json>`, never `--body` / `--body-file` plaintext.
+Jira renders plaintext comments verbatim: `h3.`, `*bold*`, and `||table||`
+wiki markup all appear as literal characters and the comment collapses into
+one unformatted blob. Build the payload from ADF nodes (`heading`, `paragraph`,
+`table` with `tableHeader`/`tableCell` rows, `strong` and `code` marks), and
+re-read the comment after posting to confirm it rendered. The same rule holds
+for any `acli` Jira comment call; command details live in `/rhdh-jira-api`
+(references/acli-commands.md, Comment section).
+
 ## Tests
 
 [tests/smoke.sh](tests/smoke.sh) runs `bash -n`, shellcheck, and dry-run cases

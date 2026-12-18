@@ -169,15 +169,21 @@ acli jira workitem assign --key RHIDP-123 --assignee "default" --yes
 
 ### Comment
 
+**Always post ADF, not plaintext.** `--body` / `--body-file` with plain text
+renders verbatim: wiki markup (`h3.`, `*bold*`, `||table||`) shows as literal
+characters. Write the payload as ADF JSON (`heading`, `paragraph`, `table`
+with `tableHeader`/`tableCell`, `strong` and `code` marks) and pass it with
+`--body-adf`. Re-read the comment after posting to confirm it rendered.
+
 ```bash
-# Add comment
-acli jira workitem comment create --key RHIDP-123 --body "Investigation complete. Root cause: ..."
+# Add comment (ADF — tables, bold, headings all render)
+acli jira workitem comment create --key RHIDP-123 --body-adf comment.json
 
 # List comments
 acli jira workitem comment list --key RHIDP-123
 
-# Update comment
-acli jira workitem comment update --key RHIDP-123 --id 12345 --body "Updated findings"
+# Update comment (ADF)
+acli jira workitem comment update --key RHIDP-123 --id 12345 --body-adf updated.json
 
 # Delete comment
 acli jira workitem comment delete --key RHIDP-123 --id 12345
