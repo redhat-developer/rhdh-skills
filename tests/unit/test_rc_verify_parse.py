@@ -626,7 +626,7 @@ def test_normalized_reports_every_problem_at_once(tmp_path, capsys):
     assert code == 2
     assert captured.out == ""
     for fragment in (
-        "version: expected x.y.z",
+        "version: expected X.Y.Z",
         "rc: expected an integer or null",
         "components.nope: unknown component",
         "components.hub.tag: expected a build tag",

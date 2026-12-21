@@ -452,7 +452,7 @@ def parse_normalized(data: dict) -> dict:
     version = data.get("version")
     match = VERSION.fullmatch(version.strip()) if isinstance(version, str) else None
     if match is None:
-        problems.append(f"version: expected x.y.z such as 2.1.1 (got {version!r})")
+        problems.append(f"version: expected X.Y.Z such as 2.1.1 (got {version!r})")
         major = minor = patch = 0
     else:
         major, minor, patch = (int(part) for part in match.groups())
@@ -1003,7 +1003,7 @@ def trigger_inputs(
     """Return the /rhdh-prow-trigger flags that pin this candidate.
 
     Operator jobs cannot be pinned to the RC operator build: they install the
-    newest `-v x.y` IIB and only the hub image override applies. Say so instead
+    newest `-v X.Y` IIB and only the hub image override applies. Say so instead
     of printing a flag that does nothing. Every value is checked against the
     shape a real build has before it reaches a command, and quoted after that:
     the announcement is pasted text, and a typo must not become shell input.
@@ -1053,7 +1053,7 @@ def trigger_inputs(
         "warnings": warnings,
         "shared_cluster": is_shared_cluster(short),
         "note": (
-            "Operator jobs install the newest -v x.y IIB; only the hub image is pinned."
+            "Operator jobs install the newest -v X.Y IIB; only the hub image is pinned."
             if "operator" in short
             else None
         ),
@@ -1093,7 +1093,7 @@ def trigger_check(
     `match` blocks the command: an RC tag that was re-pushed after the
     announcement sends the run at a different build. The chart is the exception,
     and the preflight report says whether it applies: the announced chart digest
-    is the pipeline's build image, not the Helm chart, so an `x.y-N-CI` tag that
+    is the pipeline's build image, not the Helm chart, so an `X.Y-N-CI` tag that
     was never re-pointed and carries the announced version is the same build.
     """
     if preflight_report is None:
@@ -1313,7 +1313,7 @@ def smoke_inputs(announcement: dict) -> dict:
         "INDEX_TAG may no longer resolve to this build: pull INDEX_DIGEST, not the tag.",
         "NEXT_STREAM and NEXT_GA are left empty: /rhdh-smoke-tests resolves the next "
         "stream's latest GA itself, and only while it stays in the same major "
-        "(never 1.x to 2.x).",
+        "(never 1.y to 2.y).",
     ]
     if patch == 0:
         notes.append(
@@ -1329,7 +1329,7 @@ def smoke_inputs(announcement: dict) -> dict:
         "MODE": "rc",
         "STREAM": f"{major}.{minor}",
         "TARGET_VER": version,
-        # Quay carries Helm charts as x.y-N-CI, never as a bare x.y-N tag.
+        # Quay carries Helm charts as X.Y-N-CI, never as a bare X.Y-N tag.
         "TARGET_CHART": chart_build if chart_build.endswith("-CI") else f"{chart_build}-CI",
         "CHART_REF": "oci://quay.io/rhdh/chart",
         "INDEX_TAG": index_tag,
@@ -1737,7 +1737,7 @@ def _yaml_scalar(value: str) -> str:
 def parse_chart_catalog_index(values: str) -> dict | None:
     """Extract the catalog index image the chart pins, without a YAML library.
 
-    2.x nests it at `catalogIndex.image.{registry,repository,tag,digest}`. 1.x
+    2.y nests it at `catalogIndex.image.{registry,repository,tag,digest}`. 1.y
     nests the same keys under `global:` and encodes the digest as the tag, with
     the repository ending in `@sha256`. Both shapes are read as text.
     """
@@ -1806,7 +1806,7 @@ def chart_build_proof(
     """Show whether the chart tag installs the announced build.
 
     The announced chart digest is the OCI image index the chart pipeline built,
-    not the Helm chart: Helm installs the `x.y-N-CI` tag. The tag is the same
+    not the Helm chart: Helm installs the `X.Y-N-CI` tag. The tag is the same
     build when it is one of the announced index's children, or when its Quay
     history shows it was never re-pointed and the manifest on it is a Helm chart
     carrying the announced version. Anything else is reported with a note, which

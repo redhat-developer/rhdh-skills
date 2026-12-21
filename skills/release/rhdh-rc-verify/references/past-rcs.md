@@ -49,7 +49,7 @@ scheduled run has no operator coverage at all. Trigger it with
 `/rhdh-prow-trigger`; a `not-run` row for an operator job on an RC day is usual.
 
 **1.10 → 2.1 operator upgrade breaks operator-managed PostgreSQL 15 data.** The
-2.x operator ships the PostgreSQL 18 image, which cannot start on a 15 data
+2.y operator ships the PostgreSQL 18 image, which cannot start on a 15 data
 directory. This is expected and is deliberately not exercised by the upgrade
 nightly; do not treat a manual upgrade attempt that hits it as a new bug.
 
