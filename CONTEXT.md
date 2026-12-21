@@ -102,9 +102,10 @@ _Avoid_: maintainers, admins
 ### Versions
 
 **Stream**:
-One RHDH minor line, such as `2.1`. Placeholders follow semver `x.y.z`: all
-2.y streams, all 2.1.z patches.
-_Avoid_: `2.x`, `2.1.x`, `2.Y`
+One RHDH minor line, such as `2.1`. Placeholders follow semver: the format is
+`X.Y.Z` (`release-X.Y`); next to a fixed number they are lowercase (`2.y`,
+`2.1.z`, `x.y.0`).
+_Avoid_: `2.x`, `2.1.x`, `2.Y`, `release-x.y`
 
 ### Support tiers
 
