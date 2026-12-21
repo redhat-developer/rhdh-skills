@@ -140,6 +140,7 @@
         "./skills/reference/rhdh-forge",
         "./skills/jira/rhdh-jira-create",
         "./skills/jira/rhdh-jira-link",
+        "./skills/jira/rhdh-jira-lint",
         "./skills/jira/rhdh-jira-refine",
         "./skills/jira/rhdh-jira-sprint-plan",
         "./skills/jira/rhdh-jira-sprint-report",

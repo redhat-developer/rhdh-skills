@@ -90,6 +90,18 @@ runs it itself. `/rhdh-forge` constructs forge payloads and never executes them 
 that separation is what makes this gate enforceable, because the module that
 knows how to build the command cannot run it.
 
+## The one unattended exception
+
+`/rhdh-jira-lint` has a narrow exception recorded in the repository's
+ADR-0013 (unattended Jira remediation): when that skill runs unattended, its
+schema 2 plan plus its executor's mechanical checks stand in for this gate,
+because nobody is there to approve the table. The bounds are the skill's own:
+bounded field writes with empty-only preconditions, read-back verification, and
+receipt comments only. Interactive runs of that skill still use this gate
+unchanged, and every other skill uses this gate in every mode. If a caller
+finds itself wanting the same exception, it needs its own decision record —
+not that one stretched.
+
 ## Completion
 
 Complete when every operation the user approved has an outcome, the outcomes are
