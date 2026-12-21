@@ -4,10 +4,10 @@ description: >-
   Walks RHDH smoke tests for an RC or a published GA release: inspect
   plugin-catalog-index OCI refs first, then Helm and Operator in parallel (one
   namespace each): install the previous GA, upgrade to the target version, then
-  the next stream's latest GA if not newest (never 1.x → 2.x). Mode picks
+  the next stream's latest GA if not newest (never 1.y → 2.y). Mode picks
   targets: RC = Quay CI chart x.y-N-CI; GA = published chart, OperatorHub
-  redhat-operators. Helm values follow the stream major (1.x
-  global.clusterRouterBase + upstream.backstage.appConfig, 2.x
+  redhat-operators. Helm values follow the stream major (1.y
+  global.clusterRouterBase + upstream.backstage.appConfig, 2.y
   openshift.clusterRouterBase + root appConfig). Enables Guest via Helm appConfig
   or Operator ConfigMap, then verifies pods, Guest sign-in, and extensions
   totalItems. Use for "run the helm smoke tests", "operator RC smoke",
@@ -68,8 +68,8 @@ This is not full QE, Prow e2e, local compose, or an operator-PR catalog test.
 | Helm chain | `workflows/helm.md` |
 | Operator chain | `workflows/operator.md` |
 | Guest fragment | `assets/app-config-guest.yaml` |
-| Helm Guest overlay (1.x) | `assets/helm-values-guest-1.y.yaml` |
-| Helm Guest overlay (2.x) | `assets/helm-values-guest-2.y.yaml` |
+| Helm Guest overlay (1.y) | `assets/helm-values-guest-1.y.yaml` |
+| Helm Guest overlay (2.y) | `assets/helm-values-guest-2.y.yaml` |
 | Console URL → router / API | `scripts/cluster_from_console.py` |
 
 `SKILL_DIR` is the directory that contains this `SKILL.md`. The catalog script
@@ -112,8 +112,8 @@ Three checks, one Helm release / one Backstage CR:
    `MODE=ga`: published chart or `redhat-operators`. Verify.
 3. **Higher-stream** — only when the target is **not** already the newest stream
    **and** the next stream stays in the same major: upgrade to the **latest
-   published GA of the next stream**. Verify. Never exercise `1.x` → `2.x`: the
-   2.x chart needs migrated values and its PostgreSQL 18 default breaks an
+   published GA of the next stream**. Verify. Never exercise `1.y` → `2.y`: the
+   2.y chart needs migrated values and its PostgreSQL 18 default breaks an
    in-place upgrade.
 
 Each step is **one** customer-equivalent action that carries all of its config:
@@ -132,8 +132,8 @@ Examples:
   upgrade to the target. Skip step 3.
 
 The chart layout follows the stream major. Both are published as
-`redhat-developer-hub`: 1.x is the old `global`/`upstream` layout (vendored
-Backstage subchart), 2.x the `openshift`/root-`appConfig` layout.
+`redhat-developer-hub`: 1.y is the old `global`/`upstream` layout (vendored
+Backstage subchart), 2.y the `openshift`/root-`appConfig` layout.
 
 Leave the namespace in place after the chain so it can be inspected.
 
@@ -157,7 +157,7 @@ Two chain exceptions:
   higher-stream step skips because it starts from the target. Step 1 keeps its
   real result. Helm still pins the exact chart.
 - **First GA of a stream** (`x.y.0`, e.g. `2.1.0`) has no in-stream previous GA,
-  and `1.x` → `2.x` is never exercised: install the target fresh instead — Helm
+  and `1.y` → `2.y` is never exercised: install the target fresh instead — Helm
   `helm install` of the target chart, Operator Subscription with
   `startingCSV: ${TARGET_CSV}` approved by
   `operator_upgrade.py --target-csv ${TARGET_CSV}` — and mark the "Install …
@@ -217,7 +217,7 @@ PREV_CSV=rhdh-operator.v${PREV_GA}
 TARGET_CSV=rhdh-operator.v${TARGET_VER}
 NEXT_GA_CSV=${NEXT_GA:+rhdh-operator.v${NEXT_GA}}   # empty on the newest stream
 
-# Helm chart layout follows the stream major: 1.x backstage chart, 2.x new chart
+# Helm chart layout follows the stream major: 1.y backstage chart, 2.y new chart
 if [ "${TARGET_VER%%.*}" -ge 2 ]; then
   ROUTER_KEY=openshift.clusterRouterBase
   GUEST_VALUES="${SKILL_DIR}/assets/helm-values-guest-2.y.yaml"
@@ -256,7 +256,7 @@ oc get packagemanifests -n openshift-marketplace -l catalog=redhat-operators -o 
   `rhdh-operator.v${NEXT_GA}`. The chart and the operator ship separately; if
   they disagree, stop and ask.
 - `NEXT_GA` empty: higher-stream is `⚠️ skip`. The reason is
-  `1.x → 2.x not exercised` when a newer major is published, otherwise
+  `1.y → 2.y not exercised` when a newer major is published, otherwise
   `this stream is newest`.
 - `PREV_GA` must be a published chart and an entry of `fast-${STREAM}`;
   otherwise stop and ask. Do not fall back to an older z on your own.
@@ -269,18 +269,18 @@ Operator: in the CR at creation (`workflows/operator.md`).
 **Helm — chart `appConfig`.** Pass `-f "${GUEST_VALUES}"` and
 `--set "${ROUTER_KEY}=${CLUSTER_ROUTER_BASE}"` on the install and every
 `helm upgrade`. `${ROUTER_KEY}` / `${GUEST_VALUES}` follow the chart layout:
-1.x `global.clusterRouterBase` + `upstream.backstage.appConfig`, 2.x
+1.y `global.clusterRouterBase` + `upstream.backstage.appConfig`, 2.y
 `openshift.clusterRouterBase` + root `appConfig`. Do not use `--reuse-values`
 (it pins GA image digests). Do not `oc create configmap` and do not use
 `extraAppConfig`.
 
-On 2.x, auth providers are dynamic plugins: `helm-values-guest-2.y.yaml` also
+On 2.y, auth providers are dynamic plugins: `helm-values-guest-2.y.yaml` also
 enables `ref://backstage-plugin-auth-backend-module-guest-provider`. The
 app-config alone does not register Guest, so sign-in shows none and verify
 reports Guest missing.
 
 **Operator.** `workflows/operator.md` owns Guest for the CR: ConfigMap first,
-then the CR with the 2.x Guest plugin, and the roll rule only for a CR patch
+then the CR with the 2.y Guest plugin, and the roll rule only for a CR patch
 that is unavoidable. Do not repeat that sequence here.
 
 ## Verify
@@ -316,7 +316,7 @@ one line (prefix `Helm:` or `Operator:`). Use real tags.
 
 Failure: same sentence, then `FAILED` and the reason. Skip:
 `Helm: skipped higher-stream (this stream is newest)` or
-`Helm: skipped higher-stream (1.x → 2.x not exercised)`.
+`Helm: skipped higher-stream (1.y → 2.y not exercised)`.
 
 ## Gotchas
 
@@ -325,9 +325,9 @@ Failure: same sentence, then `FAILED` and the reason. Skip:
   stays on `registry.access.redhat.com/rhdh/plugin-catalog-index@sha256:…`
   (unauthenticated on purpose, RHDHBUGS-2767). Quay `*-CI` images after a GA
   step mean the install is still on CI tags. Both majors legitimately pull
-  `lightspeed-stack-rhel9` and `rhdh-rag-content-rhel9` (the 2.x hub is
-  `rhel10`); the database image is `rhel9/postgresql-15` on 1.x and
-  `rhel10/postgresql-18` on 2.x.
+  `lightspeed-stack-rhel9` and `rhdh-rag-content-rhel9` (the 2.y hub is
+  `rhel10`); the database image is `rhel9/postgresql-15` on 1.y and
+  `rhel10/postgresql-18` on 2.y.
 - Run `helm repo update` before any version lookup: a stale local index listed a
   newer GA than the one you meant to install.
 - A CI tag usually does not exist on `registry.access.redhat.com`; use the Quay
@@ -349,10 +349,10 @@ Failure: same sentence, then `FAILED` and the reason. Skip:
   and CatalogSources first.
 - `rhdh` is the IIB namespace that CatalogSources point at; deleting it breaks
   them. Never use it as a chain namespace.
-- The 2.x chart silently ignores `global.*` and `upstream.*` keys, so a 2.x
-  install given 1.x values routes on `apps.example.com`. Confirm the layout with
+- The 2.y chart silently ignores `global.*` and `upstream.*` keys, so a 2.y
+  install given 1.y values routes on `apps.example.com`. Confirm the layout with
   `helm show values` before the first install.
-- 2.x defaults PostgreSQL to 18; an in-place `1.x` → `2.x` upgrade is skipped,
+- 2.y defaults PostgreSQL to 18; an in-place `1.y` → `2.y` upgrade is skipped,
   not debugged.
 - Helm Guest via `extraAppConfig` fights the chart-generated `appConfig`.
 - Helm `--reuse-values` keeps GA image digests on a target upgrade.
@@ -397,10 +397,10 @@ something deployed:
 | ✅ pass | Inspect catalog-index OCI refs quay.io/rhdh/plugin-catalog-index:1.10-NNN |
 | ✅ pass | Install Helm previous GA 1.10.NNN |
 | ✅ pass | Upgrade Helm target 1.10.NNN (RC 1.10-NNN-CI, hub sha256:65985a07) |
-| ⚠️ skip | Upgrade Helm higher-stream (1.x → 2.x not exercised) |
+| ⚠️ skip | Upgrade Helm higher-stream (1.y → 2.y not exercised) |
 | ✅ pass | Install Operator previous GA 1.10.NNN |
 | ✅ pass | Upgrade Operator target 1.10.NNN (RC, hub sha256:65985a07) |
-| ⚠️ skip | Upgrade Operator higher-stream (1.x → 2.x not exercised) |
+| ⚠️ skip | Upgrade Operator higher-stream (1.y → 2.y not exercised) |
 ```
 
 If Markdown collapses padding, use HTML `<colgroup><col style="width:11em"><col></colgroup>`.

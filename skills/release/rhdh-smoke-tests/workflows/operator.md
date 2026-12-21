@@ -14,9 +14,9 @@ past the version the step is meant to verify and the step proves nothing.
 `MODE` (`rc`|`ga`) differs only in whether the RC catalog installer runs;
 everything else is one chain. In GA mode the hub image must be
 `registry.redhat.io/rhdh/…` and the catalog index stays
-`registry.access.redhat.com`. The Subscription channel is `fast-${STREAM}`: 1.x
-publishes `fast` and `fast-1.y` (same content). 2.x uses `fast-2.y`; a bare
-`fast` also exists, but carries 1.x CSVs only (redhat-operators `fast` →
+`registry.access.redhat.com`. The Subscription channel is `fast-${STREAM}`: 1.y
+publishes `fast` and `fast-1.y` (same content). 2.y uses `fast-2.y`; a bare
+`fast` also exists, but carries 1.y CSVs only (redhat-operators `fast` →
 1.10.9), so it would silently install 1.10.z.
 
 One cluster per stream: the operator is AllNamespaces and copies its CSV into
@@ -63,7 +63,7 @@ EOF
 oc -n "${NS}" create configmap app-config-guest \
   --from-file=app-config-guest.yaml="${SKILL_DIR}/assets/app-config-guest.yaml" \
   --dry-run=client -o yaml | oc apply -f -
-# 2.x registers Guest as a dynamic plugin; the 1.x CRD has no such field
+# 2.y registers Guest as a dynamic plugin; the 1.y CRD has no such field
 PLUGINS=
 if [ "${TARGET_VER%%.*}" -ge 2 ]; then
   PLUGINS='    dynamicPlugins:
@@ -86,8 +86,8 @@ oc -n "${NS}" wait --for=create "deploy/backstage-${CR}" --timeout=5m
 ```
 
 `v1alpha5` is served on 1.9+ and is required for inline `dynamicPlugins`; use
-`v1alpha4` only on 1.8. 1.x omits `dynamicPlugins` — Guest is built in, and the
-CRD prunes the field. On 2.x auth providers are dynamic plugins, so the block
+`v1alpha4` only on 1.8. 1.y omits `dynamicPlugins` — Guest is built in, and the
+CRD prunes the field. On 2.y auth providers are dynamic plugins, so the block
 sets it: app-config alone registers none.
 
 The operator creates the Deployment asynchronously, so `wait --for=create` must
@@ -284,8 +284,8 @@ fi
 In RC mode, run the installer with `bash` (`./` exits 126 when the download is
 not executable) and `--install-plan-approval Manual`. That flag is accepted on
 every release branch (1.9, 1.10, 2.1); dropping it silently re-applies the
-Subscription as `Automatic`. Pass `--olm-version v0` on 2.x only: the flag exists
-only on 2.x, and the 1.x installer rejects it. On OCP 4.18+ the OLM v1 CRDs exist
+Subscription as `Automatic`. Pass `--olm-version v0` on 2.y only: the flag exists
+only on 2.y, and the 1.y installer rejects it. On OCP 4.18+ the OLM v1 CRDs exist
 and the installer otherwise picks v1, which creates no
 CatalogSource/Subscription/CSV for this chain. The v0 path only applies the
 Subscription and does not wait, which is the point — the plan must stay pending
@@ -382,10 +382,10 @@ Live: `Operator: deployed target ${TARGET_VER} (RC, hub sha256:<first 8>)` in RC
 ## 3. Higher-stream (older branch only)
 
 Skip when this stream is already the newest. Skip when the next stream crosses a
-major (`1.x` → `2.x`): the PostgreSQL 18 default breaks an in-place upgrade. Skip
+major (`1.y` → `2.y`): the PostgreSQL 18 default breaks an in-place upgrade. Skip
 when step 2 was skipped (not the channel head, or the IIB moved): there is no
 target to upgrade from. Live skip: `Operator: skipped higher-stream (this stream is newest)` or
-`Operator: skipped higher-stream (1.x → 2.x not exercised)`.
+`Operator: skipped higher-stream (1.y → 2.y not exercised)`.
 
 Repoint the Subscription from the IIB CatalogSource back to `redhat-operators`
 and switch channel in the same patch — that is the customer path to the next

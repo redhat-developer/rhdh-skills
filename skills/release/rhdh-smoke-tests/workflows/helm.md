@@ -23,8 +23,8 @@ the only thing that selects between them:
 
 `${CLUSTER_ROUTER_BASE}` is the live ingress domain (not `apps.example.com`).
 Parent derived it before launching this agent. The chart layout for this stream
-gives `${ROUTER_KEY}` and `${GUEST_VALUES}` (SKILL.md "Shared setup"): 1.x
-`global.clusterRouterBase` + `assets/helm-values-guest-1.y.yaml`, 2.x
+gives `${ROUTER_KEY}` and `${GUEST_VALUES}` (SKILL.md "Shared setup"): 1.y
+`global.clusterRouterBase` + `assets/helm-values-guest-1.y.yaml`, 2.y
 `openshift.clusterRouterBase` + `assets/helm-values-guest-2.y.yaml`. Both layouts
 are published as `redhat-developer-hub`; only the values differ.
 
@@ -62,7 +62,7 @@ superseded ReplicaSet legitimately stays at desired 0, and a replaced pod resets
 ## Layout
 
 Probe the target chart. Both modes use the same command, and it must fail
-loudly: an unreadable chart must not fall back to 1x.
+loudly: an unreadable chart must not fall back to 1.y.
 
 ```bash
 SHOW_ERR=$(mktemp)
@@ -71,7 +71,7 @@ if ! VALUES=$(helm show values "${CHART_REF}" --version "${TARGET_CHART}" 2>"${S
   cat "${SHOW_ERR}" >&2
   exit 1
 fi
-if grep -qE '^openshift:' <<< "${VALUES}"; then LAYOUT=2x; else LAYOUT=1x; fi
+if grep -qE '^openshift:' <<< "${VALUES}"; then LAYOUT=2.y; else LAYOUT=1.y; fi
 grep '^Digest:' "${SHOW_ERR}" || true   # MODE=rc only: Helm 4 prints it for OCI refs
 echo "layout ${LAYOUT} stream ${STREAM} ROUTER_KEY=${ROUTER_KEY} GUEST_VALUES=${GUEST_VALUES}"
 ```
@@ -82,7 +82,7 @@ there, record the digest — it is the chart actually read. `MODE=ga` pulls the 
 from the `openshift-helm-charts` repo: stderr is empty, there is no digest line, and
 nothing is recorded. `--version "${TARGET_CHART}"` already pins that chart.
 
-The probe result must match the stream major (`1x` for `1.x`, `2x` for `2.x`);
+The probe result must match the stream major (`1.y` or `2.y`);
 otherwise stop. A mismatch means the chart and the values disagree and the Route
 falls back to `apps.example.com`.
 
@@ -90,9 +90,9 @@ Both layouts ship the same shape: a PostgreSQL StatefulSet
 (`redhat-developer-hub-postgresql`) with a data PVC
 (`data-redhat-developer-hub-postgresql-0`), and a 2/2 hub (`backstage-backend` +
 `lightspeed-core`) with a `<pod>-dynamic-plugins-root` PVC. Init containers
-differ per major: 1.x runs `install-dynamic-plugins` + `lightspeed-rag-init`;
-2.x runs `install-dynamic-plugins` + `wait-for-db` (no rag-init in the 2.x
-chart). 2.x moves the database image to `rhel10/postgresql-18`; 1.x uses
+differ per major: 1.y runs `install-dynamic-plugins` + `lightspeed-rag-init`;
+2.y runs `install-dynamic-plugins` + `wait-for-db` (no rag-init in the 2.y
+chart). 2.y moves the database image to `rhel10/postgresql-18`; 1.y uses
 `rhel9/postgresql-15`. Both need `registry.redhat.io` pull access and a default
 StorageClass.
 
@@ -173,7 +173,7 @@ must be digest-pinned (`…@sha256:`); a tag-only ref is a failure as well.
 
 `MODE=rc` may show Quay `*-CI` images. `MODE=ga` must show the published
 `registry.redhat.io/rhdh/…` hub, and the catalog index stays on
-`registry.access.redhat.com/rhdh/plugin-catalog-index@sha256:…`. On 2.x the
+`registry.access.redhat.com/rhdh/plugin-catalog-index@sha256:…`. On 2.y the
 `postgresql-18` and `lightspeed-stack-rhel9` images are expected on every step.
 
 Then verify, with the restart evidence (above). Live:
@@ -184,11 +184,11 @@ e.g. `(RC 2.1-258-CI, hub sha256:65985a07)`, or
 ### 3. Higher-stream (older branch only)
 
 Skip when the target is already the newest stream. Skip when the next stream
-crosses a major (`1.x` → `2.x`): the 2.x chart needs migrated values and its
+crosses a major (`1.y` → `2.y`): the 2.y chart needs migrated values and its
 PostgreSQL 18 default breaks an in-place upgrade. Target the latest
 **published** GA of `${NEXT_STREAM}` (`${NEXT_GA}`), not a CI tag. Live skip:
 `Helm: skipped higher-stream (this stream is newest)` or
-`Helm: skipped higher-stream (1.x → 2.x not exercised)`.
+`Helm: skipped higher-stream (1.y → 2.y not exercised)`.
 
 This step always uses the published repo, never `${CHART_REF}`: a higher stream
 is always a published GA, even in RC mode.
