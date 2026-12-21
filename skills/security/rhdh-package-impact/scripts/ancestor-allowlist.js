@@ -24,10 +24,13 @@
  * - the remaining resolved version is patched for the open CVE
  * - bump-package-ancestors.js revert-on-failure is enough safety
  *
- * qs: leftover `qs@npm:~6.14.0` (6.14.2) via express / body-parser;
- * bumping those parents collapses the lockfile to qs 6.15.3.
- * webpack-dev-server: leftover `webpack-dev-server@npm:5.2.2` (5.2.2) via @rspack/dev-server;
- * 
+ * qs: leftover `qs@npm:~6.15.x` (e.g. 6.15.5) held by express / body-parser
+ * when GHSA-6pq8-jhm2-2vcw needs ≥ 6.16.1; bumping those parents (express
+ * ≥ 4.22.3 / body-parser ≥ 1.20.8) clears the leftover. Only packages that
+ * declare qs are bumped — yarn-why consumers such as supertest are not.
+ * webpack-dev-server: leftover `webpack-dev-server@npm:5.2.2` (5.2.2) via
+ * @rspack/dev-server.
+ *
  * Do not add uuid, react-router, @nestjs/*, adm-zip, tmp, lodash, tar,
  * undici, or fast-xml-parser — dual-major or pinned leftovers.
  * Everything else still requires an explicit ancestor-bump ask.

@@ -222,10 +222,10 @@ Behavior:
    CVE-vulnerable resolved version after `yarn up -R` — a second lockfile line
    **or** a single parent-held unpatched pin — runs `bump-package-ancestors.js`
    for that package automatically (**even when step 3 `yarn install` failed** —
-   parent bumps snapshot/revert the lockfile). A single **patched** line is
-   done; do not walk parents. Pass `--no-ancestors` to skip. Other leftover
-   packages are **not** a cue to walk parents — those ancestor bumps stay
-   opt-in (see 5c).
+   parent bumps snapshot/revert yarn.lock and package.json). A single
+   **patched** line is done; do not walk parents. Pass `--no-ancestors` to
+   skip. Other leftover packages are **not** a cue to walk parents — those
+   ancestor bumps stay opt-in (see 5c).
 5. **react-router pair sync:** if the bump set includes `react-router` or
    `react-router-dom` and the other is in the lockfile, both are bumped. After
    the steps above, if same-major highs still disagree, `react-router-dom` is
@@ -282,21 +282,26 @@ ancestor-bumped automatically by `bump-workspace-packages.js` when `yarn up -R`
 leaves a leftover held by a parent: still-vulnerable extra resolved lines, or a
 single unpatched pin. A single patched line is not a leftover. Success is
 **CVE leftover gone** (Dependabot ranges), not a single remaining lockfile
-line — more than one patched version is OK. `qs` leftovers are the
-`qs@npm:~6.14.0` line held by `express` / `body-parser`; bumping `express` to a
-release that depends on `qs ~6.15.1` drops `6.14.2`. Remaining `6.15.3` and
-`6.16.0` is complete. `js-cookie` leftovers are a single `2.2.1` pin held by
-`react-use`; a parent bump moves it to a patched 3.x.
+line — more than one patched version is OK. `qs` leftovers are a
+`qs@npm:~6.15.x` line (e.g. 6.15.5) held by `express` / `body-parser` when the
+open advisory needs ≥ 6.16.1; bumping those parents (`express` ≥ 4.22.3 /
+`body-parser` ≥ 1.20.8) clears it. Only packages that **declare** the leftover
+are bumped — yarn-why consumers (e.g. `supertest` above `qs`) are not.
+`js-cookie` leftovers are a single `2.2.1` pin held by `react-use`; a parent
+bump moves it to a patched 3.x.
 
 **Do not run `bump-package-ancestors.js` for any other package unless the user
 explicitly asks.** Leftover versions after `yarn up -R` are reported as
 partial/unchanged; they are not a cue to walk parents.
 
-When the user asks (or the allowlist runs), `bump-package-ancestors.js` walks
-parents from `yarn why -R` and reverts lockfile collateral when parent bumps do
-not clear the CVE leftover. Successful ancestor bumps also run
-`yarn install`, then `yarn dedupe` on plugins monorepos only (same layout
-default as the bump script; `--dedupe` / `--no-dedupe` override).
+When the user asks (or the allowlist runs), `bump-package-ancestors.js`
+selects lockfile dependents of the leftover and reverts yarn.lock **and**
+package.json collateral when parent bumps do not clear the CVE leftover.
+Parent bumps that major-jump the parent itself are skipped. Successful
+ancestor bumps also run `yarn install`, then `yarn dedupe` on plugins
+monorepos only (same layout default as the bump script; `--dedupe` /
+`--no-dedupe` override). JSON includes `manifestPathsChanged` when parent
+bumps edit workspace manifests.
 
 ```bash
 node "$SKILL_DIR/scripts/bump-package-ancestors.js" --repo-root /path/to/plugins-repo <workspace> <package>
