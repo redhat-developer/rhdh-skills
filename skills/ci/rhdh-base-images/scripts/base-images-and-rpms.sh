@@ -161,7 +161,7 @@ is_git_checkout() {
 }
 
 # GitHub -b selector → plugin-catalog GitLab branch.
-# 1.Y uses rhdh-1.Y-rhel-N; 2.Y+ uses the same release-X.Y name as GitHub.
+# 1.y uses rhdh-1.y-rhel-N; 2.y+ uses the same release-X.Y name as GitHub.
 catalog_git_branch_for() {
     local branch="$1"
     if [[ "${branch}" == "main" ]]; then

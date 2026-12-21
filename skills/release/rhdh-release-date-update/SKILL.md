@@ -31,7 +31,7 @@ stale entries and adding entries for newly-scheduled releases.
 
 Out of scope, reported as a checklist item instead of fixed:
 
-- The pinned "RHDH x.y Release Information" GitHub issue in
+- The pinned "RHDH X.Y Release Information" GitHub issue in
   `rhdh-plugin-export-overlays`. Its body carries hand-written sections this
   skill has no source for, so it reports the issue's drift as a checklist item
   and leaves the edit to a human.

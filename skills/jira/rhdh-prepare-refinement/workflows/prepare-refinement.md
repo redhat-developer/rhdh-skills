@@ -22,7 +22,7 @@ JQL patterns, and the board/team table.
    | RHDH Documentation Sprint | 10851 | Documentation |
 
 2. **Fix version(s)** — one or more versions, e.g. `2.1.0` or
-   `all 2.1.x and 2.2.0`. Required. Teams often refine across multiple
+   `all 2.1.z and 2.2.0`. Required. Teams often refine across multiple
    streams, so accept a list.
 
 ## Step 1 — Resolve the team ID
@@ -49,7 +49,7 @@ acli jira workitem search \
 ```
 
 Build the `fixVersion in (...)` clause from the list of versions the user
-provided. When they say "all 2.1.x", expand to the known patch versions
+provided. When they say "all 2.1.z", expand to the known patch versions
 (e.g. `"2.1.0", "2.1.1", "2.1.2"`).
 
 ## Step 3 — Resolve release milestones
@@ -75,6 +75,7 @@ date nodes directly from the JSON (type `date`, timestamp in
 `attrs.timestamp`).
 
 Determine the active milestone window:
+
 - Today ≤ feature freeze → **Feature Freeze** window
 - Feature freeze < today ≤ code freeze → **Code Freeze** window
 - After code freeze → **GA** window
@@ -103,6 +104,7 @@ acli jira workitem view ISSUE_KEY --comments --json | jq '.fields.comment.commen
 ```
 
 Look for:
+
 - **Scope clarity**: Empty Epics, vague descriptions, "TBD" language
 - **Staleness**: Created >90 days ago but still in New/To Do
 - **Blockers**: Linked "blocked by" issues, comments mentioning blockers

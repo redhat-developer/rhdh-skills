@@ -4,7 +4,7 @@ description: >
   Automate the RHDH plugin backport process from PR cherry-pick to changelog.
   Handles: cherry-pick with AI conflict resolution, PR creation,
   CI monitoring, auto-merge, Version Packages detection, and overlays update.
-  Pre-2.1: release-x.y/{plugin} per-plugin branches. 2.1+: unified release-x.y branch.
+  Pre-2.1: release-X.Y/{plugin} per-plugin branches. 2.1+: unified release-X.Y branch.
   Accepts a release version and PR number/URL. Auto-detects plugin from PR files.
   Modes: auto (full workflow), create (PR only, stops for review), finish (after manual merge).
   Use when you need to backport changes to a release branch (e.g., "backport PR #3456 to 1.10").
@@ -37,6 +37,7 @@ and prints the path as `STATE_FILE=<path>` to stderr. The agent must:
    - Option 2: User resolves manually (abort)
 
 If user chooses Option 1:
+
 - Read each conflicting file (with conflict markers)
 - Understand both sides of the conflict using `git log` and `git show`
 - Generate intelligent resolution
@@ -47,6 +48,7 @@ If user chooses Option 1:
 - Re-run script with `--continue-from <state_file>`
 
 If user chooses Option 2:
+
 - Print manual resolution instructions and stop
 
 See `references/ai-conflict-resolution.md` for detailed resolution strategies.
@@ -71,6 +73,7 @@ See `references/ai-conflict-resolution.md` for detailed resolution strategies.
 ```
 
 **Examples:**
+
 ```bash
 # Full automation (default)
 /backport 1.10 3456
@@ -128,7 +131,7 @@ The skill picks the branch model from the release version. **2.1 is the cutoff.*
 - One branch per release, all workspaces (similar to `main`).
 - Open patch PRs targeting `release-2.1` directly.
 - Version Packages, overlays, and changelog steps are the same as pre-2.1.
-- Version Packages PR comes from `maintenance-changesets-release/release-x.y/{plugin}`
+- Version Packages PR comes from `maintenance-changesets-release/release-X.Y/{plugin}`
   (per workspace; rhdh-plugins [#4854](https://github.com/redhat-developer/rhdh-plugins/pull/4854)).
 - VP workflow on the unified branch is release-team owned (no #4173 bootstrap).
 - The `release-2.1` branch must already exist and must be cut from `main` **after**
@@ -138,8 +141,8 @@ The skill picks the branch model from the release version. **2.1 is the cutoff.*
 ### Per-plugin release branch — before 2.1 (e.g. `release-1.10/lightspeed`)
 
 - One branch per plugin per release; supports concurrent backports.
-- Open patch PRs targeting `release-x.y/{plugin}` directly.
-- Version Packages PR comes from `maintenance-changesets-release/release-x.y/{plugin}`.
+- Open patch PRs targeting `release-X.Y/{plugin}` directly.
+- Version Packages PR comes from `maintenance-changesets-release/release-X.Y/{plugin}`.
 - npm publish uses dist-tag `maintenance`.
 - Auto-creates the release branch from the latest plugin tag if missing.
 - One-time #4173 VP workflow bootstrap per release branch (see below).
@@ -148,7 +151,7 @@ The skill picks the branch model from the release version. **2.1 is the cutoff.*
 
 - Removed from the prior-release workflow trigger in
   [#4854](https://github.com/redhat-developer/rhdh-plugins/pull/4854).
-- Do not use for 1.9 / 1.10 / 2.1+ backports. Use `release-1.x/{plugin}` or `release-x.y`.
+- Do not use for 1.9 / 1.10 / 2.1+ backports. Use `release-1.y/{plugin}` or `release-X.Y`.
 - Not automated by this skill.
 
 ---
@@ -184,6 +187,7 @@ If the script exits with code 2, cherry-pick had conflicts:
 3. Ask user: resolve with AI or manually?
 
 **AI resolution:**
+
 ```bash
 # Read each conflicting file
 # Analyze conflict markers
@@ -195,6 +199,7 @@ python scripts/backport.py <release> <pr_source> --continue-from <state_file>
 ```
 
 **Manual resolution:**
+
 ```
 Print instructions and stop.
 ```
@@ -205,7 +210,7 @@ Print instructions and stop.
 
 ### One-time workflow bootstrap per release branch (pre-2.1 only)
 
-Before the first backport to a `release-x.y/{plugin}` branch (< 2.1) that expects an
+Before the first backport to a `release-X.Y/{plugin}` branch (< 2.1) that expects an
 npm release via changesets, the release branch must carry the updated
 `.github/workflows/release_workspace_version.yml` from
 [#4173](https://github.com/redhat-developer/rhdh-plugins/pull/4173) (commit `ef07585`).
@@ -225,7 +230,7 @@ Required markers in `release_workspace_version.yml`:
 - `branches: ['workspace/**', 'release-*/*']`
 - `version_branch_id` output for `release-*/*` base refs
 - `versionBranch: maintenance-changesets-release/${{ version_branch_id }}`
-- Stale-branch check uses `maintenance-changesets-release/release-x.y/{plugin}` (full base ref)
+- Stale-branch check uses `maintenance-changesets-release/release-X.Y/{plugin}` (full base ref)
 
 See `references/workflow-bootstrap.md` for manual bootstrap commands.
 
@@ -246,8 +251,8 @@ previous cycle. The script deletes it per workspace before waiting for Version P
 
 | Release model | Stale branch cleaned |
 |---------------|---------------------|
-| Pre-2.1 per-plugin | `maintenance-changesets-release/release-x.y/{plugin}` |
-| 2.1+ unified | `maintenance-changesets-release/release-x.y/{plugin}` (per workspace) |
+| Pre-2.1 per-plugin | `maintenance-changesets-release/release-X.Y/{plugin}` |
+| 2.1+ unified | `maintenance-changesets-release/release-X.Y/{plugin}` (per workspace) |
 
 Both prior-version models use the `maintenance-changesets-release/` prefix.
 `main` publishes via a different workflow (`changesets-release/{plugin}/main`) and

@@ -15,7 +15,7 @@ The script reads both. Upstream rows are report-only. A Konflux respin does not 
 
 `scripts/catalog_index_status.py report` splits downstream rows:
 
-- **respin** — Failed or Outdated, the requested plugin version is already in that workspace's `package.json`, and the script prints the `.tekton/updatePLRs.sh -v <x.y.z> --trigger --path <path> --nopush` command. `--path` matches a line in `overlay-repo/rhdh-supported-packages.txt`. The script appends `$` itself; do not add another one.
+- **respin** — Failed or Outdated, the requested plugin version is already in that workspace's `package.json`, and the script prints the `.tekton/updatePLRs.sh -v <X.Y.Z> --trigger --path <path> --nopush` command. `--path` matches a line in `overlay-repo/rhdh-supported-packages.txt`. The script appends `$` itself; do not add another one.
 - **sync** — the workspace is missing or its `package.json` version differs from the requested plugin version. Print `actions.syncCommand` and stop. Do not run `sync-midstream.sh`.
 - **reportOnly** — downstream Backstage mismatches, plus every upstream failed, outdated, and mismatch row.
 

@@ -79,7 +79,7 @@ DATE_FIELDS = {"feature_freeze", "code_freeze", "ga_push"}
 
 # Both target files track minor releases only — every entry in each is x.y.0.
 # The active-release JQL also returns z-streams, and the planned-release
-# spreadsheet path normalizes to a bare x.y, so both forms are distinguished
+# spreadsheet path normalizes to a bare X.Y, so both forms are distinguished
 # from genuine garbage: a z-stream is silently out of scope, but "2.2" is a
 # transcription bug worth surfacing rather than another silent skip.
 MINOR_RELEASE_RE = re.compile(r"^\d+\.\d+\.0$")
@@ -136,7 +136,7 @@ def _version_gate(version: str) -> dict[str, Any] | None:
     """A `diff` report entry for a version outside this script's scope, else None.
 
     A z-stream is silently out of scope — neither target file has ever tracked
-    one. A bare x.y (what the planned-release spreadsheet path normalizes to)
+    one. A bare X.Y (what the planned-release spreadsheet path normalizes to)
     or anything else unrecognized is a transcription bug, not an out-of-scope
     version, so it is reported rather than silently dropped.
     """

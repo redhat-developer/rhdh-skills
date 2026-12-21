@@ -133,11 +133,11 @@ def _fetch_text(url: str) -> str:
 
 
 def rhdh_version(branch: str) -> str:
-    """Read the x.y.z version from redhat-developer/rhdh package.json on branch."""
+    """Read the X.Y.Z version from redhat-developer/rhdh package.json on branch."""
     payload = json.loads(_fetch_text(RHDH_PACKAGE_URL.format(branch=branch)))
     version = payload.get("version")
     if not isinstance(version, str) or VERSION_RE.fullmatch(version) is None:
-        raise ValueError(f"rhdh package.json on {branch} has no x.y.z version")
+        raise ValueError(f"rhdh package.json on {branch} has no X.Y.Z version")
     return version
 
 
@@ -223,11 +223,11 @@ def resolve_target(
     catalog_root: Path | None,
     runner: Runner = _run,
 ) -> dict[str, Any]:
-    """Fill in the missing half of a branch or x.y.z pair."""
+    """Fill in the missing half of a branch or X.Y.Z pair."""
     if branch is None and version is None:
-        raise ValueError("pass a branch (main or release-X.Y) or a version x.y.z")
+        raise ValueError("pass a branch (main or release-X.Y) or a version X.Y.Z")
     if version is not None and VERSION_RE.fullmatch(version) is None:
-        raise ValueError("version must be x.y.z")
+        raise ValueError("version must be X.Y.Z")
     if branch is not None and BRANCH_RE.fullmatch(branch) is None:
         raise ValueError("branch must be main or release-X.Y")
     resolved_branch = branch
@@ -770,9 +770,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     login = sub.add_parser("check-login", help="Refuse unless oc whoami succeeds")
     login.set_defaults(func=_command_check_login)
-    resolve = sub.add_parser("resolve", help="Resolve a branch or x.y.z to both")
+    resolve = sub.add_parser("resolve", help="Resolve a branch or X.Y.Z to both")
     resolve.add_argument("--branch", help="main or release-X.Y")
-    resolve.add_argument("--version", help="RHDH version x.y.z")
+    resolve.add_argument("--version", help="RHDH version X.Y.Z")
     resolve.add_argument("--catalog-root", help="rhdh-plugin-catalog checkout or worktree")
     resolve.set_defaults(func=_command_resolve)
     report = sub.add_parser("report", help="Classify status pages against the worktree")
@@ -780,7 +780,7 @@ def build_parser() -> argparse.ArgumentParser:
     report.add_argument("--downstream", required=True, help="docs/catalog-status.md")
     report.add_argument("--upstream", help="Local copy of the wiki page")
     report.add_argument("--branch", help="Wiki branch when --upstream is omitted")
-    report.add_argument("--version", required=True, help="RHDH x.y.z for updatePLRs.sh -v")
+    report.add_argument("--version", required=True, help="RHDH X.Y.Z for updatePLRs.sh -v")
     report.set_defaults(func=_command_report)
     wait = sub.add_parser("wait-runs", help="Follow new PipelineRuns until they finish")
     wait.add_argument("--namespace", default="rhdh-tenant")
