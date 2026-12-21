@@ -101,10 +101,20 @@ _Avoid_: maintainers, admins
 
 ### Versions
 
+**Version**:
+An RHDH release number in semver form `X.Y.Z` (major.minor.patch), such as
+`2.1.3`.
+
 **Stream**:
-One RHDH minor line, such as `2.1`. Placeholders follow semver: the format is
-`X.Y.Z` (`release-X.Y`); next to a fixed number they are lowercase (`2.y`,
-`2.1.z`, `x.y.0`).
+All releases of one minor version `X.Y`, such as `2.1`, built from branch
+`release-X.Y`. Its first release `x.y.0` is a y-stream release; later patches
+`2.1.z` are z-stream releases.
+_Avoid_: `2.x`, release line
+
+**Version placeholder**:
+Written as in the semver spec: uppercase when the whole version is a
+placeholder (`X.Y.Z`, `release-X.Y`), lowercase next to a fixed number (`2.y`,
+`2.1.z`, `x.y.0`). Other tools' ranges keep their own syntax (npm `^1.2.x`).
 _Avoid_: `2.x`, `2.1.x`, `2.Y`, `release-x.y`
 
 ### Support tiers
