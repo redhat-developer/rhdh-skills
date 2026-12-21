@@ -37,6 +37,7 @@ and prints the path as `STATE_FILE=<path>` to stderr. The agent must:
    - Option 2: User resolves manually (abort)
 
 If user chooses Option 1:
+
 - Read each conflicting file (with conflict markers)
 - Understand both sides of the conflict using `git log` and `git show`
 - Generate intelligent resolution
@@ -47,6 +48,7 @@ If user chooses Option 1:
 - Re-run script with `--continue-from <state_file>`
 
 If user chooses Option 2:
+
 - Print manual resolution instructions and stop
 
 See `references/ai-conflict-resolution.md` for detailed resolution strategies.
@@ -71,6 +73,7 @@ See `references/ai-conflict-resolution.md` for detailed resolution strategies.
 ```
 
 **Examples:**
+
 ```bash
 # Full automation (default)
 /backport 1.10 3456
@@ -148,7 +151,7 @@ The skill picks the branch model from the release version. **2.1 is the cutoff.*
 
 - Removed from the prior-release workflow trigger in
   [#4854](https://github.com/redhat-developer/rhdh-plugins/pull/4854).
-- Do not use for 1.9 / 1.10 / 2.1+ backports. Use `release-1.x/{plugin}` or `release-x.y`.
+- Do not use for 1.9 / 1.10 / 2.1+ backports. Use `release-1.y/{plugin}` or `release-x.y`.
 - Not automated by this skill.
 
 ---
@@ -184,6 +187,7 @@ If the script exits with code 2, cherry-pick had conflicts:
 3. Ask user: resolve with AI or manually?
 
 **AI resolution:**
+
 ```bash
 # Read each conflicting file
 # Analyze conflict markers
@@ -195,6 +199,7 @@ python scripts/backport.py <release> <pr_source> --continue-from <state_file>
 ```
 
 **Manual resolution:**
+
 ```
 Print instructions and stop.
 ```

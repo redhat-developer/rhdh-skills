@@ -9,109 +9,138 @@ Base URL: `https://docs.redhat.com/en/documentation/red_hat_developer_hub/{versi
 ### Main Sections
 
 #### 1. **Discover**
+
 **Content Type:** Overview, introductory content
+
 - About Red Hat Developer Hub
 - What's New / Release Notes
 - Preview features
 
 **When to add here:**
+
 - High-level feature overviews
 - "What is..." explanations
 - Feature comparisons
 
 #### 2. **Get Started**
+
 **Content Type:** Initial setup and onboarding
+
 - Setting up your first RHDH instance
 - Navigating RHDH on your first day
 - Quick start guides
 
 **When to add here:**
+
 - First-time user experiences
 - Basic configuration for getting started
 - Introductory tutorials
 
 #### 3. **Install**
+
 **Content Type:** Installation procedures
+
 - Installing on OpenShift Container Platform
 - Installing on Kubernetes (AKS, EKS, GKE)
 - Air-gapped installations
 
 **When to add here:**
+
 - Platform-specific installation steps
 - Deployment architecture guidance
 - Infrastructure prerequisites
 
 #### 4. **Upgrade**
+
 **Content Type:** Upgrade procedures
+
 - Upgrading RHDH instances
 - Migration guides between versions
 
 **When to add here:**
+
 - Version upgrade procedures
 - Breaking change migrations
 - Compatibility matrices
 
 #### 5. **Configure**
+
 **Content Type:** Configuration and customization
+
 - Configuring RHDH
 - Customizing RHDH
 - TechDocs configuration
 
 **When to add here:**
+
 - Post-installation configuration
 - Feature enablement
 - Customization options
 - Theme and appearance changes
 
 #### 6. **Control Access**
+
 **Content Type:** Authentication and authorization
+
 - Authentication providers
 - RBAC configuration
 - Permission management
 
 **When to add here:**
+
 - Auth provider integration
 - Role-based access control
 - Security configuration
 
 #### 7. **Integrate**
+
 **Content Type:** External integrations
+
 - Git provider integration
 - CI/CD integration
 - Third-party tool connections
 
 **When to add here:**
+
 - External service connections
 - API integrations
 - OAuth/SSO setup
 
 #### 8. **Develop**
+
 **Content Type:** Developer workflows
+
 - Software development workflows
 - Template usage
 - TechDocs authoring
 
 **When to add here:**
+
 - Developer-facing features
 - Scaffolding templates
 - Documentation authoring
 - Development best practices
 
 #### 9. **Observability**
+
 **Content Type:** Monitoring and analytics
+
 - Adoption Insights
 - Audit logs
 - Monitoring and logging
 - Telemetry
 
 **When to add here:**
+
 - Metrics and analytics
 - Logging configuration
 - Audit tracking
 - Performance monitoring
 
 #### 10. **Extend**
+
 **Content Type:** Plugin and extension management
+
 - Orchestrator
 - Dynamic plugin development
 - Installing plugins
@@ -120,18 +149,22 @@ Base URL: `https://docs.redhat.com/en/documentation/red_hat_developer_hub/{versi
 - Plugin configuration
 
 **When to add here:**
+
 - Plugin installation guides
 - Plugin development
 - Extensions Catalog usage
 - Custom plugin creation
 
 #### 11. **Reference**
+
 **Content Type:** Technical specifications
+
 - Helm Chart configuration
 - API references
 - Configuration schemas
 
 **When to add here:**
+
 - Complete parameter lists
 - API documentation
 - Schema definitions
@@ -181,6 +214,7 @@ Base URL: `https://docs.redhat.com/en/documentation/red_hat_developer_hub/{versi
 ### Pattern 1: New Plugin Support
 
 **Files to update:**
+
 1. `Extend > Installing and viewing plugins` - Add installation instructions
 2. `Extend > Using dynamic plugins` - Add usage examples
 3. `Extend > Dynamic plugins reference` - Add reference entry
@@ -189,6 +223,7 @@ Base URL: `https://docs.redhat.com/en/documentation/red_hat_developer_hub/{versi
 ### Pattern 2: Configuration Change
 
 **Files to update:**
+
 1. `Configure > Configuring RHDH` - Update configuration guide
 2. `Reference > Helm Chart configuration` - Update parameter reference
 3. `Discover > What's New` - Note the change
@@ -196,6 +231,7 @@ Base URL: `https://docs.redhat.com/en/documentation/red_hat_developer_hub/{versi
 ### Pattern 3: Breaking Change
 
 **Files to update:**
+
 1. `Upgrade > Upgrading RHDH` - Add migration steps
 2. `Discover > What's New` - Highlight breaking change
 3. Affected feature docs - Update configuration examples
@@ -204,6 +240,7 @@ Base URL: `https://docs.redhat.com/en/documentation/red_hat_developer_hub/{versi
 ### Pattern 4: Integration Addition
 
 **Files to create/update:**
+
 1. Create new page under `Integrate > [Integration name]`
 2. Update `Integrate` section index
 3. Add to `Discover > What's New`
@@ -212,6 +249,7 @@ Base URL: `https://docs.redhat.com/en/documentation/red_hat_developer_hub/{versi
 ### Pattern 5: Feature Removal
 
 **Files to update:**
+
 1. `Discover > What's New` - Document removal
 2. `Upgrade > Upgrading RHDH` - Migration guidance
 3. Affected docs - Remove or mark as deprecated
@@ -251,8 +289,9 @@ extend/
 Format: `link:../section/page.adoc[Link text]`
 
 Example:
+
 ```asciidoc
-For installation instructions, see 
+For installation instructions, see
 link:../install/installing-openshift.adoc[Installing on OpenShift].
 ```
 
@@ -261,14 +300,16 @@ link:../install/installing-openshift.adoc[Installing on OpenShift].
 Format: `link:https://example.com[Link text]`
 
 Example:
+
 ```asciidoc
-See the link:https://backstage.io/docs/plugins/[Backstage plugin documentation] 
+See the link:https://backstage.io/docs/plugins/[Backstage plugin documentation]
 for upstream information.
 ```
 
 ### Version-Specific Links
 
 Always link to the same version of documentation:
+
 ```asciidoc
 // Good
 link:/documentation/red_hat_developer_hub/1.10/configure[Configuration Guide]
@@ -284,12 +325,14 @@ link:/documentation/red_hat_developer_hub/configure[Configuration Guide]
 ### When to Include Screenshots
 
 ✅ **Include screenshots for:**
+
 - New UI features
 - Complex workflows with multiple steps
 - Configuration UI changes
 - Visual elements (themes, layouts)
 
 ❌ **Don't screenshot:**
+
 - Simple command-line output
 - Code examples (use code blocks)
 - Generic UI elements unchanged from previous versions
@@ -375,8 +418,8 @@ Correlate RHDH versions with upstream Backstage versions:
 | RHDH Version | Backstage Version | Notes |
 |--------------|-------------------|-------|
 | 1.10 | 1.49.1 | Current stable |
-| 1.9 | 1.48.x | Previous |
-| 1.8 | 1.47.x | Previous |
+| 1.9 | 1.48.z | Previous |
+| 1.8 | 1.47.z | Previous |
 
 *Check release notes for exact version mappings*
 
