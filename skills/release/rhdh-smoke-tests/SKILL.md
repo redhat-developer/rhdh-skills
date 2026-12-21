@@ -41,13 +41,18 @@ This is not full QE, Prow e2e, local compose, or an operator-PR catalog test.
    tags (Quay chart `x.y-N-CI`, IIB, `quay.io/rhdh/plugin-catalog-index:x.y-N`
    index build — chart and index builds differ); `MODE=ga` when the target is a
    published release (`openshift-helm-charts/redhat-developer-hub`, OperatorHub
-   `redhat-operators`). Stop and ask when it is unclear.
+   `redhat-operators`). Stop and ask when it is unclear. `MODE=rc` also requires
+   the announced hub digest `HUB_DIGEST`, and takes `OPERATOR_DIGEST` and
+   `BUNDLE_DIGEST` when the announcement lists them: tags and the IIB move, so
+   only these digests prove the RC build was the one installed. Copy them from
+   the announcement (or `/rhdh-rc-verify` `smoke-inputs`); never from Quay.
 2. Catalog-index OCI check **first**, before any Helm install/upgrade or
    Operator CSV work. Load `workflows/catalog-index.md`. That agent gets
    `MODE`, `CATALOG_REPO`, `INDEX_TAG`, `TARGET_VER` and `INDEX_DIGEST` only (no
    cluster access). Wait until it finishes. A catalog fail does not skip
    Helm/Operator.
 3. Establish `oc` (login below). Derive `CLUSTER_ROUTER_BASE` before Helm.
+   Resolve `PREV_GA`, `NEXT_STREAM` and `NEXT_GA` (Resolve the chain versions).
 4. Follow `/mutation-gate` **once** for both cluster chains (login + Helm +
    Operator). Then launch two agents in the **same turn** (Helm and Operator).
    Do not wait for Helm to finish before launching Operator. Do not run both
@@ -63,8 +68,8 @@ This is not full QE, Prow e2e, local compose, or an operator-PR catalog test.
 | Helm chain | `workflows/helm.md` |
 | Operator chain | `workflows/operator.md` |
 | Guest fragment | `assets/app-config-guest.yaml` |
-| Helm Guest overlay (1.x) | `assets/helm-values-guest-1x.yaml` |
-| Helm Guest overlay (2.x) | `assets/helm-values-guest-2x.yaml` |
+| Helm Guest overlay (1.x) | `assets/helm-values-guest-1.y.yaml` |
+| Helm Guest overlay (2.x) | `assets/helm-values-guest-2.y.yaml` |
 | Console URL → router / API | `scripts/cluster_from_console.py` |
 
 `SKILL_DIR` is the directory that contains this `SKILL.md`. The catalog script
@@ -160,7 +165,9 @@ Two chain exceptions:
 
 Each cluster subagent gets absolute `SKILL_DIR`, the dedicated smoke `oc` login
 file from Shared setup (never the user's default or Konflux one), `MODE`, tags,
-namespace, and (Helm only) `CLUSTER_ROUTER_BASE` with the `ROUTER_KEY` /
+namespace, the resolved chain versions, the announced digests it asserts (Helm:
+`HUB_DIGEST`, `INDEX_DIGEST`; Operator: `HUB_DIGEST`, `OPERATOR_DIGEST`,
+`BUNDLE_DIGEST`), and (Helm only) `CLUSTER_ROUTER_BASE` with the `ROUTER_KEY` /
 `GUEST_VALUES` layout pair. A subagent shell does not inherit the parent's
 environment: each one runs the Shared setup `export` line for that file before
 its first `oc` or `helm` command. The catalog agent gets `MODE`, `CATALOG_REPO`,
@@ -183,8 +190,8 @@ STREAM=1.10
 STREAM_SLUG=${STREAM//./-}         # namespaces cannot contain dots
 TARGET_VER=1.10.NNN                # x.y.z under test
 PREV_GA=1.10.NNN                   # previous z of this stream; none for x.y.0
-NEXT_GA=            # e.g. 1.10.NNN when testing 1.9; omit when newest or new major
-NEXT_STREAM=        # e.g. 1.10 when testing 1.9; 2.1 when testing 1.10 (skipped)
+NEXT_STREAM=        # resolved below; empty when newest or the next is a new major
+NEXT_GA=            # resolved below; latest published GA of NEXT_STREAM
 NS_HELM=rhdh-${STREAM_SLUG}-helm
 NS_OP=rhdh-${STREAM_SLUG}-op
 CLUSTER_ROUTER_BASE=apps.example.cluster
@@ -201,6 +208,9 @@ else
   INDEX_TAG=registry.access.redhat.com/rhdh/plugin-catalog-index:${TARGET_VER}
 fi
 INDEX_DIGEST=sha256:…               # announced; compare with INDEX_TAG
+HUB_DIGEST=sha256:…                 # rc: announced hub (manifest list); required
+OPERATOR_DIGEST=sha256:…            # rc: announced operator; empty if not announced
+BUNDLE_DIGEST=sha256:…              # rc: announced operator-bundle; empty if not announced
 
 # Operator CSVs: workflows/operator.md approves exactly one per step
 PREV_CSV=rhdh-operator.v${PREV_GA}
@@ -210,12 +220,46 @@ NEXT_GA_CSV=${NEXT_GA:+rhdh-operator.v${NEXT_GA}}   # empty on the newest stream
 # Helm chart layout follows the stream major: 1.x backstage chart, 2.x new chart
 if [ "${TARGET_VER%%.*}" -ge 2 ]; then
   ROUTER_KEY=openshift.clusterRouterBase
-  GUEST_VALUES="${SKILL_DIR}/assets/helm-values-guest-2x.yaml"
+  GUEST_VALUES="${SKILL_DIR}/assets/helm-values-guest-2.y.yaml"
 else
   ROUTER_KEY=global.clusterRouterBase
-  GUEST_VALUES="${SKILL_DIR}/assets/helm-values-guest-1x.yaml"
+  GUEST_VALUES="${SKILL_DIR}/assets/helm-values-guest-1.y.yaml"
 fi
 ```
+
+## Resolve the chain versions
+
+After login, before the mutation gate. A caller such as `/rhdh-rc-verify`
+passes `PREV_GA` as `x.y.(z-1)` and leaves `NEXT_STREAM` / `NEXT_GA` empty:
+resolve and confirm them from the published chart repo and `redhat-operators`,
+never from memory.
+
+```bash
+helm repo add openshift-helm-charts https://charts.openshift.io/ 2>/dev/null || true
+helm repo update openshift-helm-charts
+PUBLISHED=$(helm search repo openshift-helm-charts/redhat-developer-hub --versions -o json \
+  | jq -r '.[] | select(.name == "openshift-helm-charts/redhat-developer-hub") | .version')
+MAJOR=${STREAM%%.*}
+CANDIDATE="${MAJOR}.$(( ${STREAM#*.} + 1 ))"
+NEXT_GA=$(grep -E "^${CANDIDATE//./\\.}\.[0-9]+$" <<< "${PUBLISHED}" | sort -V | tail -1)
+NEXT_STREAM=${NEXT_GA:+${CANDIDATE}}
+grep -qE "^$(( MAJOR + 1 ))\." <<< "${PUBLISHED}" && echo "a newer major is published"
+[ -z "${PREV_GA}" ] || grep -qx "${PREV_GA}" <<< "${PUBLISHED}" \
+  || echo "PREV_GA ${PREV_GA} is not a published chart" >&2
+
+oc get packagemanifests -n openshift-marketplace -l catalog=redhat-operators -o json \
+  | jq -r '.items[] | select(.metadata.name == "rhdh") | .status.channels[]
+           | "\(.name) head=\(.currentCSV) entries=\([.entries[]?.name] | join(","))"'
+```
+
+- `NEXT_GA` set: the Operator `fast-${NEXT_STREAM}` head must be
+  `rhdh-operator.v${NEXT_GA}`. The chart and the operator ship separately; if
+  they disagree, stop and ask.
+- `NEXT_GA` empty: higher-stream is `⚠️ skip`. The reason is
+  `1.x → 2.x not exercised` when a newer major is published, otherwise
+  `this stream is newest`.
+- `PREV_GA` must be a published chart and an entry of `fast-${STREAM}`;
+  otherwise stop and ask. Do not fall back to an older z on your own.
 
 ## Guest enablement
 
@@ -230,7 +274,7 @@ Operator: in the CR at creation (`workflows/operator.md`).
 (it pins GA image digests). Do not `oc create configmap` and do not use
 `extraAppConfig`.
 
-On 2.x, auth providers are dynamic plugins: `helm-values-guest-2x.yaml` also
+On 2.x, auth providers are dynamic plugins: `helm-values-guest-2.y.yaml` also
 enables `ref://backstage-plugin-auth-backend-module-guest-provider`. The
 app-config alone does not register Guest, so sign-in shows none and verify
 reports Guest missing.
@@ -265,7 +309,7 @@ one line (prefix `Helm:` or `Operator:`). Use real tags.
 
 - `Catalog: inspected N unique refs from plugin-catalog-index:1.10-NNN`
 - `Helm: deployed previous GA 1.10.NNN`
-- `Helm: deployed target 1.10.NNN (RC 1.10-NNN-CI)` or
+- `Helm: deployed target 1.10.NNN (RC 1.10-NNN-CI, hub sha256:65985a07)` or
   `Helm: deployed target 1.10.NNN (GA)`
 - `Helm: deployed higher-stream GA 1.10.NNN`
 - Same shapes with `Operator:` (CSV/channel when that is what was installed)
@@ -330,15 +374,32 @@ runs use `(GA)` in place of the RC tag. Row 1 names the real `${INDEX_TAG}` (the
 `(tag re-pushed; tested announced digest sha256:<first 12>)`. Failed: `❌ fail`
 and put the reason after the test name in column two.
 
+An RC target row reports whether the **announced** build ran, not whether
+something deployed:
+
+- `✅ pass` needs every digest the workflow asserts to match its announced value
+  (or an amd64 child of it): Helm hub and `CATALOG_INDEX_IMAGE`; Operator
+  source-IIB bundle, operator, and hub. Name the hub as `hub sha256:<first 8>`
+  inside the parentheses.
+- A deployed digest that differs is `❌ fail` (`hub sha256:<a> ≠ announced
+  sha256:<b>`): the chain installed another build, so the RC is unverified.
+- The source IIB carrying another `${TARGET_CSV}` bundle is
+  `⚠️ skip (IIB moved: bundle sha256:<a>, announced sha256:<b>)`: a respin or a
+  later build replaced the RC in the IIB. It is not a product failure; ask the
+  release owner whether a newer RC supersedes this one.
+- `OPERATOR_DIGEST` or `BUNDLE_DIGEST` not announced: the Operator target row is
+  at best `⚠️ unproven (operator digest not announced; hub matched)`, never
+  `✅ pass`.
+
 ```
 | Status     | Smoke Test |
 |:-----------|:-----------|
 | ✅ pass | Inspect catalog-index OCI refs quay.io/rhdh/plugin-catalog-index:1.10-NNN |
 | ✅ pass | Install Helm previous GA 1.10.NNN |
-| ✅ pass | Upgrade Helm target 1.10.NNN (RC 1.10-NNN-CI) |
+| ✅ pass | Upgrade Helm target 1.10.NNN (RC 1.10-NNN-CI, hub sha256:65985a07) |
 | ⚠️ skip | Upgrade Helm higher-stream (1.x → 2.x not exercised) |
 | ✅ pass | Install Operator previous GA 1.10.NNN |
-| ✅ pass | Upgrade Operator target 1.10.NNN (RC) |
+| ✅ pass | Upgrade Operator target 1.10.NNN (RC, hub sha256:65985a07) |
 | ⚠️ skip | Upgrade Operator higher-stream (1.x → 2.x not exercised) |
 ```
 

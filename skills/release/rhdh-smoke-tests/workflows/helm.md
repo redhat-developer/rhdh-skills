@@ -24,8 +24,8 @@ the only thing that selects between them:
 `${CLUSTER_ROUTER_BASE}` is the live ingress domain (not `apps.example.com`).
 Parent derived it before launching this agent. The chart layout for this stream
 gives `${ROUTER_KEY}` and `${GUEST_VALUES}` (SKILL.md "Shared setup"): 1.x
-`global.clusterRouterBase` + `assets/helm-values-guest-1x.yaml`, 2.x
-`openshift.clusterRouterBase` + `assets/helm-values-guest-2x.yaml`. Both layouts
+`global.clusterRouterBase` + `assets/helm-values-guest-1.y.yaml`, 2.x
+`openshift.clusterRouterBase` + `assets/helm-values-guest-2.y.yaml`. Both layouts
 are published as `redhat-developer-hub`; only the values differ.
 
 ```bash
@@ -136,9 +136,12 @@ oc -n "${NS}" rollout status deploy/redhat-developer-hub --timeout=15m
 oc -n "${NS}" rollout status statefulset/redhat-developer-hub-postgresql --timeout=15m
 ```
 
-Assert the target images before verify, in either mode: the `backstage-backend`
-image and the `install-dynamic-plugins` initContainer `CATALOG_INDEX_IMAGE` env
-must equal the announced hub and index digests (or their amd64 child digests).
+Assert the target images before verify. In `MODE=rc` the `backstage-backend`
+image must end in `@${HUB_DIGEST}` and the `install-dynamic-plugins`
+initContainer `CATALOG_INDEX_IMAGE` env in `@${INDEX_DIGEST}`, or in an amd64
+child of either. The CI chart pins both by digest, so a mismatch is `❌ fail`
+for the target row (another build was installed), not something to explain
+away. `MODE=ga` checks registries instead (below).
 
 Do not compare the chart tag against the announced
 `quay.io/rhdh/chart@sha256:…` digest: that artifact is the CI run's chart build
@@ -149,12 +152,24 @@ so it never equals the `x.y-N-CI` tag's chart digest. These two image assertions
 the RC build was installed.
 
 ```bash
-oc -n "${NS}" get deploy redhat-developer-hub -o json \
-  | jq -r '.spec.template.spec.containers[] | select(.name == "backstage-backend") | .image'
-oc -n "${NS}" get deploy redhat-developer-hub -o json \
+HUB_IMAGE=$(oc -n "${NS}" get deploy redhat-developer-hub -o json \
+  | jq -r '.spec.template.spec.containers[] | select(.name == "backstage-backend") | .image')
+INDEX_IMAGE=$(oc -n "${NS}" get deploy redhat-developer-hub -o json \
   | jq -r '.spec.template.spec.initContainers[] | select(.name == "install-dynamic-plugins")
-           | .env[]? | select(.name == "CATALOG_INDEX_IMAGE") | .value'
+           | .env[]? | select(.name == "CATALOG_INDEX_IMAGE") | .value')
+echo "hub ${HUB_IMAGE}"; echo "index ${INDEX_IMAGE}"
+if [ "${MODE}" = rc ]; then
+  # an announced manifest list, or one of its children, both count as a match
+  digests() { skopeo inspect --raw "docker://${1%@*}@${2}" | jq -r --arg d "${2}" '[$d] + [.manifests[]?.digest] | .[]'; }
+  digests "${HUB_IMAGE}" "${HUB_DIGEST}" | grep -qx "${HUB_IMAGE##*@}" \
+    || echo "FAIL hub ${HUB_IMAGE##*@} ≠ announced ${HUB_DIGEST}"
+  digests "${INDEX_IMAGE}" "${INDEX_DIGEST}" | grep -qx "${INDEX_IMAGE##*@}" \
+    || echo "FAIL index ${INDEX_IMAGE##*@} ≠ announced ${INDEX_DIGEST}"
+fi
 ```
+
+A `FAIL` line makes the target row `❌ fail` with that reason. The image ref
+must be digest-pinned (`…@sha256:`); a tag-only ref is a failure as well.
 
 `MODE=rc` may show Quay `*-CI` images. `MODE=ga` must show the published
 `registry.redhat.io/rhdh/…` hub, and the catalog index stays on
@@ -162,8 +177,9 @@ oc -n "${NS}" get deploy redhat-developer-hub -o json \
 `postgresql-18` and `lightspeed-stack-rhel9` images are expected on every step.
 
 Then verify, with the restart evidence (above). Live:
-`Helm: deployed target ${TARGET_VER} (RC ${TARGET_CHART})`, e.g.
-`(RC 1.10-253-CI)`, or `Helm: deployed target ${TARGET_VER} (GA)`.
+`Helm: deployed target ${TARGET_VER} (RC ${TARGET_CHART}, hub sha256:<first 8>)`,
+e.g. `(RC 2.1-258-CI, hub sha256:65985a07)`, or
+`Helm: deployed target ${TARGET_VER} (GA)`.
 
 ### 3. Higher-stream (older branch only)
 

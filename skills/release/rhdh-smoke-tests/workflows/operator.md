@@ -257,6 +257,30 @@ if [ "${MODE}" = rc ]; then
 fi
 ```
 
+In RC mode, check the source IIB before installing from it. The installer only
+takes the moving `-v ${STREAM}` tag, and a respun bundle keeps the CSV name
+`${TARGET_CSV}`, so the CSV name alone cannot tell the announced RC from a later
+build. The announced bundle digest is authoritative in the source IIB's FBC:
+
+```bash
+if [ "${MODE}" = rc ]; then
+  OCP_MINOR=$(oc version -o json | jq -r '.openshiftVersion' | cut -d. -f1,2)
+  IIB_BUNDLE=$(opm render "quay.io/rhdh/iib:${STREAM}-v${OCP_MINOR}-x86_64" \
+    | jq -r --arg csv "${TARGET_CSV}" 'select(.schema == "olm.bundle" and .name == $csv) | .image')
+  echo "source IIB bundle for ${TARGET_CSV}: ${IIB_BUNDLE:-none}"
+fi
+```
+
+- Ends in `@${BUNDLE_DIGEST}`: continue.
+- Another digest: the IIB moved past the announced RC (respin or later build).
+  Do not run the installer. Report the Operator target row
+  `⚠️ skip (IIB moved: bundle sha256:<a>, announced sha256:<b>)`, skip
+  higher-stream with it, keep step 1's real result, and ask the release owner
+  whether a newer RC supersedes this one.
+- Empty: the IIB has no `${TARGET_CSV}`. Stop and report it; do not install.
+- `BUNDLE_DIGEST` not announced: continue and record `IIB_BUNDLE`; the target
+  row can be at best `⚠️ unproven`.
+
 In RC mode, run the installer with `bash` (`./` exits 126 when the download is
 not executable) and `--install-plan-approval Manual`. That flag is accepted on
 every release branch (1.9, 1.10, 2.1); dropping it silently re-applies the
@@ -299,27 +323,27 @@ anything — report that as the reason; do not loosen the target.
 The IIB and bundle are internal-registry rebuilds
 (`image-registry.openshift-image-registry.svc:5000/rhdh/iib:…`, bundle tag = the
 announced bundle digest hex) — expected, not a failure: the rebuilt bundle has a
-different digest of its own. In RC mode, assert the announced digest where it is
-authoritative, the source IIB's FBC (`<ocp>` is the cluster minor, e.g. `v4.19`):
+different digest of its own, which is why the source IIB check above runs
+before the installer. GA mode has no IIB rebuild, so there is nothing to check.
+
+In RC mode, assert the images by digest: the operator Deployment image must end
+in `${OPERATOR_DIGEST}` and the Backstage `backstage-backend` image in
+`${HUB_DIGEST}`, or in an amd64 child of either. Refs may be rewritten
+(`registry.redhat.io` → `quay.io`) inside the rebuilt bundle, and the CSV
+`containerImage` annotation may be a tag, so compare only the digest; the
+operator Deployment is authoritative. A mismatch is `❌ fail` for the target row.
 
 ```bash
-opm render "quay.io/rhdh/iib:${STREAM}-v<ocp>-x86_64" \
-  | jq -r 'select(.schema=="olm.bundle" and .name=="'"${TARGET_CSV}"'") .image'
-```
-
-Its output must end in the announced `@sha256:` bundle digest. GA mode has no
-IIB rebuild, so there is nothing to check.
-
-Assert the images by digest: the operator Deployment image and the Backstage
-Deployment image must carry the announced `@sha256:` digests. Refs may be
-rewritten (`registry.redhat.io` → `quay.io`) inside the rebuilt bundle, and the
-CSV `containerImage` annotation may be a tag, so compare only the digest; the
-operator Deployment is authoritative.
-
-```bash
+# an announced manifest list, or one of its children, both count as a match
+digests() { skopeo inspect --raw "docker://${1%@*}@${2}" | jq -r --arg d "${2}" '[$d] + [.manifests[]?.digest] | .[]'; }
 oc -n "${SUB_NS}" get csv "${TARGET_CSV}" -o jsonpath='{.metadata.annotations.containerImage}{"\n"}'
-oc -n "${SUB_NS}" get deploy rhdh-operator -o json \
-  | jq -r '.spec.template.spec.containers[0].image | split("@")[-1]'
+OP_IMAGE=$(oc -n "${SUB_NS}" get deploy rhdh-operator -o json \
+  | jq -r '.spec.template.spec.containers[0].image')
+echo "operator ${OP_IMAGE}"
+if [ "${MODE}" = rc ] && [ -n "${OPERATOR_DIGEST}" ]; then
+  digests "${OP_IMAGE}" "${OPERATOR_DIGEST}" | grep -qx "${OP_IMAGE##*@}" \
+    || echo "FAIL operator ${OP_IMAGE##*@} ≠ announced ${OPERATOR_DIGEST}"
+fi
 # wait for the new operator's re-roll before reading the hub digest
 if [ -n "${GEN_BEFORE}" ]; then
   for _ in $(seq 1 60); do
@@ -333,10 +357,18 @@ if [ -n "${GEN_BEFORE}" ]; then
   fi
 fi
 oc -n "${NS}" rollout status "deploy/backstage-${CR}" --timeout=15m
-oc -n "${NS}" get deploy "backstage-${CR}" -o json \
-  | jq -r '.spec.template.spec.containers[] | select(.name == "backstage-backend")
-           | .image | split("@")[-1]'
+HUB_IMAGE=$(oc -n "${NS}" get deploy "backstage-${CR}" -o json \
+  | jq -r '.spec.template.spec.containers[] | select(.name == "backstage-backend") | .image')
+echo "hub ${HUB_IMAGE}"
+if [ "${MODE}" = rc ]; then
+  digests "${HUB_IMAGE}" "${HUB_DIGEST}" | grep -qx "${HUB_IMAGE##*@}" \
+    || echo "FAIL hub ${HUB_IMAGE##*@} ≠ announced ${HUB_DIGEST}"
+fi
 ```
+
+A `FAIL` line makes the target row `❌ fail` with that reason; a tag-only image
+ref fails as well. A matching hub with `OPERATOR_DIGEST` or `BUNDLE_DIGEST`
+unannounced is `⚠️ unproven`, not `✅ pass` (`SKILL.md` Completion).
 
 `operator_upgrade.py` fails fast if an InstallPlan referencing `${TARGET_CSV}`
 goes `Failed`. The new operator re-rolls the Backstage Deployment once, ~20 s
@@ -344,15 +376,15 @@ after it starts: the generation poll above is what proves it happened.
 `rollout status` alone returns instantly against the old generation and the
 digest read stays on the previous GA image. Then the restart evidence (above):
 generation +1.
-Live: `Operator: deployed target ${TARGET_VER} (RC)` in RC mode,
+Live: `Operator: deployed target ${TARGET_VER} (RC, hub sha256:<first 8>)` in RC mode,
 `Operator: deployed target ${TARGET_VER} (GA)` in GA mode.
 
 ## 3. Higher-stream (older branch only)
 
 Skip when this stream is already the newest. Skip when the next stream crosses a
 major (`1.x` → `2.x`): the PostgreSQL 18 default breaks an in-place upgrade. Skip
-when step 2 was skipped (not the channel head): there is no target to upgrade
-from. Live skip: `Operator: skipped higher-stream (this stream is newest)` or
+when step 2 was skipped (not the channel head, or the IIB moved): there is no
+target to upgrade from. Live skip: `Operator: skipped higher-stream (this stream is newest)` or
 `Operator: skipped higher-stream (1.x → 2.x not exercised)`.
 
 Repoint the Subscription from the IIB CatalogSource back to `redhat-operators`
