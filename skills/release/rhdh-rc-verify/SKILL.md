@@ -416,7 +416,11 @@ uv run scripts/rc_verify.py smoke-inputs --announcement /tmp/rc.json --format en
 
 It prints `MODE=rc`, `STREAM`, `TARGET_VER`, `TARGET_CHART` (`x.y-N-CI`; Quay
 carries no bare `x.y-N` chart tag), `CHART_REF`, `INDEX_TAG`, `INDEX_DIGEST`,
-`PREV_GA`, `NEXT_STREAM`, and `NEXT_GA`, plus notes. The index tag comes from the
+`HUB_DIGEST`, `OPERATOR_DIGEST`, `BUNDLE_DIGEST`, `PREV_GA`, `NEXT_STREAM`, and
+`NEXT_GA`, plus notes. The smoke asserts the deployed hub, catalog index,
+operator, and source-IIB bundle against these digests; an announcement without
+operator images leaves those two empty, and the Operator target row can then be
+`⚠️ unproven` at best. The index tag comes from the
 index's own announcement line, never from the chart build: 2.1.1 shipped chart
 `2.1-258` with index `2.1-134`. It needs an announced catalog index: a 1.9-style
 announcement that carries none is out of scope for `smoke-inputs`, so record the
@@ -429,10 +433,10 @@ smoke as out of scope instead of inventing an index.
   install breaks the 2.1 chain.
 - Invoke `/rhdh-smoke-tests` with those values plus `CATALOG_REPO` (an
   rhdh-plugin-catalog checkout; `/rhdh-context` resolves it) and the
-  `KUBECONFIG` or console URL. The catalog-index check must pull the index by
-  `INDEX_DIGEST`, and the chain by `CHART_REF` + `TARGET_CHART`: the tags may have
-  been re-pushed after the announcement, and only the announced digests still
-  name the candidate.
+  `KUBECONFIG` or console URL. The catalog-index check tests `INDEX_DIGEST` when
+  the tag was re-pushed, and the chain installs `CHART_REF` + `TARGET_CHART` and
+  the moving `-v x.y` IIB: only the announced digests name the candidate, so a
+  smoke pass means those digests were deployed, not just the tags.
 - `PREV_GA` is `x.y.(z-1)` for a z-stream, so the chain installs the previous GA
   first. It is empty for `x.y.0`, the first GA of a stream: install `TARGET_VER`
   fresh instead of inventing a predecessor.
@@ -440,7 +444,9 @@ smoke as out of scope instead of inventing an index.
   stream's latest GA itself, and only while it stays in the same major. There is
   no 1.x → 2.x step; do not add one.
 
-Report the smoke as its own row. Never infer it from the Prow results.
+Report the smoke as its own row. Never infer it from the Prow results. Carry
+its `⚠️ unproven` and `IIB moved` rows over as they are: neither verifies the
+candidate.
 
 ## Step 9 — Report
 

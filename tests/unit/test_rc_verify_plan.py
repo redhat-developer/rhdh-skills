@@ -748,6 +748,11 @@ def test_smoke_inputs_takes_the_index_tag_from_the_index_line():
     assert values["CHART_REF"] == "oci://quay.io/rhdh/chart"
     assert values["INDEX_TAG"] == "quay.io/rhdh/plugin-catalog-index:2.1-134"
     assert values["INDEX_DIGEST"] == INDEX_ANNOUNCED
+    assert values["HUB_DIGEST"] == HUB_DIGEST
+    # This announcement lists no operator images, so the smoke cannot pass that chain.
+    assert values["OPERATOR_DIGEST"] is None
+    assert values["BUNDLE_DIGEST"] is None
+    assert any("OPERATOR_DIGEST" in note for note in values["NOTES"])
     assert values["PREV_GA"] == "2.1.0"
     assert values["NEXT_STREAM"] is None
     assert values["NEXT_GA"] is None
@@ -762,6 +767,24 @@ def test_smoke_inputs_for_the_first_ga_of_a_stream_has_no_previous_ga():
     assert values["TARGET_VER"] == "2.1.0"
     assert values["PREV_GA"] is None
     assert len(values["NOTES"]) >= 2
+
+
+def test_smoke_inputs_passes_the_announced_operator_digests():
+    operator = "sha256:" + "d" * 64
+    bundle = "sha256:" + "e" * 64
+    announcement = RC.parse_announcement(
+        ANNOUNCEMENT_211.replace(
+            "./install.sh",
+            f"quay.io/rhdh/rhdh-rhel10-operator@{operator} (2.1-90)\n"
+            f"quay.io/rhdh/rhdh-operator-bundle@{bundle} (2.1-95)\n./install.sh",
+        )
+    )
+
+    values = RC.smoke_inputs(announcement)
+
+    assert values["OPERATOR_DIGEST"] == operator
+    assert values["BUNDLE_DIGEST"] == bundle
+    assert not any("OPERATOR_DIGEST" in note for note in values["NOTES"])
 
 
 def test_smoke_inputs_adds_the_ci_suffix_to_a_bare_chart_build():
@@ -785,6 +808,10 @@ def test_smoke_inputs_adds_the_ci_suffix_to_a_bare_chart_build():
             "repository", None
         ),
         lambda announcement: announcement.__setitem__("chart", None),
+        lambda announcement: announcement["components"]["hub"].__setitem__("digest", None),
+        lambda announcement: announcement["components"].__setitem__(
+            "operator", {"digest": "sha256:nothex"}
+        ),
     ],
 )
 def test_smoke_inputs_refuses_a_value_that_is_not_a_build(mutate):

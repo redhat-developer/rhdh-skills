@@ -1286,7 +1286,8 @@ def smoke_inputs(announcement: dict) -> dict:
         raise RcVerifyError(f"the announcement carries no usable version ({version!r})")
     major, minor, patch = (int(part) for part in match.groups())
     chart = announcement.get("chart") or {}
-    index = (announcement.get("components") or {}).get("catalog-index") or {}
+    components = announcement.get("components") or {}
+    index = components.get("catalog-index") or {}
 
     def checked(name: str, value: str | None, pattern: re.Pattern) -> str:
         if not value or not pattern.fullmatch(value):
@@ -1295,7 +1296,13 @@ def smoke_inputs(announcement: dict) -> dict:
             )
         return value
 
+    def optional_digest(component: str) -> str | None:
+        digest = (components.get(component) or {}).get("digest")
+        return None if digest is None else checked(f"{component} digest", digest, INDEX_DIGEST_RE)
+
     chart_build = checked("chart version", chart.get("version"), CHART_VERSION_RE)
+    operator_digest = optional_digest("operator")
+    bundle_digest = optional_digest("operator-bundle")
     if not index.get("registry") or not index.get("repository"):
         raise RcVerifyError("the announcement carries no usable catalog index repository")
     index_tag = (
@@ -1313,6 +1320,11 @@ def smoke_inputs(announcement: dict) -> dict:
             f"PREV_GA is empty because {version} is the first GA of its stream: "
             "install TARGET_VER fresh."
         )
+    if operator_digest is None or bundle_digest is None:
+        notes.append(
+            "OPERATOR_DIGEST or BUNDLE_DIGEST is empty because the announcement lists no "
+            "such image: the Operator target can be reported unproven, never passed."
+        )
     return {
         "MODE": "rc",
         "STREAM": f"{major}.{minor}",
@@ -1322,6 +1334,12 @@ def smoke_inputs(announcement: dict) -> dict:
         "CHART_REF": "oci://quay.io/rhdh/chart",
         "INDEX_TAG": index_tag,
         "INDEX_DIGEST": checked("catalog index digest", index.get("digest"), INDEX_DIGEST_RE),
+        # Tags and the IIB move; only these digests prove the RC build was installed.
+        "HUB_DIGEST": checked(
+            "hub digest", (components.get("hub") or {}).get("digest"), INDEX_DIGEST_RE
+        ),
+        "OPERATOR_DIGEST": operator_digest,
+        "BUNDLE_DIGEST": bundle_digest,
         "PREV_GA": f"{major}.{minor}.{patch - 1}" if patch else None,
         "NEXT_STREAM": None,
         "NEXT_GA": None,
