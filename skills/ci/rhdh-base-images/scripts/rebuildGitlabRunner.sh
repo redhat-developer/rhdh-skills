@@ -30,7 +30,7 @@ EXPIRES="150d"
 
 usage() {
   cat <<EOF
-Usage: $0 --rhdh /path/to/rhdh --catalog /path/to/rhdh-plugin-catalog -b main|release-2.y [OPTIONS]
+Usage: $0 --rhdh /path/to/rhdh --catalog /path/to/rhdh-plugin-catalog -b main|release-2.Y [OPTIONS]
 
 Both paths can be omitted when discoverable: RHDH_CHECKOUT / RHDH_PLUGIN_CATALOG_CHECKOUT
 env vars, running from inside an rhdh checkout, or a rhdh-plugin-catalog* sibling
@@ -44,7 +44,7 @@ Required:
   --rhdh PATH       rhdh checkout (holds build/containerfiles/gitlab-runner.Containerfile)
   --catalog PATH    rhdh-plugin-catalog checkout (build/containerfiles/builder.Containerfile
                     is used for version auto-detect; its .gitlab-ci.yml is re-pinned)
-  -b, --branch SEL  stream branch: main or release-2.y (both checkouts must
+  -b, --branch SEL  stream branch: main or release-2.Y (both checkouts must
                     have this branch checked out)
 
 Options:
@@ -125,7 +125,7 @@ if [[ -z "${CATALOG_CHECKOUT:-}" ]]; then
 fi
 
 [[ -n "$RHDH_CHECKOUT" ]] || { usage; die "--rhdh is required (or run from an rhdh checkout, or set RHDH_CHECKOUT)"; }
-[[ -n "$STREAM" ]] || { usage; die "-b main|release-2.y is required"; }
+[[ -n "$STREAM" ]] || { usage; die "-b main|release-2.Y is required"; }
 [[ -d "$RHDH_CHECKOUT/build/containerfiles" ]] || die "not an rhdh checkout: $RHDH_CHECKOUT"
 CONTAINERFILE="$RHDH_CHECKOUT/build/containerfiles/gitlab-runner.Containerfile"
 [[ -f "$CONTAINERFILE" ]] || die "missing $CONTAINERFILE"

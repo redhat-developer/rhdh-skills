@@ -5,10 +5,10 @@ Do not reimplement unpack or inspect in chat.
 
 `${CATALOG_REPO}` is an rhdh-plugin-catalog checkout that contains
 `build/scripts/checkIndexRefsPullable.sh`. Parent passes `${MODE}` (`rc`|`ga`),
-`${INDEX_TAG}` (RC: `quay.io/rhdh/plugin-catalog-index:<x.y-N>` — the index build
+`${INDEX_TAG}` (RC: `quay.io/rhdh/plugin-catalog-index:<X.Y-N>` — the index build
 from the announcement, not the chart tag; GA:
-`registry.access.redhat.com/rhdh/plugin-catalog-index:<x.y.z>`), `${TARGET_VER}`
-(`x.y.z`) and the announced `${INDEX_DIGEST}`. Do not invent the tag.
+`registry.access.redhat.com/rhdh/plugin-catalog-index:<X.Y.Z>`), `${TARGET_VER}`
+(`X.Y.Z`) and the announced `${INDEX_DIGEST}`. Do not invent the tag.
 
 ## Confirm the digest
 
@@ -22,11 +22,11 @@ skopeo inspect --override-arch amd64 --override-os linux \
 Both are **manifest-list** digests. `podman image inspect` prints the
 per-architecture child digest for the local platform, not this one, so a manual
 cross-check looks like a mismatch. The chart build and the index build differ. In
-RC mode never compare against the `x.y.z` tag — it appears only after the RC; in
+RC mode never compare against the `X.Y.Z` tag — it appears only after the RC; in
 GA mode `${INDEX_TAG}` is that tag and must match.
 
 - Same digest: continue.
-- Different and `MODE=ga`: `${INDEX_TAG}` is the published `x.y.z` tag and must
+- Different and `MODE=ga`: `${INDEX_TAG}` is the published `X.Y.Z` tag and must
   match. Stop.
 - Different and `MODE=rc`: the tag was re-pushed after the announcement
   (`2.1-134` was, about a day later). Check that the announced digest still

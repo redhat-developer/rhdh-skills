@@ -5,7 +5,7 @@ description: >-
   plugin-catalog-index OCI refs first, then Helm and Operator in parallel (one
   namespace each): install the previous GA, upgrade to the target version, then
   the next stream's latest GA if not newest (never 1.y → 2.y). Mode picks
-  targets: RC = Quay CI chart x.y-N-CI; GA = published chart, OperatorHub
+  targets: RC = Quay CI chart X.Y-N-CI; GA = published chart, OperatorHub
   redhat-operators. Helm values follow the stream major (1.y
   global.clusterRouterBase + upstream.backstage.appConfig, 2.y
   openshift.clusterRouterBase + root appConfig). Enables Guest via Helm appConfig
@@ -36,9 +36,9 @@ This is not full QE, Prow e2e, local compose, or an operator-PR catalog test.
 
 1. Collect inputs and pick `MODE`. Stop if an input is missing — do not invent CI
    tags. Require `CATALOG_REPO` (rhdh-plugin-catalog checkout with
-   `build/scripts/checkIndexRefsPullable.sh`), `TARGET_VER` (release tag `x.y.z`
+   `build/scripts/checkIndexRefsPullable.sh`), `TARGET_VER` (release tag `X.Y.Z`
    under test) and the announced `INDEX_DIGEST`. `MODE=rc` when the user gives CI
-   tags (Quay chart `x.y-N-CI`, IIB, `quay.io/rhdh/plugin-catalog-index:x.y-N`
+   tags (Quay chart `X.Y-N-CI`, IIB, `quay.io/rhdh/plugin-catalog-index:X.Y-N`
    index build — chart and index builds differ); `MODE=ga` when the target is a
    published release (`openshift-helm-charts/redhat-developer-hub`, OperatorHub
    `redhat-operators`). Stop and ask when it is unclear. `MODE=rc` also requires
@@ -188,7 +188,7 @@ oc whoami
 MODE=rc             # rc: CI tags given; ga: published release
 STREAM=1.10
 STREAM_SLUG=${STREAM//./-}         # namespaces cannot contain dots
-TARGET_VER=1.10.NNN                # x.y.z under test
+TARGET_VER=1.10.NNN                # X.Y.Z under test
 PREV_GA=1.10.NNN                   # previous z of this stream; none for x.y.0
 NEXT_STREAM=        # resolved below; empty when newest or the next is a new major
 NEXT_GA=            # resolved below; latest published GA of NEXT_STREAM
@@ -230,7 +230,7 @@ fi
 ## Resolve the chain versions
 
 After login, before the mutation gate. A caller such as `/rhdh-rc-verify`
-passes `PREV_GA` as `x.y.(z-1)` and leaves `NEXT_STREAM` / `NEXT_GA` empty:
+passes `PREV_GA` as `X.Y.(Z-1)` and leaves `NEXT_STREAM` / `NEXT_GA` empty:
 resolve and confirm them from the published chart repo and `redhat-operators`,
 never from memory.
 
@@ -335,7 +335,7 @@ Failure: same sentence, then `FAILED` and the reason. Skip:
   (`quay.io/rhdh/chart:2.1-258-CI`; `2.1-258` does not exist), and the chart and
   index build numbers differ (chart `2.1-258-CI`, index `2.1-134`).
 - The announced `quay.io/rhdh/chart@sha256:…` digest is the CI run's chart build
-  image index, not a Helm chart, so it never matches the `x.y-N-CI` tag's chart
+  image index, not a Helm chart, so it never matches the `X.Y-N-CI` tag's chart
   digest. Do not compare them; the step-2 hub and `CATALOG_INDEX_IMAGE`
   assertions prove the RC build was installed.
 - A catalog-index tag can be re-pushed after the announcement; test the

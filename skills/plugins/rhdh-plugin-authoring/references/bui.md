@@ -1,6 +1,6 @@
 # Backstage UI (BUI) Reference
 
-> Last verified: July 2026 against `@backstage/ui` in Backstage 1.45.z / RHDH 1.9.
+> Last verified: July 2026 against `@backstage/ui` in Backstage 1.45.x / RHDH 1.9.
 > Always check `node_modules/@backstage/ui/dist/index.d.ts` for actual prop types.
 
 Setup: `yarn add @backstage/ui @remixicon/react` and add `import '@backstage/ui/css/styles.css'` to `src/index.ts`.

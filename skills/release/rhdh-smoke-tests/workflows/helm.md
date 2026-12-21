@@ -15,7 +15,7 @@ The same chain runs for a published target (GA) and a candidate (RC). `MODE` is
 the only thing that selects between them:
 
 - `MODE=rc`: `TARGET_CHART` is the Quay CI chart tag **with** `-CI`
-  (`x.y-N-CI`, e.g. `2.1-258-CI`; `2.1-258` does not exist), `CHART_REF` is
+  (`X.Y-N-CI`, e.g. `2.1-258-CI`; `2.1-258` does not exist), `CHART_REF` is
   `oci://quay.io/rhdh/chart`.
 - `MODE=ga`: `TARGET_CHART` equals `TARGET_VER` (the published chart version is
   the RHDH version), `CHART_REF` is
@@ -147,7 +147,7 @@ Do not compare the chart tag against the announced
 `quay.io/rhdh/chart@sha256:…` digest: that artifact is the CI run's chart build
 image index, not a Helm chart (`helm show chart` on it fails with
 `could not load config with mediatype application/vnd.cncf.helm.config.v1+json`),
-so it never equals the `x.y-N-CI` tag's chart digest. These two image assertions
+so it never equals the `X.Y-N-CI` tag's chart digest. These two image assertions
 — hub and `CATALOG_INDEX_IMAGE`, read from the chart defaults — are what prove
 the RC build was installed.
 

@@ -82,7 +82,7 @@ skill.
 |--------------------------|--------------------------|
 | `rhdh-1.9-rhel-9` | `release-1.9` |
 | `rhdh-1.10-rhel-9` | `release-1.10` |
-| `release-2.y` | `release-2.y` |
+| `release-2.Y` | `release-2.Y` |
 | `main` (2.1+) | `main` |
 | other `rhdh-<ver>-rhel-<N>` | `release-<ver>` when that GitHub branch exists |
 
@@ -152,7 +152,7 @@ writes. Follow `/mutation-gate`.
 - When this skill opens a PR or MR, end the title with the target branch in
   brackets, for example `chore: update Konflux Tekton tasks [release-2.1]`.
   Include `[main]` on `main`. `/rhdh-pr-mr` appends that suffix when it is missing.
-- Always include <https://github.com/redhat-developer/rhdh-skills/tree/main/skills/ci/rhdh-konflux-tasks> in the body.
+- Always include https://github.com/redhat-developer/rhdh-skills/tree/main/skills/ci/rhdh-konflux-tasks in the body.
   Before opening, ask which Jira key to cite. If the user gives a key, add
   `https://redhat.atlassian.net/browse/<KEY>` and pass `--issue`. If they omit
   it or say "no jira", omit the Jira line and do not pass `--issue`. Do not

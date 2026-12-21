@@ -114,7 +114,7 @@ gh release list -R <owner>/<repo> --limit 5
 
 - License is incompatible (GPL/LGPL/proprietary)
 - Repo appears abandoned with no alternative
-- Major Backstage version gap (e.g., 1.y vs 2.y) with no upgrade path
+- Major Backstage version gap (e.g., 1.x vs 2.x) with no upgrade path
 - Plugin has known critical security issues
 
 **When to escalate:**

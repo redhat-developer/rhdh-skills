@@ -114,8 +114,8 @@ Each rule below lives here exactly once; the workflows carry the procedure, and
 markers).
 
 - Accepted branch selectors are `main` or `release-*`; map them to the documented
-  GitLab scripts branch in `references/repos.md` (catalog: `release-1.y` →
-  `rhdh-1.y-rhel-9`, `release-2.y` → `release-2.y`, `main` → `main`).
+  GitLab scripts branch in `references/repos.md` (catalog: `release-1.Y` →
+  `rhdh-1.Y-rhel-9`, `release-2.Y` → `release-2.Y`, `main` → `main`).
 - Keep base-image UBI minors aligned with RPM repository URLs.
 - **OpenShift 4.y cap** — one rule, three surfaces: before regenerating
   `rpms.lock.yaml`, bump the OpenShift clients `N-el9-beta` `baseurl` values and
@@ -124,7 +124,7 @@ markers).
   in `builder.Containerfile` — to the latest **released** 4.y stream that still
   exists on mirror.openshift.com. Released 4.y names come from the product life
   cycle API linked from
-  <https://access.redhat.com/support/policy/updates/openshift#dates>. Never move
+  https://access.redhat.com/support/policy/updates/openshift#dates. Never move
   to an unreleased directory such as `4.23-el9-beta` or `5.1-el9-beta` — those
   RPMs are signed with a key UBI 9 microdnf cannot verify, and a vanished
   directory is a hermeto FetchError on `openshift-clients`. If the life cycle

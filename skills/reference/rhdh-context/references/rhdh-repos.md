@@ -15,7 +15,7 @@ Reference of all RHDH-related repositories, what each one is used for, and how t
   - **Dynamic plugin wrappers:** `dynamic-plugins/wrappers/` contains ~48 thin wrapper packages. Frontend wrappers use `--in-place` (produce `dist-scalprum/`), backend wrappers use `--embed-package` (self-contained `dist-dynamic/`). This is a **separate Yarn workspace** with its own `yarn.lock`.
   - **Layered config:** `app-config.yaml` (base dev) -> `app-config.dynamic-plugins.yaml` (frontend plugin UI integration: mount points, routes, menu items, icons, route bindings) -> `app-config.production.yaml` (production overlay). `dynamic-plugins.default.yaml` is **generated** (do not edit manually) from `default.packages.yaml`.
   - **Service override mechanism:** Each default service factory in `packages/backend/src/defaultServiceFactories.ts` can be disabled via `ENABLE_{SERVICE_ID}_OVERRIDE=true` env var to let a dynamic plugin provide its own.
-  - **Branching:** `main` for active development; `release-1.y` for maintained releases; `dependencies/backstage-latest` for tracking upstream.
+  - **Branching:** `main` for active development; `release-1.x` for maintained releases; `dependencies/backstage-latest` for tracking upstream.
 - **Key paths:** `packages/app/` (frontend), `packages/backend/` (backend), `plugins/` (internal `@internal/*` plugins), `dynamic-plugins/wrappers/` (wrapper packages), `app-config.dynamic-plugins.yaml` (UI integration config), `default.packages.yaml` (master plugin manifest), `backstage.json` (upstream version tracking), `build/containerfiles/Containerfile` (main app image base)
 
 ### rhdh-downstream
@@ -35,8 +35,8 @@ Reference of all RHDH-related repositories, what each one is used for, and how t
   - **`plugin package`:** Packages exported plugins as OCI container images or directories. Discovers plugins in monorepos, runs export, stages into temp dir, builds `FROM scratch` container with `io.backstage.dynamic-packages` annotation, or copies to `--export-to` directory.
   - **Embedded packages:** `--embed-package` bundles related packages into `dist-dynamic/embedded/`. Auto-detects `-common` and `-node` siblings. Versions suffixed with `+embedded`.
   - **Shared packages:** All `@backstage/*` packages are shared by default (moved to `peerDependencies`). Customizable via `--shared-package` with support for `!` exclusion and `/regex/` patterns.
-  - **Versioning:** Major.minor synced with RHDH releases (CLI 1.8.z works with RHDH 1.8.z). Patch incremented independently.
-  - **Branching:** `main` for active development; `release-1.y` for maintenance.
+  - **Versioning:** Major.minor synced with RHDH releases (CLI 1.8.x works with RHDH 1.8.z). Patch incremented independently.
+  - **Branching:** `main` for active development; `release-1.x` for maintenance.
 - **Key paths:** `src/commands/export-dynamic-plugin/` (export logic), `src/commands/package-dynamic-plugins/` (packaging), `src/lib/bundler/scalprumConfig.ts` (webpack config), `src/lib/schema/collect.ts` (config schema), `bin/rhdh-cli` (entry point)
 
 ### rhdh-local
@@ -50,7 +50,7 @@ Reference of all RHDH-related repositories, what each one is used for, and how t
   - **Four plugin sources:** (1) Local directory via `local-plugins/`, (2) OCI image via `oci://`, (3) tarball URL, (4) pre-bundled in RHDH image (`./dynamic-plugins/dist/`).
   - **Frontend hot-reload:** Use `compose-dynamic-plugins-root.yaml` override to bind-mount `./dynamic-plugins-root` as host directory, then run `npx @red-hat-developer-hub/cli plugin export --dev --dynamic-plugins-root <path>`. Re-export and refresh browser — no container restart needed.
   - **In-memory SQLite by default.** PostgreSQL can be opted into by uncommenting sections in `compose.yaml`.
-  - **Branching:** `main` for active development; `release-1.y` for maintained releases.
+  - **Branching:** `main` for active development; `release-1.x` for maintained releases.
 - **Key paths:** `compose.yaml` (main compose), `configs/app-config/` (app configuration), `configs/dynamic-plugins/` (plugin configuration), `local-plugins/` (local plugin binaries), `docs/` (built-in TechDocs)
 
 ### rhdh-operator
@@ -65,7 +65,7 @@ Reference of all RHDH-related repositories, what each one is used for, and how t
   - **PostgreSQL provisioning:** When `enableLocalDb: true` (default), creates a Secret (random password), StatefulSet (PostgreSQL 15, 1Gi PVC), and Service. Secret is immutable after creation.
   - **Platform detection:** Auto-detects OpenShift/EKS/AKS/GKE/vanilla K8s at startup. OpenShift gets Route + ClusterIP; K8s gets NodePort + fsGroup. Platform overrides use `.k8s` file suffix.
   - **Profiles:** `rhdh` (primary, default), `backstage.io` (community), `external` (no default config). Most `make` commands accept `PROFILE=`.
-  - **Branching:** `main` for active development; `release-1.y` for maintained releases.
+  - **Branching:** `main` for active development; `release-1.x` for maintained releases.
 - **Key paths:** `api/v1alpha5/backstage_types.go` (CRD types), `internal/controller/` (reconciler), `pkg/model/` (runtime object model), `config/profile/rhdh/default-config/` (default manifests), `examples/rhdh-cr.yaml` (comprehensive example CR), `Dockerfile` (operator image base), `.rhdh/docker/Dockerfile`
 
 ### rhdh-chart
@@ -78,7 +78,7 @@ Reference of all RHDH-related repositories, what each one is used for, and how t
   - **Dynamic plugins via Helm:** `global.dynamic.includes` (default: `dynamic-plugins.default.yaml`) + `global.dynamic.plugins` (user additions). Init container `install-dynamic-plugins` installs into 5Gi ephemeral PVC. Supports OCI plugins, npm tarballs, and pre-bundled plugins.
   - **Route vs Ingress:** OpenShift Route enabled by default (`route.enabled: true`) with edge TLS. For vanilla K8s, set `route.enabled: false` + `upstream.ingress.enabled: true`.
   - **Backend auth:** `global.auth.backend.enabled: true` (default) auto-generates a secret for service-to-service auth.
-  - **Branching:** `main` for active development; `release-1.y` for maintained releases; `gh-pages` for published chart index.
+  - **Branching:** `main` for active development; `release-1.x` for maintained releases; `gh-pages` for published chart index.
 - **Key paths:** `charts/backstage/` (primary chart), `charts/backstage/values.yaml` (main values), `charts/backstage/templates/` (custom templates)
 
 ### rhdh-test-instance
@@ -170,7 +170,7 @@ Reference of all RHDH-related repositories, what each one is used for, and how t
   - **Catalog index:** `catalog-index/index.json` is the master catalog of all plugins. Generated by `build/scripts/generateCatalogIndex.py`.
   - **Konflux pipelines:** 114 Tekton PipelineRun definitions in `.tekton/`. Each plugin has a dedicated pipeline triggered by changes to its workspace directory.
   - **Upstream sync:** `build/ci/sync-midstream.sh` syncs overlays from `rhdh-plugin-export-overlays` into `overlay-repo/`, updates `plugin_builds/` metadata, and regenerates the catalog index.
-  - **Branching:** `main` for active development; `rhdh-*-rhel-9` for 1.y release midstream; `release-2.y` for 2.y.
+  - **Branching:** `main` for active development; `rhdh-*-rhel-9` for 1.Y release midstream; `release-2.Y` for 2.Y.
 - **Key paths:** `workspaces/` (plugin source), `plugin_builds/` (build metadata), `catalog-index/` (catalog index and default configs), `.tekton/` (Konflux pipelines), `build/scripts/` (build automation scripts)
 
 ### rhdh-plugins
@@ -226,7 +226,7 @@ Reference of all RHDH-related repositories, what each one is used for, and how t
   - **New backend system (current standard):** `createBackendPlugin()`, `createBackendModule()`, `createServiceRef()`, `createExtensionPoint()` from `@backstage/backend-plugin-api`. Services are dependency-injected via `coreServices`.
   - **Plugin package sets:** A feature like "catalog" spans multiple packages: `-backend` (backend plugin), `-node` (extension points/shared backend types), `-react` (shared React hooks/components), `-common` (isomorphic shared code), `-backend-module-*` (backend modules).
   - **Software Catalog:** Central entity registry. Entity lifecycle: Ingestion (entity providers) -> Processing (processors validate/enrich/emit relations) -> Stitching (assemble final entity). Entity kinds: Component, API, Resource, System, Domain, User, Group, Location, Template.
-  - **Release cadence:** Monthly minor releases (`v1.y.0`), patch releases as needed. Individual packages have their own semver; `@backstage/release-manifests` maps package versions to Backstage releases.
+  - **Release cadence:** Monthly minor releases (`v1.X.0`), patch releases as needed. Individual packages have their own semver; `@backstage/release-manifests` maps package versions to Backstage releases.
   - **Branching:** `master` (not `main`) is the default branch. No long-lived release branches — releases are tags from `master`.
 - **Key paths:** `packages/` (core framework packages), `plugins/` (~155 plugin packages), `docs/` (documentation)
 
