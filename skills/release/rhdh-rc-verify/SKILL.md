@@ -148,7 +148,7 @@ announced catalog index. Keep the JSON: Step 5 checks every trigger against it.
 | `state` | What it means | What to do |
 |---|---|---|
 | `match` | the tag resolves to the announced digest | continue |
-| `tag-moved` | the tag resolves elsewhere but the announced digest still exists | warning: say which build is on the tag now, and keep going — the chart's own values decide what a Helm run tests |
+| `tag-moved` | the tag resolves elsewhere but the announced digest still exists | warning: say which build is on the tag now, and keep going — the chart's own values decide what a Helm run tests, and triggers pin the catalog index by digest |
 | `mismatch` | the tag moved and the announced digest is gone | stop; ask the release owner whether the announcement was superseded |
 | `missing` | the tag does not exist, but the announced digest does or Quay has a record of the tag carrying another build | stop; the announcement names the wrong tag; ask the release owner |
 | `pruned` | the tag and the announced digest are both gone, and Quay either has no history for the tag or its history includes the announced digest | stop; Quay garbage-collected the build and this RC cannot be verified any more — ask for a respin |
@@ -156,8 +156,14 @@ announced catalog index. Keep the JSON: Step 5 checks every trigger against it.
 
 A `pruned` build is neither a pass nor a re-run: nothing in the registry proves
 the candidate any more, so only a new build can be verified. A `tag-moved` build
-still exists under its announced digest, so a scan and the smoke can pin it, but
-a trigger that takes a tag cannot — see Steps 5 and 6.
+still exists under its announced digest, so a scan, the smoke, and a catalog
+index override can pin it; a hub trigger, which takes a tag, cannot — see Steps 5
+and 6.
+
+`problems` holds the findings. `notes` holds what looks odd but is the normal
+shape, such as a chart tag proven to be the announced build. `not_checked` lists
+the images preflight never resolves — the Red Hat registry images need a login.
+Report them as unchecked, never as verified.
 
 `chart.pins_announced_index` is the one that bites. A chart that pins a stale
 index means every Helm nightly tests a different plugin set than the RC promises,
@@ -177,14 +183,19 @@ tag already resolves to the announced digest (`match`); see Step 5.
 ## Step 4 — Scan the nightly coverage
 
 ```bash
-uv run scripts/rc_verify.py scan --announcement /tmp/rc.json \
-  --since 2026-12-16T00:00:00Z > /tmp/scan.json
+uv run scripts/rc_verify.py scan --announcement /tmp/rc.json > /tmp/scan.json
 ```
 
-`--since` defaults to four days back; pass an ISO 8601 time to widen or narrow
-the window (the RC announcement date is the useful choice). `--repo rhdh|overlays|both`
-narrows the scan, `--max-runs` bounds the runs read per job, and
-`--format table` prints the coverage table instead of JSON.
+Leave `--since` out. The window then opens six hours before the earliest Quay
+push of the announced hub, catalog index, and chart builds. Nightlies pick a
+build up from the floating stream tag as soon as it is pushed, often a day
+before the announcement, so the announcement date misses the runs that tested
+the RC. The JSON records `pushed`, `since`, and `since_source` (`push-time`,
+`flag`, or `default` — four days back when Quay has no push record). Pass
+`--since` only to override that. `--repo rhdh|overlays|both` narrows the scan,
+and `--max-runs` bounds the runs read per job: the newest run plus the oldest
+ones in the window, where the RC runs are. `--format table` prints the coverage
+table instead of JSON.
 
 The scan reads, per configured job on the branch: the Prow job history, the
 run's `prowjob.json` for Gangway overrides, and the step build log from the
@@ -204,12 +215,16 @@ public results bucket. It then classifies each component.
 required component is `partial` no matter how old or new the parts it did prove.
 
 The job verdict is the best run in the window, so one good RC run covers a job
-that later moved on. A run still in flight is reported separately and never
-counts as coverage.
+that later moved on. Within one verdict, the run that proved more RC components
+wins, then a passing run, then the newest. A run still in flight is reported
+separately and never counts as coverage.
 
 Read the evidence, not just the icon:
 
 - `hub=rc(65985a07)` — the manifest-list digest matched, or one of its children did.
+- `hub=newer(...)` — the digest belongs to a later build. The build number comes
+  from Quay's tag history, including a build tag that was later re-pointed to a
+  respin.
 - `catalog-index=rc(2.1@tag-history)` — the job logged only the floating `2.1`
   tag, and Quay's tag history says that tag pointed at the RC index when the log
   line was written. A floating tag is resolved this way; the `@tag-history`
@@ -268,30 +283,50 @@ candidate:
 
 ```text
 rhdh:     --job <full name> --image-repo rhdh/rhdh-hub-rhel10 --tag 2.1-169 \
-          --catalog-index-image quay.io/rhdh/plugin-catalog-index:2.1-134 \
+          --catalog-index-image quay.io/rhdh/plugin-catalog-index@sha256:b343... \
           --chart-version 2.1-258-CI
-overlays: --job <full name> --catalog-index-image quay.io/rhdh/plugin-catalog-index:2.1-134
+overlays: --job <full name> --catalog-index-image quay.io/rhdh/plugin-catalog-index@sha256:b343...
 ```
 
-A trigger is only as good as the tags it pins. For every gap the plan checks the
-tags that job's overrides actually take — a rhdh Helm job pins the hub tag, the
-catalog index, and the chart version; a rhdh Operator job pins the hub and the
-index but not the chart; an overlay job takes only the index — against the
-preflight report. If a pinned tag is not `match`, `trigger.blocked` is `true` and
-`blocked_reason` names the tag, the digest it resolves to now, and the announced
-digest: **a run would test a different build**. An `unknown` pin blocks too, with
-a reason that the tag could not be verified: re-run preflight instead of reading
-it as a moved build. Never run a blocked command. The single exception is the
-chart, and preflight decides it: the announced chart
-digest is the pipeline's build image, so the trigger is allowed when
-`chart.same_build` is `child` or `unmoved-build-tag` — the tag was never
-re-pointed and carries the announced version. It is blocked when the tag was
-re-pointed, the version annotation disagrees, or the tag history could not be
-read. Without `--preflight` every trigger carries an `unchecked` warning instead.
+The catalog index is always pinned by its announced digest, so a re-pushed index
+tag cannot send the run at another build. rhdh CI splits the override on its
+last `:` and the chart renders `repository@sha256` plus the hex back into the
+same reference, which is how the disconnected jobs already pin it. The Operator
+path and the overlay harness take the string as-is. Re-scan after the run and
+confirm the log shows the announced index digest; if it does not, report that
+the override did not take instead of counting the run.
+
+A trigger is only as good as what it pins. For every gap the plan checks the
+pins that job's overrides actually take against the preflight report. A rhdh
+Helm job pins the hub tag, the index digest, and the chart version. A rhdh
+Operator job pins the hub and the index but not the chart. An overlay job takes
+only the index.
+
+- **Hub tag.** If it is not `match`, `trigger.blocked` is `true` and
+  `blocked_reason` names the tag, the digest it resolves to now, and the
+  announced digest: **a run would test a different build**.
+- **Index digest.** It blocks only when preflight cannot show that the announced
+  digest still exists (`mismatch`, `missing`, `pruned`).
+- **Unknown pin.** An `unknown` pin blocks too, with a reason that the pin could
+  not be verified: re-run preflight instead of reading it as a moved build.
+- **Chart.** Preflight decides. The announced chart digest is the pipeline's
+  build image, so the trigger is allowed when `chart.same_build` is `child` or
+  `unmoved-build-tag` — the tag was never re-pointed and carries the announced
+  version. It is blocked when the tag was re-pointed, the version annotation
+  disagrees, or the tag history could not be read.
+
+Never run a blocked command. Without `--preflight` every trigger carries an
+`unchecked` warning instead.
+
+`open` lists every reason `ok` is false — each gap with its reason, each blocked
+trigger, each problem — keyed `rhdh/<job>` or `overlays/<job>`. A
+`partial-only` reason names the components that were not proven, such as
+`chart=older` or `operator=no evidence`.
 
 Operator jobs cannot be pinned to the RC operator build: they install the newest
-`-v X.Y` IIB and the image override only pins the hub. Say that when you report
-an operator gap instead of implying the run will exercise the announced operator.
+`-v X.Y` IIB, and the overrides pin only the hub and the catalog index. Say that
+when you report an operator gap instead of implying the run will exercise the
+announced operator.
 
 `partial-only` is not a pass. Ask the user whether the unverified component is
 acceptable before counting that job as covered. The plan also fails closed: a
@@ -308,16 +343,33 @@ uv run scripts/rc_verify.py triage --announcement /tmp/rc.json --scan /tmp/scan.
 Every job whose latest in-window run is not `SUCCESS`, or whose best run failed,
 gets a row. A job whose latest run and best run both succeeded is not selected:
 the scan already counts it as covered. `--history` sets how many runs behind the
-window are read (default 10). Each row carries the run, its `stage` and
-`stage_reason`, `failed_tests` (title, file, project, first failure line, `runs`,
-`recurring`), `flaky_tests`, the streak (`consecutive_failures`, `failing_since`,
-`last_success`, `failures_in_history`), `started_with_rc`, `jira`, `hint`, and
-`reason`.
+window are read (default 10).
+
+The row is about the run that used the RC — one that proved at least one RC
+component. When the latest run failed without using the RC but an earlier RC
+run failed too, the row triages the RC run. The latest run's stage goes under
+`latest`, and the table prints it as a note under the table.
+
+Each row carries:
+
+- the run, its `stage` and `stage_reason`, and `latest`;
+- `failed_tests` (title, file, project, first failure line, `runs`, `recurring`)
+  and `flaky_tests`;
+- the streak: `consecutive_failures`, `failing_since`, `last_success`,
+  `failures_in_history`, `capped`, `causes`;
+- `started_with_rc`, `jira`, `hint`, and `reason`.
+
+`capped` means the history window filled without a pass: the streak is at least
+that long (`≥` in the table) and began at or before `failing_since`. `causes`
+counts how many of the inspected failures had a failing test at all. A streak of
+mixed causes is not one recurring bug.
 
 `started_with_rc` is `true` only when the streak began with the first run that
 used the RC, and `false` only when it predates it. A streak that began *after*
 the RC first ran — the RC ran, then the job broke later — is `null` with
-`rc_onset: after-rc`, and the table says `after` rather than `no`.
+`rc_onset: after-rc`, and the table says `after` rather than `no`. A job whose
+logs prove no build at all is compared with the scan's earliest Quay push time:
+a streak older than the build is `before-rc`.
 
 `stage` comes from the artifacts, not from the result string:
 
@@ -326,18 +378,39 @@ the RC first ran — the RC ran, then the job broke later — is `null` with
 | `test` | a JUnit testcase failed |
 | `timeout` | only the entrypoint timeout testcase failed |
 | `deploy` | `STATUS_FAILED_TO_DEPLOY=true`; RHDH never became ready |
-| `infra` | a provisioning step (`*-mapt-*`, `ipi-install`, `cluster-claim`) failed, the RHDH step never ran, or its log never showed `Using image:` |
+| `setup` | the RHDH step failed before any test reported a result; the reason quotes the step log's last error line |
+| `infra` | a step failed in the pre phase before the RHDH step (`*-mapt-*`, `ipi-install`, cluster claim), the RHDH step left no artifact or its log never showed `Using image:`, or only post steps (gather, alert, teardown) failed |
 | `unknown` | the run's artifacts could not be read; a `problems` note says why |
 
-`hint` is a suggestion, never a decision: `retrigger`, `acknowledge-candidate`
-(the same failures for two or more runs and the streak predates the RC),
-`possible-blocker` (the failures began when the RC first ran), or `unclear`.
+The stage and the step it names come from ci-operator's run log, which records
+every step with its phase, including a pod that never started. A failed post
+step never counts as "before the RHDH step".
 
-Run each row's `jira.jql` through `/rhdh-jira-api`: it searches open and
-recently closed `RHDHBUGS` bugs labelled `ci-fail` for the job, the platform,
-and the top failing tests. The script never talks to Jira and holds no
-credential; it only prints the query. Then present **one table** of every failed job,
-relevant and informational, with the ticket key and status:
+`hint` is a suggestion, never a decision:
+
+- `retrigger` — the run died before the suite judged the build, with a short
+  streak.
+- `acknowledge-candidate` — the streak predates the RC, and either the same
+  tests failed for two or more runs, or the run died before the suite (`infra`,
+  `setup`, `timeout`) in a streak of three or more.
+- `possible-blocker` — the failures began when the RC first ran.
+- `unclear` — anything else, including a long `infra`/`setup` streak that began
+  with the RC.
+
+Run each row's `jira.jql` through `/rhdh-jira-api`. It searches open and
+recently closed `RHDHBUGS` bugs labelled `ci-fail`, newest first, using:
+
+- the full ProwJob name, which names the repository and branch, and which
+  tickets carry through the pasted Prow link;
+- the bare test name, for rhdh jobs only, because overlay jobs share it;
+- the platform phrase;
+- up to five failing tests, with their describe block and spec file.
+
+The query has no branch filter, so drop tickets that are about another stream
+(`main`, an older `release-x.y`) before you cite one. The script never talks to
+Jira and holds no credential; it only prints the query. Then present **one
+table** of every failed job, relevant and informational, with the ticket key and
+status:
 
 | Job | Relevant | Stage | Failing for | Recurring | Started with RC | Hint | Ticket |
 |---|---|---|---|---|---|---|---|
@@ -366,10 +439,10 @@ can be re-pushed hours after the announcement. If the re-run disagrees with
 `/tmp/preflight.json`, re-plan and treat any `blocked` trigger as a stop, not a
 command. A blocked trigger is the registry saying the run would test a different
 build, or that the pin could not be verified; an `unchecked` trigger means nobody
-has looked. The durable fix is for rhdh CI to accept an `@sha256:` override for
-the hub and the catalog index, so a job can be pinned to the announced digest
-instead of a tag. Recommend it when a tag has moved, and do not claim the
-current flags can do it.
+has looked. The catalog index is already pinned by digest. The hub is not: the
+durable fix is for rhdh CI to take a hub digest override, so a job can be pinned
+to the announced hub build instead of a tag. Recommend it when the hub tag has
+moved, and do not claim the current flags can do it.
 
 Under `/mutation-gate`, state for each job: the full job name, the exact command,
 that the run consumes CI compute and a test cluster, and that stopping the client
@@ -479,10 +552,14 @@ Then, in prose:
 - The chart and the catalog index are built separately: 2.1.1 shipped chart
   `2.1-258` with index `2.1-134`. Never derive one build number from the other.
 - A hub or catalog-index tag that moved after the announcement is not the
-  candidate. Preflight is cheap, `plan --preflight` blocks any trigger that pins a
-  moved tag, and a retrigger from stale preflight tests whatever the tag points at
-  now. The chart is different: its announced digest is the pipeline's build image,
-  and an un-moved `-CI` tag is the chart Helm installs.
+  candidate. Triggers pin the index by digest, so only a hub tag move blocks:
+  `plan --preflight` blocks any trigger that pins a moved hub tag, and a
+  retrigger from stale preflight tests whatever that tag points at now. The
+  chart is different: its announced digest is the pipeline's build image, and an
+  un-moved `-CI` tag is the chart Helm installs.
+- The RC reaches the nightlies when its builds are pushed, usually before the
+  announcement. Let `scan` derive the window from the push time; a window that
+  starts at the announcement reads only the runs that already moved on.
 - Quay garbage-collects old CI tags and their history together. A `pruned`
   component cannot be verified, and retriggering cannot recover it; only a new
   build can.

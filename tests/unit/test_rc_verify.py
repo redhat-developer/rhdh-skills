@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import json
 import sys
 import tarfile
 import urllib.request
@@ -526,7 +527,7 @@ def test_plan_marks_a_missing_required_job_with_trigger_inputs():
     assert "--image-repo rhdh/rhdh-hub-rhel10" in row["trigger"]["command"]
     assert "--tag 2.1-169" in row["trigger"]["command"]
     assert (
-        "--catalog-index-image quay.io/rhdh/plugin-catalog-index:2.1-134"
+        f"--catalog-index-image quay.io/rhdh/plugin-catalog-index@{INDEX_DIGEST}"
         in row["trigger"]["command"]
     )
     assert "--chart-version 2.1-258-CI" in row["trigger"]["command"]
@@ -595,7 +596,7 @@ def test_overlay_trigger_args_carry_only_the_catalog_index():
         "--job",
         "periodic-ci-redhat-developer-rhdh-plugin-export-overlays-release-2.1-e2e-ocp-helm-nightly",
         "--catalog-index-image",
-        "quay.io/rhdh/plugin-catalog-index:2.1-134",
+        f"quay.io/rhdh/plugin-catalog-index@{INDEX_DIGEST}",
     ]
 
 
@@ -1153,7 +1154,8 @@ def test_preflight_reads_values_from_the_tag_when_the_chart_tag_moved():
     assert report["chart"]["values_source"] == "tag"
     assert report["chart"]["pins_announced_index"] is True
     assert report["ok"] is True
-    assert any("now resolves to" in problem for problem in report["problems"])
+    # No tag history proves the same build here, so the moved tag stays a problem.
+    assert any("resolves to" in problem for problem in report["problems"])
 
 
 def test_preflight_falls_back_to_the_announced_index_child_for_values():
@@ -1432,3 +1434,133 @@ def test_redirect_handler_drops_the_token_when_the_host_changes():
 
     assert cross_host.get_header("Authorization") is None
     assert same_host.get_header("Authorization") == "Bearer secret"
+
+
+# --- Headline, build lookup, run choice, and the scan window ---
+
+
+def test_headline_stops_where_the_image_list_starts_on_the_same_line():
+    announcement = RC.parse_announcement(ANNOUNCEMENT_211)
+
+    assert "2.1.1 RC1 is available" in announcement["header"]
+    assert "quay.io" not in announcement["header"]
+    assert "```" not in announcement["header"]
+
+
+def test_build_lookup_names_a_digest_whose_build_tag_was_re_pointed(monkeypatch):
+    respun = "sha256:" + "7" * 64
+    current = "sha256:" + "8" * 64
+    urls = []
+
+    def fake_get(url, **_kwargs):
+        urls.append(url)
+        tags = [
+            {"name": "2.1-170", "manifest_digest": current, "start_ts": 20},
+            {"name": "2.1-170", "manifest_digest": respun, "start_ts": 10, "end_ts": 20},
+        ]
+        return 200, {}, json.dumps({"tags": tags}).encode()
+
+    monkeypatch.setattr(RC, "http_get", fake_get)
+    lookup = RC.quay_build_lookup(RC.Quay())
+
+    assert lookup("rhdh/rhdh-hub-rhel10", respun, "2.1") == 170
+    assert "onlyActiveTags=false" in urls[0]
+
+
+def scanned(run_id, started, verdict, states, result="SUCCESS"):
+    return {
+        "id": run_id,
+        "started": started,
+        "result": result,
+        "verdict": verdict,
+        "components": {name: {"state": state, "evidence": []} for name, state in states.items()},
+    }
+
+
+def test_best_run_prefers_the_run_that_proved_more_rc_components():
+    older_chart = scanned(
+        "1",
+        "2026-12-17T02:30:00Z",
+        "partial",
+        {"hub": "rc", "catalog-index": "rc", "chart": "older"},
+    )
+    moved_on = scanned(
+        "2",
+        "2026-12-18T02:30:00Z",
+        "partial",
+        {"hub": "unknown", "catalog-index": "newer", "chart": "newer"},
+    )
+
+    assert RC.best_run([older_chart, moved_on])["id"] == "1"
+
+
+def test_select_runs_keeps_the_newest_and_the_oldest_in_the_window():
+    runs = [{"id": str(index)} for index in range(10, 0, -1)]
+
+    picked = RC.select_runs(runs, 4)
+
+    assert [run["id"] for run in picked] == ["10", "3", "2", "1"]
+    assert RC.select_runs(runs[:3], 4) == runs[:3]
+
+
+class HistoryQuay(FakeQuay):
+    """A FakeQuay whose tag history is keyed by (repository, tag)."""
+
+    def __init__(self, history=None, **kwargs):
+        super().__init__(**kwargs)
+        self.history = history or {}
+
+    def tag_history(self, repository, tag):
+        return self.history.get((repository, tag), [])
+
+
+def test_scan_without_since_opens_the_window_before_the_first_push():
+    announcement = RC.parse_announcement(ANNOUNCEMENT_211)
+    pushed = int(RC._parse_time("2026-12-15T17:33:00Z").timestamp())
+    job = "periodic-ci-redhat-developer-rhdh-release-2.1-e2e-ocp-helm-nightly"
+
+    def history_run(run_id, started):
+        return {
+            "id": run_id,
+            "started": started,
+            "duration": 1,
+            "result": "SUCCESS",
+            "url": f"https://prow.example/{run_id}",
+        }
+
+    prow = FakeProw(
+        jobs=[job],
+        history={
+            job: [
+                history_run("2", "2026-12-16T02:30:00Z"),
+                history_run("1", "2026-12-15T02:30:00Z"),
+            ]
+        },
+    )
+    quay = HistoryQuay(
+        history={
+            ("rhdh/rhdh-hub-rhel10", "2.1-169"): [
+                {"name": "2.1-169", "digest": HUB_DIGEST, "start_ts": pushed, "end_ts": None}
+            ]
+        },
+        **preflight_fixture(VALUES_PINNING_RC),
+    )
+
+    report = RC.scan(
+        announcement, since=None, repo_keys=("rhdh",), max_runs=4, prow=prow, quay=quay
+    )
+
+    assert report["since_source"] == "push-time"
+    assert report["pushed"] == {"hub": "2026-12-15T17:33:00Z"}
+    assert report["since"] == "2026-12-15T11:33:00Z"
+    assert [run["id"] for run in report["jobs"][0]["runs"]] == ["2"]
+
+
+def test_preflight_lists_images_it_cannot_resolve_as_not_checked():
+    report = RC.preflight(
+        RC.parse_announcement(ANNOUNCEMENT_211), FakeQuay(**preflight_fixture(VALUES_PINNING_RC))
+    )
+
+    refs = [entry["ref"] for entry in report["not_checked"]]
+    assert "registry.redhat.io/rhel10/postgresql-18" in refs
+    assert all("authentication" in entry["reason"] for entry in report["not_checked"])
