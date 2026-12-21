@@ -85,7 +85,7 @@ and when `backstage.json` exists, `--backstage-json <repo>/backstage.json`.
 ## Mode B — named package
 
 ```bash
-node scripts/detect-changes.ts --package <name> --from <a.b.c> --to <x.y.z> > $S/changes.json
+node scripts/detect-changes.ts --package <name> --from <A.B.C> --to <X.Y.Z> > $S/changes.json
 ```
 
 Skip the codecov step. When the current directory holds a `backstage.json` and

@@ -97,9 +97,9 @@ export interface Delta {
   /** Highest version component that changed. */
   type: DeltaType;
   /**
-   * 0.x-adjusted severity: for 0.x versions a minor bump is treated as major
+   * 0.y.z-adjusted severity: for 0.y.z versions a minor bump is treated as major
    * and a patch bump as minor (the semver spec makes no compatibility promise
-   * for 0.x, and the Backstage ecosystem bumps minor for breaking changes).
+   * for 0.y.z, and the Backstage ecosystem bumps minor for breaking changes).
    */
   effectiveType: DeltaType;
   /** True when `to` sorts below `from`. */

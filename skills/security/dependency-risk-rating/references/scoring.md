@@ -26,8 +26,8 @@ Every key can be overridden in the target repo's `.dependency-risk.yaml` under
 
 | Signal | Weight key | Points |
 |---|---|---|
-| Minor version bump (or patch bump on 0.x) | `deltaMinor` | +1 |
-| Major version bump (or minor bump on 0.x) | `deltaMajor` | +3 |
+| Minor version bump (or patch bump on 0.y.z) | `deltaMinor` | +1 |
+| Major version bump (or minor bump on 0.y.z) | `deltaMajor` | +3 |
 | Major bump whose only breaking change is dropping EOL Node.js | `majorNodeDropOnly` | +1 (replaces `deltaMajor`) |
 | Version downgrade | `downgrade` | +3 |
 | Prerelease target version (beta/rc/next) | `prereleaseTarget` | +2 |
@@ -50,7 +50,7 @@ Every key can be overridden in the target repo's `.dependency-risk.yaml` under
 | OpenSSF Scorecard < 4 | `scorecardLow` | 0 (informational; set > 0 to enable) |
 | Support level (from the skill's `scripts/data/support-levels.yaml`) | — | production 0 / tech-preview +1 / dev-preview +2 / unknown +1 (ecosystem packages only) |
 
-Notes on 0.x versions: for `0.x` packages a minor bump is treated as major and
+Notes on 0.y.z versions: for `0.y.z` packages a minor bump is treated as major and
 a patch bump as minor (`effectiveType` in the delta), because semver makes no
 compatibility promise below 1.0 and the Backstage ecosystem bumps minor for
 breaking changes.

@@ -34,7 +34,7 @@ def classify_ocp_versions(api_data, today):
     # Keep only clean X.Y version names, skip variants like "4.6 EUS" or "3"
     versions = [v for v in versions if re.match(r"^\d+\.\d+$", v.get("name", ""))]
 
-    # Filter to OCP 4.x and above (future-proof for 5.x+)
+    # Filter to OCP 4.y and above (future-proof for 5.y+)
     versions = [v for v in versions if int(v["name"].split(".")[0]) >= 4]
 
     phase_order = [
