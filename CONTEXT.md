@@ -102,12 +102,9 @@ _Avoid_: maintainers, admins
 ### Versions
 
 **Stream**:
-One RHDH minor line, such as `1.10` or `2.1`. Versions are written in semver
-order `x.y.z` (major, minor, patch), and a placeholder takes the letter of its
-position: any minor of a major is `1.y` or `2.y`, any patch of a minor is
-`2.1.z`, and a generic placeholder is `x.y` or `x.y.z`. Version ranges for
-other tools (Git `2.x`, npm `1.x`, Python `3.x`) keep their own syntax.
-_Avoid_: `1.x` or `2.x` for a stream, `2.1.x` or `2.1.y` for a patch, `2.Y`
+One RHDH minor line, such as `2.1`. Placeholders follow semver `x.y.z`: all
+2.y streams, all 2.1.z patches.
+_Avoid_: `2.x`, `2.1.x`, `2.Y`
 
 ### Support tiers
 
