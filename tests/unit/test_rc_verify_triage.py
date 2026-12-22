@@ -691,12 +691,66 @@ def test_jira_terms_name_the_job_platform_and_failing_tests():
         [{"title": "Login flow \u203a Keycloak login timeout", "project": "showcase-runtime"}],
     )
 
-    assert search["terms"][0] == "e2e-eks-operator-nightly"
+    assert search["terms"][0] == (
+        "periodic-ci-redhat-developer-rhdh-release-2.1-e2e-eks-operator-nightly"
+    )
+    assert "e2e-eks-operator-nightly" in search["terms"]
     assert "EKS operator nightly" in search["terms"]
+    assert "EKS nightly" not in search["terms"]
     assert "showcase-runtime" in search["terms"]
     assert "Keycloak login timeout" in search["terms"]
+    assert "Login flow" in search["terms"]
     assert search["jql"].startswith("project = RHDHBUGS AND labels = ci-fail")
     assert 'text ~ "\\"EKS operator nightly\\""' in search["jql"]
+    assert search["jql"].endswith("ORDER BY updated DESC")
+
+
+def test_jira_terms_for_an_overlay_job_skip_the_shared_test_name():
+    job = "periodic-ci-redhat-developer-rhdh-plugin-export-overlays-release-2.1-e2e-ocp-operator-nightly"
+    tests = [
+        {
+            "title": f"Scorecard Filecheck Tests \u203a check {index}",
+            "file": "../workspaces/scorecard/e2e-tests/tests/specs/scorecard-filecheck.spec.ts",
+            "project": "scorecard-filecheck",
+        }
+        for index in range(RC.JQL_MAX_TESTS)
+    ]
+
+    search = RC.jira_search(job, "e2e-ocp-operator-nightly", "overlays", tests)
+
+    assert search["terms"][0] == job
+    assert "e2e-ocp-operator-nightly" not in search["terms"]
+    assert "plugin export overlays" not in search["terms"]
+    assert "Scorecard Filecheck Tests" in search["terms"]
+    assert f"check {RC.JQL_MAX_TESTS - 1}" in search["terms"]
+
+
+def test_jira_describe_block_drops_a_trailing_slot_number():
+    search = RC.jira_search(
+        "job",
+        "e2e-ocp-operator-nightly",
+        "rhdh",
+        [
+            {
+                "title": "RDS PostgreSQL slot 1 \u203a retains catalog data",
+                "project": "showcase-runtime",
+            }
+        ],
+    )
+
+    assert "RDS PostgreSQL slot" in search["terms"]
+
+
+def test_jira_describe_block_keeps_a_version_number():
+    search = RC.jira_search(
+        "job",
+        "e2e-ocp-operator-nightly",
+        "rhdh",
+        [{"title": "PostgreSQL 15 \u203a retains catalog data", "project": "showcase-runtime"}],
+    )
+
+    assert "PostgreSQL 15" in search["terms"]
+    assert "PostgreSQL" not in search["terms"]
 
 
 def test_jira_terms_are_escaped_and_bounded():
@@ -726,7 +780,9 @@ def test_jira_search_without_terms_still_emits_a_valid_jql():
 
     assert search["terms"] == []
     assert "text ~" not in search["jql"]
-    assert search["jql"].endswith("(statusCategory != Done OR resolved >= -30d)")
+    assert search["jql"].endswith(
+        "(statusCategory != Done OR resolved >= -30d) ORDER BY updated DESC"
+    )
 
 
 # --- Plan relevance and assembly ---
@@ -928,3 +984,270 @@ def test_triage_table_has_the_agreed_columns():
         f"| rhdh/{TEST} | — | FAILURE | test | 1 run(s) since 2026-12-17T02:30:00Z |"
     )
     assert "possible-blocker" in row or "unclear" in row
+
+
+# --- Step graph and the stage it decides ---
+
+# Trimmed from a real OCP 4.21 run: the pre-phase pod never started, so it left
+# no artifacts and no step-graph testcase; only the alert step "failed".
+PRE_PHASE_LOG = f"""\
+\x1b[36mINFO\x1b[0m[2026-12-21T00:59:58Z] Running multi-stage phase pre
+\x1b[36mINFO\x1b[0m[2026-12-21T01:01:14Z] Running step {TEST}-ipi-install-rbac.
+\x1b[36mINFO\x1b[0m[2026-12-21T02:01:50Z] Step {TEST}-ipi-install-rbac failed after 1h0m35s.
+\x1b[36mINFO\x1b[0m[2026-12-21T02:01:50Z] Step phase pre failed after 1h0m35s.
+\x1b[36mINFO\x1b[0m[2026-12-21T02:01:50Z] Running multi-stage phase post
+\x1b[36mINFO\x1b[0m[2026-12-21T02:01:50Z] Running step {TEST}-redhat-developer-rhdh-send-alert.
+\x1b[36mINFO\x1b[0m[2026-12-21T02:03:03Z] Step {TEST}-redhat-developer-rhdh-send-alert failed after 1m13s.
+\x1b[36mINFO\x1b[0m[2026-12-21T03:02:43Z] Step {TEST}-gather-must-gather succeeded after 59m39s.
+"""
+
+ALERT_ONLY_STEPS = """\
+<testsuites>
+<testsuite name="step graph" tests="2" skipped="0" failures="1" time="100">
+<testcase name="Run multi-stage step gather-must-gather" time="10" />
+<testcase name="Run multi-stage step redhat-developer-rhdh-send-alert" time="1">
+<failure message="">wrapped process failed</failure>
+</testcase>
+</testsuite>
+</testsuites>
+"""
+
+OVERLAY_JOB = (
+    "periodic-ci-redhat-developer-rhdh-plugin-export-overlays-release-2.1-e2e-ocp-helm-nightly"
+)
+OVERLAY_STEP = f"artifacts/{TEST}/redhat-developer-rhdh-plugin-export-overlays-ocp-e2e"
+
+# Trimmed from a real overlay run: the RHDH step died on the cluster login, then
+# two gather steps failed in the post phase.
+OVERLAY_SETUP_LOG = f"""\
+INFO[2026-12-21T02:34:04Z] Running multi-stage phase pre
+INFO[2026-12-21T02:34:04Z] Running step {TEST}-ipi-install-rbac.
+INFO[2026-12-21T02:34:25Z] Step {TEST}-ipi-install-rbac succeeded after 21s.
+INFO[2026-12-21T02:34:41Z] Running multi-stage phase test
+INFO[2026-12-21T02:34:41Z] Running step {TEST}-redhat-developer-rhdh-plugin-export-overlays-ocp-e2e.
+INFO[2026-12-21T02:40:22Z] Step {TEST}-redhat-developer-rhdh-plugin-export-overlays-ocp-e2e failed after 5m40s.
+INFO[2026-12-21T02:40:22Z] Running multi-stage phase post
+INFO[2026-12-21T02:40:22Z] Running step {TEST}-gather-must-gather.
+INFO[2026-12-21T03:17:12Z] Step {TEST}-gather-must-gather failed after 36m50s.
+INFO[2026-12-21T03:43:21Z] Step {TEST}-gather-audit-logs failed after 10m24s.
+"""
+
+
+def test_step_graph_reads_the_phase_of_a_step_whose_pod_never_started():
+    graph = RC.step_graph(PRE_PHASE_LOG, TEST)
+
+    assert graph == [
+        {"step": "ipi-install-rbac", "phase": "pre", "failed": True},
+        {"step": "redhat-developer-rhdh-send-alert", "phase": "post", "failed": True},
+        {"step": "gather-must-gather", "phase": "post", "failed": False},
+    ]
+
+
+def test_stage_names_the_pre_phase_step_not_the_alert_that_ran_after_it():
+    files = {
+        "build-log.txt": PRE_PHASE_LOG,
+        "artifacts/junit_operator.xml": ALERT_ONLY_STEPS,
+        "prowjob_junit.xml": PROWJOB_OK,
+        f"artifacts/{TEST}/redhat-developer-rhdh-send-alert/build-log.txt": "alert\n",
+    }
+
+    stage_name, reason, analysis = stage(files)
+
+    assert stage_name == "infra"
+    assert "ipi-install-rbac failed in the pre phase" in reason
+    assert analysis["failed_steps"] == ["ipi-install-rbac", "redhat-developer-rhdh-send-alert"]
+
+
+def test_stage_is_setup_when_the_rhdh_step_failed_before_any_test():
+    files = {
+        "build-log.txt": OVERLAY_SETUP_LOG,
+        "prowjob_junit.xml": PROWJOB_OK,
+        f"{OVERLAY_STEP}/build-log.txt": (
+            "Unable to connect to the server: EOF\nERROR: Timed out waiting for cluster login\n"
+        ),
+        f"artifacts/{TEST}/gather-must-gather/build-log.txt": "gather\n",
+    }
+
+    analysis = RC.analyze_run(OVERLAY_JOB, run(), FakeArtifacts(files), "overlays")
+
+    assert analysis["stage"] == "setup"
+    assert "Timed out waiting for cluster login" in analysis["stage_reason"]
+    assert "gather" not in analysis["stage_reason"]
+
+
+def test_only_failed_post_steps_never_count_as_a_failure_before_the_rhdh_step():
+    files = helm_run_files(junit=PROWJOB_OK, steps=ALERT_ONLY_STEPS)
+    del files[f"{STEP}/artifacts/showcase/junit-results.xml"]
+
+    stage_name, reason, _ = stage(files)
+
+    assert stage_name == "infra"
+    assert "only post steps failed" in reason
+    assert "before the RHDH step" not in reason
+
+
+def test_candidate_step_skips_the_osd_gcp_cluster_claim_step():
+    test = "e2e-osd-gcp-operator-nightly"
+    job = f"periodic-ci-redhat-developer-rhdh-release-2.1-{test}"
+    base = f"artifacts/{test}"
+    files = {
+        f"{base}/redhat-developer-rhdh-osd-gcp-claim-cluster-create/build-log.txt": "claim\n",
+        f"{base}/redhat-developer-rhdh-osd-gcp-helm-nightly/build-log.txt": "Using image: x\n",
+        f"{base}/redhat-developer-rhdh-send-alert/build-log.txt": "alert\n",
+    }
+
+    step, _ = RC.candidate_step(job, FakeArtifacts(files))
+
+    assert step == f"{base}/redhat-developer-rhdh-osd-gcp-helm-nightly"
+
+
+# --- Which run a row is about ---
+
+
+def test_triage_reports_the_rc_run_and_names_the_later_failure_beside_it():
+    rc_run = run("2", "2026-12-17T14:05:00Z", "FAILURE", "rc")
+    # Partial on newer builds only: it never used the RC.
+    later = run("3", "2026-12-21T02:30:00Z", "FAILURE", "partial")
+    later["components"] = {"hub": {"state": "newer"}, "catalog-index": {"state": "newer"}}
+    entry = scan_entry([later, rc_run])
+    entry["best_run"] = rc_run
+
+    report = triage([entry], {"2": helm_run_files(), "3": {"build-log.txt": PRE_PHASE_LOG}})
+
+    row = report["rows"][0]
+    assert row["run"]["id"] == "2"
+    assert row["stage"] == "test"
+    assert row["latest"]["run"]["id"] == "3"
+    assert row["latest"]["stage"] == "infra"
+    table = RC.render_triage_table(report)
+    assert "the latest run https://prow.example/3 also failed" in table
+
+
+def test_a_failed_latest_run_that_used_the_rc_is_triaged_as_is():
+    latest = run("3", "2026-12-18T02:30:00Z", "FAILURE", "partial")
+    latest["components"] = {"hub": {"state": "rc"}, "chart": {"state": "older"}}
+    earlier = run("2", "2026-12-17T02:30:00Z", "FAILURE", "rc")
+    entry = scan_entry([latest, earlier])
+    entry["best_run"] = earlier
+
+    report = triage([entry], {"3": helm_run_files(), "2": helm_run_files()})
+
+    assert report["rows"][0]["run"]["id"] == "3"
+    assert report["rows"][0]["latest"] is None
+
+
+# --- Onset fallback, long streaks, capped streaks ---
+
+
+def test_rc_onset_falls_back_to_the_push_time_when_no_run_proves_a_build():
+    window = [run("2", "2026-12-17T02:30:00Z", "FAILURE", "unverified")]
+    streak = {
+        "consecutive_failures": 10,
+        "failing_since": "2026-12-08T00:30:00Z",
+        "failing_run_id": "x",
+    }
+
+    state, reason = RC.rc_onset(window, streak, "2026-12-15T17:33:00Z")
+    later, _ = RC.rc_onset(window, {**streak, "failing_since": "2026-12-16T00:30:00Z"}, None)
+
+    assert state == "before-rc"
+    assert "pushed to Quay" in reason
+    assert later == "unknown"
+
+
+def test_a_long_infra_streak_that_predates_the_rc_is_an_acknowledge_candidate():
+    hint, reason = RC.triage_hint(
+        stage="infra",
+        failed_tests=[],
+        flaky_tests=[],
+        streak={"consecutive_failures": 10, "capped": True},
+        onset_state="before-rc",
+        onset_reason="",
+        previous_passed=None,
+    )
+    short, _ = RC.triage_hint(
+        stage="infra",
+        failed_tests=[],
+        flaky_tests=[],
+        streak={"consecutive_failures": 1, "capped": False},
+        onset_state="before-rc",
+        onset_reason="",
+        previous_passed=None,
+    )
+
+    assert hint == "acknowledge-candidate"
+    assert "at least 10 runs" in reason
+    assert short == "retrigger"
+
+
+def test_a_long_infra_streak_that_did_not_predate_the_rc_is_unclear():
+    for onset in ("after-rc", "unknown"):
+        hint, _ = RC.triage_hint(
+            stage="setup",
+            failed_tests=[],
+            flaky_tests=[],
+            streak={"consecutive_failures": RC.STREAK_ACKNOWLEDGE_MIN, "capped": False},
+            onset_state=onset,
+            onset_reason="the failures began after the RC build first ran",
+            previous_passed=None,
+        )
+
+        assert hint == "unclear"
+
+
+def test_triage_uses_the_scan_push_time_for_a_job_that_proves_no_build():
+    files = helm_run_files()
+    runs = [
+        run("3", "2026-12-18T02:30:00Z", "FAILURE", "unverified"),
+        run("2", "2026-12-17T02:30:00Z", "FAILURE", "unverified"),
+        run("1", "2026-12-10T02:30:00Z", "FAILURE", "unverified"),
+    ]
+    report = RC.triage(
+        ANNOUNCEMENT,
+        {"jobs": [scan_entry(runs)], "pushed": {"hub": "2026-12-15T17:33:00Z"}},
+        prow=FakeProw(history(*runs)),
+        make_artifacts=artifacts_for({"3": files, "2": files, "1": files}),
+    )
+
+    row = report["rows"][0]
+    assert row["rc_onset"] == "before-rc"
+    assert row["hint"] == "acknowledge-candidate"
+    assert row["streak"]["causes"] == {"failing_tests": 3, "no_failing_test": 0}
+
+
+def test_streak_is_capped_only_when_the_history_window_fills_without_a_pass():
+    played = [run(str(index), f"2026-12-{10 + index:02d}T02:30:00Z") for index in range(3)]
+
+    full = RC.history_streak(played, 3, anchor=played[-1])
+    short = RC.history_streak(played, 10, anchor=played[-1])
+
+    assert full["capped"] is True
+    assert short["capped"] is False
+
+
+def test_an_rhdh_step_that_left_no_artifacts_is_infra_not_a_step_before_it():
+    log = f"""\
+INFO[2026-12-16T00:07:34Z] Running multi-stage phase test
+INFO[2026-12-16T00:07:34Z] Running step {TEST}-redhat-developer-rhdh-ocp-helm-nightly.
+INFO[2026-12-16T01:08:04Z] Step {TEST}-redhat-developer-rhdh-ocp-helm-nightly failed after 1h0m29s.
+"""
+    files = {
+        "build-log.txt": log,
+        "prowjob_junit.xml": PROWJOB_OK,
+        f"artifacts/{TEST}/ipi-install-rbac/build-log.txt": "ok\n",
+    }
+
+    stage_name, reason, _ = stage(files)
+
+    assert stage_name == "infra"
+    assert "without writing any artifact" in reason
+
+
+def test_last_error_line_prefers_an_explicit_error_over_a_json_record():
+    log = (
+        "ERROR: Timed out waiting for cluster login\n"
+        '[runtime] {"provider":"rds","state":"failed"}\n'
+        "cleanup finished\n"
+    )
+
+    assert RC.last_error_line(log) == "ERROR: Timed out waiting for cluster login"

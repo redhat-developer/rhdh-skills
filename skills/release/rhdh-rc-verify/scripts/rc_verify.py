@@ -23,7 +23,7 @@ Typical session:
 
   rc_verify.py parse --file announcement.txt > /tmp/rc.json
   rc_verify.py preflight --announcement /tmp/rc.json
-  rc_verify.py scan --announcement /tmp/rc.json --since 2026-12-16T00:00:00Z
+  rc_verify.py scan --announcement /tmp/rc.json
   rc_verify.py plan --announcement /tmp/rc.json --scan /tmp/scan.json \
       --preflight /tmp/preflight.json
   rc_verify.py triage --announcement /tmp/rc.json --scan /tmp/scan.json \
@@ -74,7 +74,9 @@ SANITY_WORKFLOW = "catalog-index-sanity.yaml"
 HARNESS_MIN_STREAM = (2, 1)
 
 DEFAULT_SINCE_DAYS = 4
-DEFAULT_MAX_RUNS = 4
+# A run that started shortly before a push can still pull the new build.
+WINDOW_MARGIN = datetime.timedelta(hours=6)
+DEFAULT_MAX_RUNS = 6
 DEFAULT_TIMEOUT = 30
 SCAN_WORKERS = 8
 # A build log can be tens of megabytes. Keep the head and the tail: the setup
@@ -206,12 +208,19 @@ def component_for(repository: str) -> str:
 
 
 def _header_line(text: str) -> str:
-    """Return the announcement headline, which is the line that names the version."""
+    """Return the announcement headline, which is the line that names the version.
+
+    The bot often prints the headline and the start of the image list on one
+    line (`... ready for testing ... *Quay Images:*```quay.io/...`), so the
+    headline ends at the first code fence or image reference.
+    """
     candidates = text.splitlines()
     for hints in HEADLINE_HINTS:
         for line in candidates:
             if hints.search(line) and VERSION.search(line):
-                return line
+                line = line.split("```", 1)[0]
+                reference = ANNOUNCEMENT_REF.search(line)
+                return line[: reference.start()] if reference else line
     return ""
 
 
@@ -905,11 +914,38 @@ def run_verdict(components: dict, required: tuple[str, ...], result: str) -> str
     return "partial"
 
 
+def rc_component_count(run: dict) -> int:
+    """Count the components a run proved to be the announced build."""
+    return sum(1 for entry in (run.get("components") or {}).values() if entry.get("state") == "rc")
+
+
+def used_rc(run: dict) -> bool:
+    """Report whether a run *used* the RC, as opposed to only proving other builds.
+
+    A `partial` run on newer builds says nothing about when the RC reached the
+    job, so one proven RC component is the bar.
+    """
+    return run.get("verdict") == "rc" or rc_component_count(run) > 0
+
+
 def best_run(runs: list[dict]) -> dict | None:
-    """Pick the run that proves the most about this candidate."""
+    """Pick the run that proves the most about this candidate.
+
+    Within one verdict, the run that proved more RC components wins, then a
+    passing run, then the newest: a `partial` run with the RC hub and index says
+    more about the candidate than a later `partial` run on newer builds.
+    """
     if not runs:
         return None
-    return max(runs, key=lambda run: (VERDICT_RANK[run["verdict"]], run["started"]))
+    return max(
+        runs,
+        key=lambda run: (
+            VERDICT_RANK[run["verdict"]],
+            rc_component_count(run),
+            (run.get("result") or "").upper() == "SUCCESS",
+            run["started"],
+        ),
+    )
 
 
 # --- Required jobs and plan (pure) ---
@@ -1002,11 +1038,17 @@ def trigger_inputs(
 ) -> dict:
     """Return the /rhdh-prow-trigger flags that pin this candidate.
 
-    Operator jobs cannot be pinned to the RC operator build: they install the
-    newest `-v X.Y` IIB and only the hub image override applies. Say so instead
-    of printing a flag that does nothing. Every value is checked against the
-    shape a real build has before it reaches a command, and quoted after that:
-    the announcement is pasted text, and a typo must not become shell input.
+    The catalog index is pinned by its announced digest (`repo@sha256:...`), so
+    a tag re-pushed after the announcement cannot send the run at another
+    build: rhdh CI splits the value on its last `:` and the chart renders
+    `repository@sha256` plus the hex back into the same reference, the
+    Operator path injects the string as-is, and the overlay harness rebuilds
+    the same reference through the chart. The hub and the chart still go by
+    tag. Operator jobs cannot be pinned to the RC operator build: they install
+    the newest `-v X.Y` IIB. Say so instead of printing a flag that does
+    nothing. Every value is checked against the shape a real build has before it
+    reaches a command, and quoted after that: the announcement is pasted text,
+    and a typo must not become shell input.
     """
     job = full_job_name(requirement["repo"], announcement["branch"], short)
     hub = announcement.get("components", {}).get("hub") or {}
@@ -1024,10 +1066,14 @@ def trigger_inputs(
         args.extend([flag, value])
 
     index_ref = None
-    if index.get("tag") and index.get("registry") and index.get("repository"):
-        if TAG_RE.fullmatch(index["tag"]):
+    if index.get("registry") and index.get("repository"):
+        if index.get("digest") and INDEX_DIGEST_RE.fullmatch(index["digest"]):
+            index_ref = f"{index['registry']}/{index['repository']}@{index['digest']}"
+        elif index.get("digest"):
+            warnings.append(f"catalog index digest {index['digest']!r} is not a digest")
+        elif index.get("tag") and TAG_RE.fullmatch(index["tag"]):
             index_ref = f"{index['registry']}/{index['repository']}:{index['tag']}"
-        else:
+        elif index.get("tag"):
             warnings.append(f"catalog index tag {index['tag']!r} is not a build value")
     if requirement["repo"] == RHDH_REPO:
         if hub.get("repository") and hub.get("tag"):
@@ -1053,7 +1099,8 @@ def trigger_inputs(
         "warnings": warnings,
         "shared_cluster": is_shared_cluster(short),
         "note": (
-            "Operator jobs install the newest -v X.Y IIB; only the hub image is pinned."
+            "Operator jobs install the newest -v X.Y IIB; only the hub image and the "
+            "catalog index are pinned."
             if "operator" in short
             else None
         ),
@@ -1061,11 +1108,12 @@ def trigger_inputs(
 
 
 def trigger_pins(announcement: dict, requirement: dict, short: str) -> list[dict]:
-    """Return the announced tags a trigger's overrides actually pin.
+    """Return the announced builds a trigger's overrides actually pin.
 
     A rhdh Helm job pins the hub tag, the catalog index, and the chart version; a
     rhdh Operator job pins the hub and the index but not the chart; an overlay
-    job takes only the index.
+    job takes only the index. The index is pinned by digest when the
+    announcement carries one, so only the digest's existence matters for it.
     """
     components = announcement.get("components") or {}
     pins: list[dict] = []
@@ -1074,7 +1122,16 @@ def trigger_pins(announcement: dict, requirement: dict, short: str) -> list[dict
         if hub.get("tag"):
             pins.append({"component": "hub", "flag": "--tag", "tag": hub["tag"]})
     index = components.get("catalog-index") or {}
-    if index.get("tag"):
+    if index.get("digest") and INDEX_DIGEST_RE.fullmatch(index["digest"]):
+        pins.append(
+            {
+                "component": "catalog-index",
+                "flag": "--catalog-index-image",
+                "tag": index.get("tag"),
+                "digest": index["digest"],
+            }
+        )
+    elif index.get("tag"):
         pins.append(
             {"component": "catalog-index", "flag": "--catalog-index-image", "tag": index["tag"]}
         )
@@ -1091,7 +1148,9 @@ def trigger_check(
 
     Every tag the trigger pins is looked up in the preflight report. Anything but
     `match` blocks the command: an RC tag that was re-pushed after the
-    announcement sends the run at a different build. The chart is the exception,
+    announcement sends the run at a different build. A catalog index pinned by
+    digest blocks only when the announced digest cannot be shown to exist. The
+    chart is the other exception,
     and the preflight report says whether it applies: the announced chart digest
     is the pipeline's build image, not the Helm chart, so an `X.Y-N-CI` tag that
     was never re-pointed and carries the announced version is the same build.
@@ -1106,12 +1165,15 @@ def trigger_check(
             entry = (preflight_report.get("components") or {}).get(pin["component"]) or {}
             recorded = entry.get("tag")
         state = entry.get("state")
-        if recorded is not None and recorded != pin["tag"]:
-            # A preflight from another candidate says nothing about this tag.
+        label = pin.get("digest") or pin["tag"]
+        if pin.get("digest"):
+            recorded = entry.get("announced_digest")
+        if recorded is not None and recorded != label:
+            # A preflight from another candidate says nothing about this pin.
             return {
                 "blocked": True,
                 "blocked_reason": (
-                    f"{pin['flag']} {pin['tag']} is not the tag preflight checked "
+                    f"{pin['flag']} {label} is not what preflight checked "
                     f"({recorded}); re-run preflight against this announcement"
                 ),
                 "unchecked": False,
@@ -1123,10 +1185,22 @@ def trigger_check(
             continue
         if state == "match":
             continue
+        if pin.get("digest") and (
+            state == "tag-moved" or (state == "missing" and entry.get("announced_exists"))
+        ):
+            # Pinned by digest: the tag is not used, and the announced digest
+            # still exists.
+            continue
         if state in (None, "unknown"):
             reason = (
-                f"{pin['flag']} {pin['tag']} could not be verified by preflight; "
+                f"{pin['flag']} {label} could not be verified by preflight; "
                 "re-run preflight before triggering this job"
+            )
+            return {"blocked": True, "blocked_reason": reason, "unchecked": False}
+        if pin.get("digest"):
+            reason = (
+                f"{pin['flag']} {label}: preflight reports {state} for {pin['component']}, so "
+                "the announced digest cannot be shown to exist; a run could not pull it"
             )
             return {"blocked": True, "blocked_reason": reason, "unchecked": False}
         resolved = entry.get("resolved_digest") or "nothing"
@@ -1176,6 +1250,7 @@ def plan(announcement: dict, scan: dict, preflight: dict | None = None) -> dict:
         candidates.sort(
             key=lambda pair: (
                 VERDICT_RANK[pair[1]["verdict"]],
+                rc_component_count(pair[1]),
                 pair[1]["result"] == "SUCCESS",
             ),
             reverse=True,
@@ -1189,7 +1264,19 @@ def plan(announcement: dict, scan: dict, preflight: dict | None = None) -> dict:
             reason = "an RC run passed"
         elif chosen[1]["verdict"] == "partial" and chosen[1]["result"] == "SUCCESS":
             status = "partial-only"
-            reason = "only a partial RC run passed; confirm the unverified component"
+            unproven = [
+                f"{name}={entry.get('state')}"
+                for name, entry in sorted((chosen[1].get("components") or {}).items())
+                if entry.get("state") != "rc"
+            ]
+            missing = [
+                name
+                for name in required_components(requirement["repo_key"], chosen[0]["name"])
+                if name not in (chosen[1].get("components") or {})
+            ]
+            unproven += [f"{name}=no evidence" for name in missing]
+            detail = f" ({', '.join(unproven)})" if unproven else ""
+            reason = f"only a partial RC run passed{detail}; confirm or re-run"
         else:
             status = "missing"
             reason = f"best run is {chosen[1]['verdict']} ({chosen[1]['result']})"
@@ -1255,16 +1342,34 @@ def plan(announcement: dict, scan: dict, preflight: dict | None = None) -> dict:
             }
         )
 
+    gaps = [row for row in rows if row["status"] != "ok"]
+    # Every reason `ok` is false, in one place: a gap, a blocked trigger, or a
+    # scan problem. An empty list next to `"ok": false` would explain nothing.
+    repo_keys = {repo: key for key, repo in REPOS.items()}
+
+    def label(row: dict) -> str:
+        return f"{repo_keys.get(row['repo'], row['repo'])}/{row['name']}"
+
+    open_items = [f"{label(row)}: {row['status']} — {row['reason']}" for row in gaps]
+    open_items += [
+        f"{label(row)}: trigger blocked — {row['trigger']['blocked_reason']}"
+        for row in gaps
+        if row["trigger"].get("blocked")
+    ]
+    open_items += problems
+    if not rows:
+        open_items.append("no required job was derived, so nothing can be called covered")
     return {
         "version": announcement["version"],
         "kind": announcement["kind"],
         "branch": announcement["branch"],
         "required": rows,
-        "gaps": [row for row in rows if row["status"] != "ok"],
+        "gaps": gaps,
         "jobs": jobs,
         "problems": problems,
+        "open": open_items,
         # Fail closed: an empty plan is not a pass.
-        "ok": bool(rows) and not problems and all(row["status"] == "ok" for row in rows),
+        "ok": bool(rows) and not problems and not gaps,
     }
 
 
@@ -1310,10 +1415,11 @@ def smoke_inputs(announcement: dict) -> dict:
         f"{checked('catalog index tag', index.get('tag'), TAG_RE)}"
     )
     notes = [
-        "INDEX_TAG may no longer resolve to this build: pull INDEX_DIGEST, not the tag.",
+        "INDEX_TAG may no longer resolve to this build: /rhdh-smoke-tests compares it "
+        "with INDEX_DIGEST and tests the digest when the tag moved.",
         "NEXT_STREAM and NEXT_GA are left empty: /rhdh-smoke-tests resolves the next "
-        "stream's latest GA itself, and only while it stays in the same major "
-        "(never 1.y to 2.y).",
+        "stream's latest GA itself, and only while it stays in the same major; "
+        "1.y to 2.y is its opt-in cross-major chain (XMAJOR=1).",
     ]
     if patch == 0:
         notes.append(
@@ -1587,13 +1693,18 @@ class Quay:
         return body
 
     def tags(self, repository: str, like: str) -> list[dict]:
-        """Return active tags whose name contains *like*, with their digests."""
+        """Return every tag interval whose name contains *like*, with its digest.
+
+        Expired intervals are included: a build tag that was re-pointed to a
+        respin (`2.1-170` pushed twice) still names the build of the digest a
+        run pulled before the respin.
+        """
         key = (repository, like)
         with self._lock:
             if key in self._tags:
                 return self._tags[key]
         query = urllib.parse.urlencode(
-            {"limit": 100, "onlyActiveTags": "true", "filter_tag_name": f"like:{like}"}
+            {"limit": 100, "onlyActiveTags": "false", "filter_tag_name": f"like:{like}"}
         )
         status, _, body = http_get(
             f"{QUAY}/api/v1/repository/{repository}/tag/?{query}", timeout=self.timeout
@@ -1846,27 +1957,29 @@ def chart_build_proof(
     return {"same_build": "unmoved-build-tag", "same_build_note": None}
 
 
-def absent_tag_state(image: dict, quay: Quay) -> str:
+def absent_tag_state(image: dict, quay: Quay) -> tuple[str, bool]:
     """Tell a pruned build apart from a wrong announcement when the tag is gone.
 
     Quay garbage-collects old CI tags together with their history, so a tag that
     is absent, whose announced digest is absent too, and that Quay has no record
     of was deleted: the candidate cannot be verified any more. If the announced
-    digest still exists, only the tag is wrong, which is `missing`.
+    digest still exists, only the tag is wrong, which is `missing`. The second
+    value says whether the announced digest still resolves, so a digest pin can
+    still pull the build.
     """
     if not image.get("digest"):
-        return "missing"
+        return "missing", False
     announced = quay.manifest(image["repository"], image["digest"])
     if announced["status"] == 200:
-        return "missing"
+        return "missing", True
     history = quay.tag_history(image["repository"], image["tag"])
     if not history:
-        return "pruned"
+        return "pruned", False
     # A retained history that once carried the announced digest proves the build
     # was published, then removed.
     if any(entry.get("digest") == image["digest"] for entry in history):
-        return "pruned"
-    return "missing"
+        return "pruned", False
+    return "missing", False
 
 
 def resolve_announced(announcement: dict, quay: Quay) -> dict:
@@ -1916,12 +2029,17 @@ def resolve_announced(announcement: dict, quay: Quay) -> dict:
                             "names the build; it was garbage-collected"
                         )
                 elif manifest["status"] == 404:
-                    entry["state"] = absent_tag_state(image, quay)
+                    entry["state"], entry["announced_exists"] = absent_tag_state(image, quay)
                     if entry["state"] == "pruned":
                         problems.append(
                             f"{component}: tag {image['tag']} and the announced digest "
                             f"{image['digest']} are both gone; the build was garbage-collected "
                             "and this RC cannot be verified any more"
+                        )
+                    elif entry["announced_exists"]:
+                        problems.append(
+                            f"{image['repository']}:{image['tag']} does not exist in Quay; "
+                            f"the announced {digest} still exists"
                         )
                     else:
                         problems.append(
@@ -1972,6 +2090,8 @@ def preflight(announcement: dict, quay: Quay) -> dict:
     """Check that every announced digest exists and the RC chart pins the RC index."""
     resolution = resolve_announced(announcement, quay)
     problems = list(resolution["problems"])
+    notes: list[str] = []
+    moved: str | None = None
     chart = announcement.get("chart") or {}
     chart_report: dict = {
         "version": chart.get("version"),
@@ -2013,9 +2133,9 @@ def preflight(announcement: dict, quay: Quay) -> dict:
                         child_manifest = quay.manifest(repository, child["digest"])
                         if child_manifest["status"] == 200:
                             candidates.append(("announced-child", child_manifest))
-                    problems.append(
-                        f"chart: tag {chart['version']} now resolves to {by_tag['digest']}, "
-                        f"not the announced {chart['digest']} (the announced digest still exists)"
+                    moved = (
+                        f"chart: tag {chart['version']} resolves to {by_tag['digest']}, not the "
+                        f"announced {chart['digest']} (the announced digest still exists)"
                     )
                 else:
                     chart_report["state"] = "mismatch"
@@ -2033,6 +2153,12 @@ def preflight(announcement: dict, quay: Quay) -> dict:
                     chart_report.get("announced_children") or [],
                 )
                 chart_report.update(proof)
+                if moved and proof["same_build"] is not None:
+                    # The usual shape, not a finding: the announced digest is the
+                    # pipeline's build image and the tag is the Helm chart it made.
+                    notes.append(f"{moved}; same build proven by {proof['same_build']}")
+                elif moved:
+                    problems.append(moved)
                 if proof["same_build"] is None:
                     problems.append(
                         f"chart: {chart['version']} cannot be shown to be the announced build: "
@@ -2096,8 +2222,66 @@ def preflight(announcement: dict, quay: Quay) -> dict:
         "ok": not blocking and bool(chart_ok),
         "components": components,
         "chart": chart_report,
+        "not_checked": not_checked_images(announcement),
         "problems": problems,
+        "notes": notes,
     }
+
+
+def not_checked_images(announcement: dict) -> list[dict]:
+    """List the announced images preflight does not resolve, and why.
+
+    Only the anonymous quay.io registry is read. The Red Hat registries need a
+    login, so their images are reported as unchecked rather than left out.
+    """
+    return [
+        {
+            "ref": image.get("ref"),
+            "tag": image.get("tag"),
+            "digest": image.get("digest"),
+            "reason": f"{image.get('registry')} needs authentication; not resolved by preflight",
+        }
+        for image in announcement.get("rhec_images") or []
+    ]
+
+
+def _iso_timestamp(seconds: int) -> str:
+    moment = datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc)
+    return moment.isoformat().replace("+00:00", "Z")
+
+
+def announced_push_times(announcement: dict, quay: Quay) -> dict[str, str]:
+    """Return when each announced build first appeared under its build tag.
+
+    Nightlies pick an RC up from the floating stream tag as soon as it is
+    pushed, which is often a day before the announcement, so the push time is
+    where the useful scan window opens. The chart's announced digest is the
+    pipeline's build image, so its `-CI` tag's first interval is used instead.
+    """
+    pushed: dict[str, str] = {}
+    components = announcement.get("components") or {}
+    for component in ("hub", "catalog-index"):
+        image = components.get(component) or {}
+        if image.get("registry") != "quay.io" or not image.get("tag") or not image.get("digest"):
+            continue
+        try:
+            history = quay.tag_history(image["repository"], image["tag"])
+        except RcVerifyError as error:
+            print(f"[WARN] {component}: tag history unreadable: {error}", file=sys.stderr)
+            continue
+        starts = [entry["start_ts"] for entry in history if entry["digest"] == image["digest"]]
+        if starts:
+            pushed[component] = _iso_timestamp(min(starts))
+    chart = announcement.get("chart") or {}
+    if chart.get("version"):
+        try:
+            history = quay.tag_history("rhdh/chart", chart["version"])
+        except RcVerifyError as error:
+            print(f"[WARN] chart: tag history unreadable: {error}", file=sys.stderr)
+            history = []
+        if history:
+            pushed["chart"] = _iso_timestamp(min(entry["start_ts"] for entry in history))
+    return pushed
 
 
 def announced_digest_sets(announcement: dict, quay: Quay) -> dict:
@@ -2329,16 +2513,33 @@ def run_window(run: dict) -> tuple[datetime.datetime, datetime.datetime]:
     return start, max(start, end)
 
 
+def select_runs(runs: list[dict], max_runs: int) -> list[dict]:
+    """Bound the runs read per job, keeping the ones that can prove the RC.
+
+    *runs* is newest first. The RC reaches a job early in the window, so the
+    oldest runs are kept; the newest one is kept too, because it says whether a
+    run is still in flight and what the job does now.
+    """
+    if len(runs) <= max_runs:
+        return runs
+    if max_runs <= 1:
+        return runs[:1]
+    return [runs[0], *runs[-(max_runs - 1) :]]
+
+
 def scan(
     announcement: dict,
     *,
-    since: datetime.datetime,
+    since: datetime.datetime | None,
     repo_keys: tuple[str, ...],
     max_runs: int,
     prow: Prow,
     quay: Quay,
 ) -> dict:
     """Classify the recent nightly runs of every configured job on the branch.
+
+    Without *since*, the window opens a margin before the earliest Quay push of
+    the announced builds, falling back to a fixed number of days back.
 
     Fail closed: a repository whose job list cannot be read, or that has no job
     on this branch, is reported as a problem instead of producing an empty plan
@@ -2350,6 +2551,21 @@ def scan(
     except RcVerifyError as error:
         digest_sets = {}
         problems.append(f"the announced digests could not be expanded: {error}")
+    pushed = announced_push_times(announcement, quay)
+    since_source = "flag"
+    if since is None:
+        if pushed:
+            since = min(_parse_time(value) for value in pushed.values()) - WINDOW_MARGIN
+            since_source = "push-time"
+        else:
+            since = _since(None)
+            since_source = "default"
+            print(
+                f"[WARN] no Quay push time was found for the announced builds; the window "
+                f"falls back to {DEFAULT_SINCE_DAYS} days back and may miss the runs that "
+                "used the RC",
+                file=sys.stderr,
+            )
     build_lookup = quay_build_lookup(quay)
     tag_resolver = quay_tag_resolver(quay)
 
@@ -2374,9 +2590,10 @@ def scan(
         entry = {"repo": REPOS[repo_key], "repo_key": repo_key, "name": short, "runs": []}
         try:
             history = prow.job_history(job)
-            recent = [
-                run for run in history if run["started"] and _parse_time(run["started"]) >= since
-            ][:max_runs]
+            recent = select_runs(
+                [run for run in history if run["started"] and _parse_time(run["started"]) >= since],
+                max_runs,
+            )
         except (RcVerifyError, ValueError) as error:
             entry["error"] = str(error)
             entry["best_run"] = None
@@ -2430,6 +2647,8 @@ def scan(
         "version": announcement["version"],
         "branch": announcement["branch"],
         "since": since.isoformat().replace("+00:00", "Z"),
+        "since_source": since_source,
+        "pushed": pushed,
         "configured": configured,
         "digest_sets": digest_sets,
         "jobs": jobs,
@@ -2465,21 +2684,32 @@ DEFAULT_HISTORY = 10
 # Recurrence only needs to know whether a test failed before, not how often it
 # ever did, so a handful of earlier runs is enough and keeps the fetch small.
 TRIAGE_RECURRENCE_RUNS = 5
-JQL_MAX_TERMS = 8
-JQL_MAX_TERM_CHARS = 80
+JQL_MAX_TERMS = 16
+# Long enough for a full ProwJob name, which tickets paste through the Prow URL.
+JQL_MAX_TERM_CHARS = 120
+JQL_MAX_TESTS = 5
+# A streak this long is the job's own problem, whatever killed the latest run.
+STREAK_ACKNOWLEDGE_MIN = 3
 # A result Prow writes for a run that ended: anything else is still in flight.
 FAILED_RESULTS = {"FAILURE", "ERROR", "ABORTED"}
-RC_PROOF_VERDICTS = {"rc", "partial"}
-# The first run that *used* the RC, as opposed to one that proved a newer build:
-# a newer build says nothing about when the RC first reached this job.
 TIMEOUT_TESTCASE = "Job run should complete before timeout"
 # A step named after one of these never tests the candidate: it provisions the
 # cluster, tears it down, or reports the result. Its failure says the job never
 # got as far as the build.
 PROVISIONING_STEP = re.compile(
-    r"(send-alert|gather-|-mapt-|cluster-claim|ipi-install|install-operators"
+    r"(send-alert|gather-|-mapt-|cluster-claim|claim-cluster|ipi-install|install-operators"
     r"|configure-cincinnati|firewall|destroy)"
 )
+# Steps ci-operator runs after the test phase. When the step graph has no phase
+# for a step, its name is the only hint, and a failed post step never stopped
+# the RHDH step from running.
+POST_STEP = re.compile(r"(^gather-|send-alert|-delete$|destroy|deprovision)")
+ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
+PHASE_START = re.compile(r"Running multi-stage phase (?P<phase>pre|test|post)\b")
+STEP_START = re.compile(r"Running step (?P<step>\S+?)\.?\s*$")
+STEP_END = re.compile(r"Step (?P<step>\S+) (?P<outcome>succeeded|failed) after")
+ERROR_LINE = re.compile(r"(?:^|[\s\]])(?:ERROR|FATAL)\b|^(?:Error|error):")
+WEAK_ERROR_LINE = re.compile(r"\b(?:[Tt]imed out|failed)\b")
 PLATFORM_KEYWORDS = (
     ("osd-gcp", "OSD GCP"),
     ("gke", "GKE"),
@@ -2716,20 +2946,81 @@ def failed_steps(artifacts: RunArtifacts) -> list[str] | None:
     return steps
 
 
-def candidate_step(job: str, artifacts: RunArtifacts) -> tuple[str | None, list[str]]:
-    """Find the step that tests the candidate under the run's test directory."""
+def step_graph(text: str | None, test: str | None) -> list[dict] | None:
+    """Read the ordered steps, their phase, and their outcome from ci-operator's log.
+
+    The run-level build log names every step it ran, including one whose pod
+    never started and so left no artifacts and no step-graph testcase. Returns
+    None when there is no log or it names no step.
+    """
+    if not text or not test:
+        return None
+    prefix = f"{test}-"
+    phase: str | None = None
+    steps: dict[str, dict] = {}
+    for raw in text.splitlines():
+        line = ANSI_ESCAPE.sub("", raw).strip()
+        match = PHASE_START.search(line)
+        if match:
+            phase = match.group("phase")
+            continue
+        match = STEP_START.search(line)
+        if match and match.group("step").startswith(prefix):
+            name = match.group("step")[len(prefix) :]
+            steps.setdefault(name, {"step": name, "phase": phase, "failed": False})
+            continue
+        match = STEP_END.search(line)
+        if match and match.group("step").startswith(prefix):
+            name = match.group("step")[len(prefix) :]
+            entry = steps.setdefault(name, {"step": name, "phase": phase, "failed": False})
+            entry["failed"] = match.group("outcome") == "failed"
+    return list(steps.values()) or None
+
+
+def candidate_step(
+    job: str, artifacts: RunArtifacts, graph: list[dict] | None = None
+) -> tuple[str | None, list[str]]:
+    """Find the step that tests the candidate under the run's test directory.
+
+    The step graph decides when it is available: the candidate is the RHDH step
+    of the test phase, even when its pod never started and it left no artifact
+    directory. Without the graph, the first RHDH step that is not a
+    provisioning, reporting, or teardown step is taken.
+    """
     test = job_test_name(job)
     if test is None:
         return None, []
     directories, _ = artifacts.listing(f"artifacts/{test}")
     steps = [directory.rstrip("/") for directory in directories]
+    for entry in graph or []:
+        if entry["phase"] == "test" and entry["step"].startswith("redhat-developer-rhdh-"):
+            return f"artifacts/{test}/{entry['step']}", steps
     candidates = [
         step
         for step in steps
         if step.rsplit("/", 1)[-1].startswith("redhat-developer-rhdh-")
         and not PROVISIONING_STEP.search(step.rsplit("/", 1)[-1])
+        and not POST_STEP.search(step.rsplit("/", 1)[-1])
     ]
     return (candidates[0] if candidates else None), steps
+
+
+def last_error_line(text: str | None) -> str | None:
+    """Return the last line of a step log that reads like the error it died on.
+
+    An explicit `ERROR`/`FATAL`/`error:` line wins over a looser "failed" or
+    "timed out" one, and structured JSON log records are skipped: they mention
+    "failed" in field values far more often than they report the failure.
+    """
+    if not text:
+        return None
+    lines = [ANSI_ESCAPE.sub("", raw).strip() for raw in text.splitlines()[-300:]]
+    lines = [line for line in lines if line and '{"' not in line]
+    for pattern in (ERROR_LINE, WEAK_ERROR_LINE):
+        for line in reversed(lines):
+            if pattern.search(line):
+                return _first_line(line)
+    return None
 
 
 def deployment_status(artifacts: RunArtifacts, step: str) -> dict:
@@ -2787,61 +3078,128 @@ def deployed_candidate(artifacts: RunArtifacts, step: str, repo_key: str) -> boo
     return "Using image:" in log
 
 
+def failed_step_phases(
+    graph: list[dict] | None, steps: list[str] | None, candidate: str | None
+) -> list[dict] | None:
+    """Return the failed steps in run order, each with the phase it ran in.
+
+    The run log's step graph is authoritative. Without it the step-graph JUnit
+    names the failed steps but not their phase, so the name decides: a post
+    step (gather, alert, teardown) ran after the test, the candidate is the test,
+    and anything else is taken to have run before it.
+    """
+    if graph is not None:
+        return [
+            {"step": entry["step"], "phase": entry["phase"] or "unknown"}
+            for entry in graph
+            if entry["failed"]
+        ]
+    if steps is None:
+        return None
+    failed = []
+    for name in steps:
+        if name == candidate:
+            phase = "test"
+        elif POST_STEP.search(name):
+            phase = "post"
+        else:
+            phase = "pre"
+        failed.append({"step": name, "phase": phase})
+    return failed
+
+
 def run_stage(
     *,
     step: str | None,
-    steps: list[str] | None,
+    failed: list[dict] | None,
     junit: dict,
     timed_out: bool,
     deploy_failed: bool,
     deployed: bool | None,
+    last_error: str | None = None,
+    step_ran: bool = True,
 ) -> tuple[str, str]:
     """Name the stage a run died in, evidence first.
 
     A failing test beats everything: it is the only evidence that the build was
     exercised and judged. The entrypoint timeout comes next because a truncated
     log has no failure to read. A deployment that never became ready is a stage
-    of its own, and anything failing outside the RHDH step means the job died
-    before it could test the build.
+    of its own. A step that failed before the RHDH step means the job never got
+    to the build; the RHDH step failing without a test result is `setup`; and a
+    failed post step (gather, alert, teardown) never stopped the test.
     """
     step_name = step.rsplit("/", 1)[-1] if step else None
-    outside = [name for name in steps or [] if name != step_name]
+    failed = failed or []
+    before = [
+        entry
+        for entry in failed
+        if entry["step"] != step_name and entry["phase"] in {"pre", "test", "unknown"}
+    ]
+    candidate_failed = step_name is not None and any(entry["step"] == step_name for entry in failed)
+    post = [entry["step"] for entry in failed if entry["phase"] == "post"]
     if junit["failed"]:
         return "test", f"{len(junit['failed'])} failing test(s) in the JUnit report"
     if timed_out:
         return "timeout", "the entrypoint testcase reports the job timeout"
     if deploy_failed:
         return "deploy", "RHDH did not become ready in every namespace"
-    if outside:
-        return "infra", f"{outside[0]} failed before the RHDH step could test the build"
-    if step is not None and step_name in (steps or []) and deployed is False:
+    if before:
+        first = before[0]
+        return (
+            "infra",
+            f"{first['step']} failed in the {first['phase']} phase, before the RHDH step "
+            "could test the build",
+        )
+    if step is not None and candidate_failed and not step_ran:
+        return (
+            "infra",
+            f"{step_name} failed without writing any artifact; its pod never ran the tests",
+        )
+    if step is not None and candidate_failed and deployed is False:
         return "infra", "the step log never showed RHDH being deployed"
-    if step is None and steps is not None:
+    if step is not None and candidate_failed:
+        reason = "the RHDH step failed before any test reported a result"
+        return "setup", f"{reason}: {last_error}" if last_error else reason
+    if step is None and failed:
         return "infra", "the RHDH test step never ran"
+    if post:
+        return (
+            "infra",
+            f"only post steps failed ({', '.join(post)}); the RHDH step itself did not fail",
+        )
     return "unknown", "no failing test, timeout, or provisioning failure was found"
 
 
 def analyze_run(job: str, run: dict, artifacts: RunArtifacts, repo_key: str) -> dict:
     """Collect the facts one failed run's artifacts carry about its failure."""
     steps = failed_steps(artifacts)
-    step, _ = candidate_step(job, artifacts)
+    graph = step_graph(artifacts.text("build-log.txt"), job_test_name(job))
+    step, listed = candidate_step(job, artifacts, graph)
+    step_name = step.rsplit("/", 1)[-1] if step else None
+    step_ran = step is not None and step in listed
+    failed = failed_step_phases(graph, steps, step_name)
     junit = {"failed": [], "flaky": [], "passed": set(), "sources": []}
     reporting = None
-    if step is not None:
+    if step_ran:
         junit = collect_junit(artifacts, step)
         directories, _ = artifacts.listing(f"{step}/artifacts")
         if "reporting" in {_directory_name(directory) for directory in directories}:
             reporting = deployment_status(artifacts, step)
     timed_out = run_timed_out(artifacts)
-    deployed = deployed_candidate(artifacts, step, repo_key) if step is not None else None
+    deployed = deployed_candidate(artifacts, step, repo_key) if step_ran else None
     deploy_failed = bool(reporting and reporting["deploy_failed"])
+    last_error = None
+    if step_ran and not junit["failed"]:
+        last_error = last_error_line(artifacts.text(f"{step}/build-log.txt"))
     stage, reason = run_stage(
         step=step,
-        steps=steps,
+        failed=failed,
         junit=junit,
         timed_out=timed_out,
         deploy_failed=deploy_failed,
         deployed=deployed,
+        last_error=last_error,
+        step_ran=step_ran,
     )
     return {
         "stage": stage,
@@ -2849,7 +3207,7 @@ def analyze_run(job: str, run: dict, artifacts: RunArtifacts, repo_key: str) -> 
         "timed_out": timed_out,
         "deploy_failed": deploy_failed,
         "deploy_namespaces": (reporting or {}).get("failed_namespaces") or [],
-        "failed_steps": steps or [],
+        "failed_steps": [entry["step"] for entry in failed or []],
         "failed_tests": junit["failed"],
         "flaky_tests": junit["flaky"],
         "junit_sources": junit["sources"],
@@ -2895,23 +3253,37 @@ def history_streak(history: list[dict], limit: int, anchor: dict | None = None) 
         "last_success": last_success,
         "failures_in_history": f"{len(failures)}/{considered}",
         "history_window": len(runs),
+        # The history window filled up without a pass, so the streak is at least
+        # this long and began at or before `failing_since`.
+        "capped": bool(failures) and last_success is None and len(runs) >= max(1, limit),
     }
 
 
-def rc_onset(window_runs: list[dict], streak: dict) -> tuple[str, str]:
+def rc_onset(
+    window_runs: list[dict], streak: dict, pushed_at: str | None = None
+) -> tuple[str, str]:
     """Classify when the current streak began relative to the first RC run.
 
     Returns a state and a reason. `with-rc` means the streak started at the
     first run that used the RC; `before-rc` means it predates that run;
     `after-rc` means the streak began later than that run — a regression after
-    the RC arrived, not a pre-existing failure. `unknown` is the honest answer
-    when there is no RC run to compare against or a timestamp cannot be read.
+    the RC arrived, not a pre-existing failure. A job whose logs prove no build
+    is compared with *pushed_at*, the earliest Quay push of the announced
+    builds: a streak older than the build cannot have been caused by it.
+    `unknown` is the honest answer when neither comparison is possible.
     """
-    rc_runs = [run for run in window_runs if run.get("verdict") in RC_PROOF_VERDICTS]
-    if not rc_runs:
-        return "unknown", "no run in the scan window used the RC or a partial RC build"
     if not streak["consecutive_failures"]:
         return "unknown", "the job has no failure in the streak to date"
+    rc_runs = [run for run in window_runs if used_rc(run)]
+    if not rc_runs:
+        failure_at = _optional_time(streak.get("failing_since"))
+        pushed = _optional_time(pushed_at)
+        if failure_at is not None and pushed is not None and failure_at < pushed:
+            return (
+                "before-rc",
+                f"the streak began before the RC builds were pushed to Quay ({pushed_at})",
+            )
+        return "unknown", "no run in the scan window proved an RC component"
     first_rc = min(rc_runs, key=lambda run: run.get("started") or "")
     if streak.get("failing_run_id") == first_rc.get("id"):
         return "with-rc", f"the streak began with {first_rc['id']}, the first run that used the RC"
@@ -2924,23 +3296,37 @@ def rc_onset(window_runs: list[dict], streak: dict) -> tuple[str, str]:
     return "after-rc", "the failures began after the RC build first ran"
 
 
-def triage_target(entry: dict) -> dict | None:
-    """Pick the failed run to inspect: the latest one, else the best one."""
+def triage_targets(entry: dict) -> tuple[dict | None, dict | None]:
+    """Pick the failed run to triage, and a later failed run to report beside it.
+
+    The run that used the RC is the one a verdict is about. A failed latest run
+    that itself proved RC components is triaged as is. Otherwise a failed best
+    run that proved RC components comes first, with the latest run as the second
+    element when it failed too. Failing both, the latest failed run is triaged,
+    then a failed best run.
+    """
     runs = [
         run
         for run in entry.get("runs") or []
         if (run.get("result") or "").upper() not in {"", "PENDING"}
     ]
     if not runs:
-        return None
+        return None, None
     runs.sort(key=lambda run: run.get("started") or "", reverse=True)
     latest = runs[0]
-    if (latest.get("result") or "").upper() in FAILED_RESULTS:
-        return latest
+    latest_failed = (latest.get("result") or "").upper() in FAILED_RESULTS
     best = entry.get("best_run")
-    if best and (best.get("result") or "").upper() in FAILED_RESULTS:
-        return best
-    return None
+    best_failed = bool(best) and (best.get("result") or "").upper() in FAILED_RESULTS
+    if latest_failed and used_rc(latest):
+        return latest, None
+    if best_failed and used_rc(best):
+        later = latest if latest_failed and latest.get("id") != best.get("id") else None
+        return best, later
+    if latest_failed:
+        return latest, None
+    if best_failed:
+        return best, None
+    return None, None
 
 
 def platform_keyword(short: str) -> str | None:
@@ -2965,8 +3351,34 @@ def jql_term(term: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"')
 
 
+def _describe_block(title: str) -> str | None:
+    """Return a test's outermost describe block, without a trailing slot number.
+
+    Only a number after `slot` is dropped: a version such as `PostgreSQL 15`
+    names what the block tests.
+    """
+    parts = [part.strip() for part in title.split(" › ") if part.strip()]
+    if len(parts) < 2:
+        return None
+    return re.sub(r"(\bslot)\s+\d+$", r"\1", parts[0], flags=re.IGNORECASE) or None
+
+
+def _spec_name(path: str | None) -> str | None:
+    """Return a spec file's name without its directories and extensions."""
+    name = (path or "").rsplit("/", 1)[-1]
+    name = re.sub(r"(\.spec)?\.[jt]sx?$", "", name)
+    return name or None
+
+
 def jira_search(job_name: str, short: str, repo_key: str, failed_tests: list[dict]) -> dict:
-    """Build the search terms and the JQL for opening and closed ci-fail bugs."""
+    """Build the search terms and the JQL for open and recently closed ci-fail bugs.
+
+    The full ProwJob name comes first: it names the repository and the branch,
+    and a ticket carries it through the pasted Prow link. The bare test name is
+    added for rhdh jobs only, because the overlay jobs share it. Broad phrases
+    such as "OCP nightly" match every stream's tickets, so they are not used;
+    the failing tests narrow the search instead.
+    """
     terms: list[str] = []
 
     def add(term: str | None) -> None:
@@ -2976,24 +3388,24 @@ def jira_search(job_name: str, short: str, repo_key: str, failed_tests: list[dic
         if value and value not in terms:
             terms.append(value)
 
-    add(short)
-    platform = platform_keyword(short)
-    add(platform)
-    if platform:
-        add(platform.replace(" helm", "").replace(" operator", ""))
-    if repo_key == "overlays":
-        add("plugin export overlays")
+    add(job_name if job_name.startswith("periodic-ci-") else None)
+    if repo_key != "overlays":
+        add(short)
+    add(platform_keyword(short))
     projects = sorted({test.get("project") for test in failed_tests if test.get("project")})
     for project in projects[:2]:
         add(project)
-    for test in failed_tests[:2]:
-        add((test.get("title") or "").split(" › ")[-1])
+    for test in failed_tests[:JQL_MAX_TESTS]:
+        title = test.get("title") or ""
+        add(title.split(" › ")[-1])
+        add(_describe_block(title))
+        add(_spec_name(test.get("file")))
     terms = terms[:JQL_MAX_TERMS]
     jql = "project = RHDHBUGS AND labels = ci-fail AND (statusCategory != Done OR resolved >= -30d)"
     if terms:
         clauses = " OR ".join(f'text ~ "\\"{term}\\""' for term in terms)
         jql = f"{jql} AND ({clauses})"
-    return {"job": job_name, "terms": terms, "jql": jql}
+    return {"job": job_name, "terms": terms, "jql": f"{jql} ORDER BY updated DESC"}
 
 
 def triage_hint(
@@ -3006,10 +3418,35 @@ def triage_hint(
     onset_reason: str,
     previous_passed: bool | None,
 ) -> tuple[str, str]:
-    """Suggest what to do with a failure. A suggestion, never a decision."""
-    if stage in {"infra", "timeout"}:
-        return "retrigger", f"the run died in the {stage} stage, before the suite judged the build"
+    """Suggest what to do with a failure. A suggestion, never a decision.
+
+    A run that died before the suite judged the build is worth a retry, unless
+    the job has been failing for a while: a long streak that predates the RC is
+    the job's own problem whatever killed the latest run, and any other long
+    streak needs a look before anyone retries it.
+    """
     consecutive = streak["consecutive_failures"]
+    if stage in {"infra", "timeout", "setup"}:
+        length = f"{'at least ' if streak.get('capped') else ''}{consecutive} runs in a row"
+        if consecutive >= STREAK_ACKNOWLEDGE_MIN and onset_state == "before-rc":
+            return (
+                "acknowledge-candidate",
+                f"the latest run died in the {stage} stage, but the job has failed {length} "
+                "since before the RC; it is broken independently of this build",
+            )
+        if consecutive >= STREAK_ACKNOWLEDGE_MIN and onset_state == "with-rc":
+            return (
+                "unclear",
+                f"the job has failed {length} since the RC first ran, the latest in the "
+                f"{stage} stage; check whether the RC breaks the setup before retrying",
+            )
+        if consecutive >= STREAK_ACKNOWLEDGE_MIN:
+            return (
+                "unclear",
+                f"the job has failed {length}, the latest in the {stage} stage, and "
+                f"{onset_reason}; find what keeps breaking it before retrying",
+            )
+        return "retrigger", f"the run died in the {stage} stage, before the suite judged the build"
     if not failed_tests:
         if flaky_tests:
             return "retrigger", "every test that failed passed on retry"
@@ -3071,6 +3508,7 @@ def triage_row(
     relevant: object,
     analysis: dict,
     make_artifacts,
+    pushed_at: str | None = None,
 ) -> dict:
     """Assemble one triage row from the analysis and the job history."""
     streak = history_streak(history, history_limit, anchor=run)
@@ -3083,15 +3521,24 @@ def triage_row(
         and (item.get("started") or "") < (run.get("started") or "")
     ]
     counts: dict[str, int] = {}
+    # A streak is one count, but its runs can have died for different reasons:
+    # record how many of the inspected failures had a failing test at all.
+    causes = {
+        "failing_tests": 1 if failed_tests else 0,
+        "no_failing_test": 0 if failed_tests else 1,
+    }
     for older in [
         item for item in previous if (item.get("result") or "").upper() in FAILED_RESULTS
     ][:TRIAGE_RECURRENCE_RUNS]:
         older_tests = _row_tests(job, older, make_artifacts)
-        if older_tests is None:
+        if older_tests is None or not older_tests["failed"]:
+            causes["no_failing_test"] += 1
             continue
+        causes["failing_tests"] += 1
         for test in older_tests["failed"]:
             identity = test_identity(test)
             counts[identity] = counts.get(identity, 0) + 1
+    streak["causes"] = causes
     for test in failed_tests:
         identity = test_identity(test)
         test["runs"] = counts.get(identity, 0) + 1
@@ -3107,7 +3554,7 @@ def triage_row(
                 test_identity(test) in older_tests["passed"] for test in failed_tests
             )
 
-    onset_state, onset_reason = rc_onset(entry.get("runs") or [], streak)
+    onset_state, onset_reason = rc_onset(entry.get("runs") or [], streak, pushed_at)
     started_with_rc = {"with-rc": True, "before-rc": False}.get(onset_state)
     hint, reason = triage_hint(
         stage=analysis["stage"],
@@ -3160,27 +3607,27 @@ def triage(
     if not scan_report.get("jobs"):
         problems.append("the scan reported no jobs, so there is no failure to triage")
 
-    targets: list[tuple[dict, dict]] = []
-    for entry in scan_report.get("jobs") or []:
-        run = triage_target(entry)
-        if run is not None:
-            targets.append((entry, run))
+    pushed = [
+        (moment, value)
+        for value in (scan_report.get("pushed") or {}).values()
+        if (moment := _optional_time(value)) is not None
+    ]
+    pushed_at = min(pushed)[1] if pushed else None
 
-    def collect(target: tuple[dict, dict]) -> dict:
-        entry, run = target
-        job = full_job_name(entry["repo"], announcement["branch"], entry["name"])
-        row_problems: list[str] = []
+    targets: list[tuple[dict, dict, dict | None]] = []
+    for entry in scan_report.get("jobs") or []:
+        run, later = triage_targets(entry)
+        if run is not None:
+            targets.append((entry, run, later))
+
+    def analyze(job: str, entry: dict, run: dict, row_problems: list[str]) -> dict:
         try:
-            history_runs = prow.job_history(job)
-        except (RcVerifyError, ValueError) as error:
-            history_runs = []
-            row_problems.append(f"{job}: the job history is unreadable: {error}")
-        try:
-            analysis = analyze_run(
+            return analyze_run(
                 job, run, make_artifacts(job, run["id"]), entry.get("repo_key") or "rhdh"
             )
         except (RcVerifyError, ValueError, KeyError, TypeError) as error:
-            analysis = {
+            row_problems.append(f"{job} run {run['id']}: {error}")
+            return {
                 "stage": "unknown",
                 "stage_reason": f"the run's artifacts could not be read: {error}",
                 "timed_out": False,
@@ -3190,7 +3637,26 @@ def triage(
                 "failed_tests": [],
                 "flaky_tests": [],
             }
-            row_problems.append(f"{job} run {run['id']}: {error}")
+
+    def collect(target: tuple[dict, dict, dict | None]) -> dict:
+        entry, run, later = target
+        job = full_job_name(entry["repo"], announcement["branch"], entry["name"])
+        row_problems: list[str] = []
+        try:
+            history_runs = prow.job_history(job)
+        except (RcVerifyError, ValueError) as error:
+            history_runs = []
+            row_problems.append(f"{job}: the job history is unreadable: {error}")
+        analysis = analyze(job, entry, run, row_problems)
+        latest = None
+        if later is not None:
+            later_analysis = analyze(job, entry, later, row_problems)
+            latest = {
+                "run": run_summary(later),
+                "stage": later_analysis["stage"],
+                "stage_reason": later_analysis["stage_reason"],
+                "failed_tests": len(later_analysis["failed_tests"]),
+            }
         try:
             row = triage_row(
                 entry,
@@ -3201,7 +3667,9 @@ def triage(
                 relevant=relevant.get((entry["repo"], entry["name"])),
                 analysis=analysis,
                 make_artifacts=make_artifacts,
+                pushed_at=pushed_at,
             )
+            row["latest"] = latest
         except (RcVerifyError, ValueError, KeyError, TypeError) as error:
             row = {
                 "repo": entry.get("repo"),
@@ -3225,6 +3693,7 @@ def triage(
                 "jira": jira_search(job, entry.get("name") or "", entry.get("repo_key") or "", []),
                 "hint": "unclear",
                 "reason": "the row could not be assembled",
+                "latest": latest,
             }
             row_problems.append(f"{job} run {run['id']}: {error}")
         return {"row": row, "problems": row_problems}
@@ -3252,11 +3721,19 @@ def render_triage_table(report: dict) -> str:
     ]
     labels = {True: "yes", False: "no", None: "—"}
     onsets = {"with-rc": "yes", "before-rc": "no", "after-rc": "after", "unknown": "?"}
+    notes: list[str] = []
     for row in report["rows"]:
         streak = row["streak"]
-        failing = f"{streak['consecutive_failures']} run(s)"
+        capped = streak.get("capped")
+        failing = f"{'≥' if capped else ''}{streak['consecutive_failures']} run(s)"
         if streak.get("failing_since"):
-            failing += f" since {streak['failing_since']}"
+            failing += f" since {'≤ ' if capped else ''}{streak['failing_since']}"
+        latest = row.get("latest")
+        if latest:
+            notes.append(
+                f"{row['repo_key']}/{row['name']}: the row is the RC run; the latest run "
+                f"{latest['run']['url']} also failed ({latest['stage']}: {latest['stage_reason']})"
+            )
         if row["failed_tests"]:
             recurring = sum(1 for test in row["failed_tests"] if test.get("recurring"))
             recurring_text = f"{recurring}/{len(row['failed_tests'])}"
@@ -3268,6 +3745,8 @@ def render_triage_table(report: dict) -> str:
             f"{row['run']['result']} | {row['stage']} | {failing} | {recurring_text} | "
             f"{onset} | {row['hint']} | {row['run']['url']} |"
         )
+    for note in notes:
+        lines.append(f"\n> {note}")
     for problem in report.get("problems") or []:
         lines.append(f"\n> {problem}")
     return "\n".join(lines)
@@ -3568,6 +4047,9 @@ def render_plan_table(report: dict) -> str:
         lines.append(f"\n> ⚠ {warning}")
     for problem in report.get("problems") or []:
         lines.append(f"\n> {problem}")
+    if not report.get("ok"):
+        count = len(report.get("open") or [])
+        lines.append(f"\n> Not covered yet: {count} open item(s), listed under `open` in the JSON.")
     return "\n".join(lines)
 
 
@@ -3655,7 +4137,7 @@ def build_parser() -> argparse.ArgumentParser:
 Examples:
   rc_verify.py parse --file announcement.txt > /tmp/rc.json
   rc_verify.py preflight --announcement /tmp/rc.json
-  rc_verify.py scan --announcement /tmp/rc.json --since 2026-12-16T00:00:00Z --format table
+  rc_verify.py scan --announcement /tmp/rc.json --format table
   rc_verify.py plan --announcement /tmp/rc.json --scan /tmp/scan.json --preflight /tmp/preflight.json
   rc_verify.py smoke-inputs --announcement /tmp/rc.json --format env
   rc_verify.py sanity --announcement /tmp/rc.json
@@ -3693,7 +4175,11 @@ and dispatching a workflow are separate writes that go through /mutation-gate.
     )
     scan_command.add_argument("--announcement", required=True, help="JSON from `parse`.")
     scan_command.add_argument(
-        "--since", help="Only runs started at or after this ISO 8601 time (default: 4 days ago)."
+        "--since",
+        help=(
+            "Only runs started at or after this ISO 8601 time (default: 6 hours before the "
+            f"first Quay push of the announced builds, else {DEFAULT_SINCE_DAYS} days ago)."
+        ),
     )
     scan_command.add_argument(
         "--repo",
@@ -3702,7 +4188,13 @@ and dispatching a workflow are separate writes that go through /mutation-gate.
         help="Which repository's nightlies to scan (default: both).",
     )
     scan_command.add_argument(
-        "--max-runs", type=int, default=DEFAULT_MAX_RUNS, help="Runs to read per job."
+        "--max-runs",
+        type=int,
+        default=DEFAULT_MAX_RUNS,
+        help=(
+            f"Runs to read per job (default: {DEFAULT_MAX_RUNS}): the newest plus the oldest "
+            "in the window."
+        ),
     )
     scan_command.add_argument(
         "--format", choices=("json", "table"), default="json", help="Output format."
@@ -3794,7 +4286,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(preflight(announcement, Quay(args.timeout)), indent=2))
             return 0
         if args.command == "scan":
-            since = _since(args.since)
+            since = _since(args.since) if args.since else None
             repo_keys = ("rhdh", "overlays") if args.repo == "both" else (args.repo,)
             report = scan(
                 announcement,

@@ -399,7 +399,7 @@ def test_a_gone_tag_with_an_unreadable_history_is_unknown_not_pruned():
 # --- Plan: the trigger guard ---
 
 
-def test_plan_blocks_every_trigger_that_pins_a_repushed_catalog_index():
+def test_plan_pins_a_repushed_catalog_index_by_its_announced_digest():
     preflight = preflight_for(repushed_index())
     assert preflight["components"]["catalog-index"]["state"] == "tag-moved"
 
@@ -408,11 +408,57 @@ def test_plan_blocks_every_trigger_that_pins_a_repushed_catalog_index():
     assert report["required"]
     for row in report["required"]:
         trigger = row["trigger"]
-        assert trigger["blocked"] is True
-        assert "2.1-134" in trigger["blocked_reason"]
-        assert INDEX_REPUSHED in trigger["blocked_reason"]
-        assert INDEX_ANNOUNCED in trigger["blocked_reason"]
-        assert "a run would test a different build" in trigger["blocked_reason"]
+        assert trigger["blocked"] is False
+        assert f"quay.io/rhdh/plugin-catalog-index@{INDEX_ANNOUNCED}" in trigger["args"]
+        assert not any("2.1-134" in arg for arg in trigger["args"])
+
+
+def test_plan_allows_a_digest_pin_when_only_the_index_tag_is_gone():
+    preflight = preflight_for(registry(remove=[("rhdh/plugin-catalog-index", "2.1-134")]))
+    assert preflight["components"]["catalog-index"]["state"] == "missing"
+
+    report = RC.plan(RC.parse_announcement(ANNOUNCEMENT_211), gap_scan(), preflight)
+
+    assert report["required"]
+    for row in report["required"]:
+        assert row["trigger"]["blocked"] is False
+        assert f"quay.io/rhdh/plugin-catalog-index@{INDEX_ANNOUNCED}" in row["trigger"]["args"]
+
+
+def test_plan_blocks_a_digest_pin_when_the_index_tag_and_digest_are_gone():
+    history = {
+        ("rhdh/plugin-catalog-index", "2.1-134"): [
+            {"name": "2.1-134", "digest": INDEX_REPUSHED, "start_ts": 1, "end_ts": 2},
+        ]
+    }
+    preflight = preflight_for(
+        registry(
+            remove=[
+                ("rhdh/plugin-catalog-index", "2.1-134"),
+                ("rhdh/plugin-catalog-index", INDEX_ANNOUNCED),
+            ],
+            history=history,
+        )
+    )
+    assert preflight["components"]["catalog-index"]["state"] == "missing"
+
+    report = RC.plan(RC.parse_announcement(ANNOUNCEMENT_211), gap_scan(), preflight)
+
+    for row in report["required"]:
+        assert row["trigger"]["blocked"] is True
+        assert INDEX_ANNOUNCED in row["trigger"]["blocked_reason"]
+
+
+def test_plan_blocks_a_digest_pin_whose_digest_is_gone():
+    preflight = preflight_for(repushed_index())
+    preflight["components"]["catalog-index"]["state"] = "mismatch"
+
+    report = RC.plan(RC.parse_announcement(ANNOUNCEMENT_211), gap_scan(), preflight)
+
+    for row in report["required"]:
+        assert row["trigger"]["blocked"] is True
+        assert INDEX_ANNOUNCED in row["trigger"]["blocked_reason"]
+        assert "mismatch" in row["trigger"]["blocked_reason"]
 
 
 def test_plan_allows_a_never_repointed_build_tag_with_the_announced_version():
@@ -429,6 +475,9 @@ def test_plan_allows_a_never_repointed_build_tag_with_the_announced_version():
     assert preflight["chart"]["state"] == "tag-moved"
     assert preflight["chart"]["same_build"] == "unmoved-build-tag"
     assert preflight["chart"]["same_build_note"] is None
+    # A proven build is the usual shape: a note, not a problem.
+    assert not any(CHART_TAG in problem for problem in preflight["problems"])
+    assert any(CHART_TAG in note and "same build" in note for note in preflight["notes"])
 
     report = RC.plan(RC.parse_announcement(ANNOUNCEMENT_211), gap_scan(), preflight)
 
@@ -606,20 +655,35 @@ def test_a_pruned_tag_blocks_the_trigger_that_pins_it():
 
     for row in report["required"]:
         assert row["trigger"]["blocked"] is True
-        assert "resolves to nothing" in row["trigger"]["blocked_reason"]
+        assert "pruned" in row["trigger"]["blocked_reason"]
+        assert "cannot be shown to exist" in row["trigger"]["blocked_reason"]
 
 
 def test_a_preflight_for_another_candidate_blocks_the_trigger():
     preflight = preflight_for(repushed_index())
     announcement = RC.parse_announcement(ANNOUNCEMENT_211)
-    announcement["components"]["catalog-index"]["tag"] = "2.1-135"
+    announcement["components"]["catalog-index"]["digest"] = INDEX_REPUSHED
 
     report = RC.plan(announcement, gap_scan(), preflight)
 
     reason = report["required"][0]["trigger"]["blocked_reason"]
     assert report["required"][0]["trigger"]["blocked"] is True
-    assert "2.1-135" in reason
-    assert "2.1-134" in reason
+    assert INDEX_REPUSHED in reason
+    assert INDEX_ANNOUNCED in reason
+    assert "re-run preflight" in reason
+
+
+def test_a_preflight_for_another_hub_tag_blocks_the_trigger():
+    preflight = preflight_for(repushed_index())
+    announcement = RC.parse_announcement(ANNOUNCEMENT_211)
+    announcement["components"]["hub"]["tag"] = "2.1-170"
+
+    report = RC.plan(announcement, gap_scan(), preflight)
+
+    reason = report["required"][0]["trigger"]["blocked_reason"]
+    assert report["required"][0]["trigger"]["blocked"] is True
+    assert "2.1-170" in reason
+    assert "2.1-169" in reason
     assert "re-run preflight" in reason
 
 
@@ -681,7 +745,14 @@ def test_y_stream_marks_every_configured_job_relevant():
 
 
 def test_plan_table_marks_informational_rows_and_hides_blocked_commands():
-    preflight = preflight_for(repushed_index())
+    preflight = preflight_for(
+        registry(
+            manifests={
+                ("rhdh/rhdh-hub-rhel10", "2.1-169"): index_manifest(HUB_MOVED, [HUB_CHILD]),
+                ("rhdh/rhdh-hub-rhel10", HUB_MOVED): index_manifest(HUB_MOVED, [HUB_CHILD]),
+            }
+        )
+    )
     scan = scan_fixture(
         Z_RHDH, Z_OVERLAYS, {("rhdh", "e2e-ocp-helm-nightly"): ("older", "SUCCESS")}
     )
@@ -880,10 +951,14 @@ def test_plan_cli_accepts_a_preflight_file(tmp_path, capsys):
 
     assert code == 0
     report = json.loads(capsys.readouterr().out)
-    assert report["required"][0]["trigger"]["blocked"] is True
+    trigger = report["required"][0]["trigger"]
+    assert trigger["blocked"] is False
+    assert f"quay.io/rhdh/plugin-catalog-index@{INDEX_ANNOUNCED}" in trigger["args"]
+    assert report["ok"] is False
+    assert report["open"]
 
 
-def test_a_tagless_hub_or_index_pins_nothing_and_cannot_reach_smoke_inputs():
+def test_a_tagless_hub_pins_nothing_a_tagless_index_pins_its_digest_and_smoke_refuses():
     announcement = RC.parse_announcement(ANNOUNCEMENT_TAGLESS_CORE)
 
     assert announcement["complete"] is False
@@ -900,7 +975,10 @@ def test_a_tagless_hub_or_index_pins_nothing_and_cannot_reach_smoke_inputs():
     }
     trigger = RC.trigger_inputs(announcement, requirement, "e2e-ocp-helm-nightly")
     assert "--tag" not in trigger["args"]
-    assert "--catalog-index-image" not in trigger["args"]
+    index = announcement["components"]["catalog-index"]
+    assert trigger["args"][trigger["args"].index("--catalog-index-image") + 1] == (
+        f"quay.io/rhdh/plugin-catalog-index@{index['digest']}"
+    )
     with pytest.raises(RC.RcVerifyError):
         RC.smoke_inputs(announcement)
 
