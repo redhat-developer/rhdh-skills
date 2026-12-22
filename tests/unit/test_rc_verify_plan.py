@@ -413,6 +413,42 @@ def test_plan_pins_a_repushed_catalog_index_by_its_announced_digest():
         assert not any("2.1-134" in arg for arg in trigger["args"])
 
 
+def test_plan_allows_a_digest_pin_when_only_the_index_tag_is_gone():
+    preflight = preflight_for(registry(remove=[("rhdh/plugin-catalog-index", "2.1-134")]))
+    assert preflight["components"]["catalog-index"]["state"] == "missing"
+
+    report = RC.plan(RC.parse_announcement(ANNOUNCEMENT_211), gap_scan(), preflight)
+
+    assert report["required"]
+    for row in report["required"]:
+        assert row["trigger"]["blocked"] is False
+        assert f"quay.io/rhdh/plugin-catalog-index@{INDEX_ANNOUNCED}" in row["trigger"]["args"]
+
+
+def test_plan_blocks_a_digest_pin_when_the_index_tag_and_digest_are_gone():
+    history = {
+        ("rhdh/plugin-catalog-index", "2.1-134"): [
+            {"name": "2.1-134", "digest": INDEX_REPUSHED, "start_ts": 1, "end_ts": 2},
+        ]
+    }
+    preflight = preflight_for(
+        registry(
+            remove=[
+                ("rhdh/plugin-catalog-index", "2.1-134"),
+                ("rhdh/plugin-catalog-index", INDEX_ANNOUNCED),
+            ],
+            history=history,
+        )
+    )
+    assert preflight["components"]["catalog-index"]["state"] == "missing"
+
+    report = RC.plan(RC.parse_announcement(ANNOUNCEMENT_211), gap_scan(), preflight)
+
+    for row in report["required"]:
+        assert row["trigger"]["blocked"] is True
+        assert INDEX_ANNOUNCED in row["trigger"]["blocked_reason"]
+
+
 def test_plan_blocks_a_digest_pin_whose_digest_is_gone():
     preflight = preflight_for(repushed_index())
     preflight["components"]["catalog-index"]["state"] = "mismatch"

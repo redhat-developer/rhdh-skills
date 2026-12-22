@@ -38,10 +38,9 @@ About sixteen hours later the same tag was pushed again and resolved to
 have tested `7c35abc8`, not the RC, while a nightly that ran before the re-push
 proved the real one. The `2.1.1` tag was created after the RC and points at yet
 another build (`641133f4…`), so it is not a substitute. This is what `tag-moved`
-looks like when it matters: preflight resolves the tag, and `plan --preflight`
-refuses every job whose overrides pin it. rhdh CI cannot take a digest override
-for the index today — `CATALOG_INDEX_IMAGE` is split on `:` — so a tag-pinned job
-cannot be made to test the announced build.
+looks like when it matters, and it is why `plan` pins the index by its announced
+digest instead of the tag: that pin blocks only when the announced digest itself
+is gone.
 
 **The operator nightly did not run on RC day (1.10.9).** The operator nightly is
 scheduled per stream, not per candidate, so a candidate announced after the
@@ -50,8 +49,10 @@ scheduled run has no operator coverage at all. Trigger it with
 
 **1.10 → 2.1 operator upgrade breaks operator-managed PostgreSQL 15 data.** The
 2.y operator ships the PostgreSQL 18 image, which cannot start on a 15 data
-directory. This is expected and is deliberately not exercised by the upgrade
-nightly; do not treat a manual upgrade attempt that hits it as a new bug.
+directory unless the PostgreSQL image is pinned to 15, as the cross-major chain
+of `/rhdh-smoke-tests` does. This is expected and is deliberately not exercised
+by the upgrade nightly; do not treat a manual upgrade attempt that hits it as a
+new bug.
 
 ## Infra and test noise that repeats every cycle
 

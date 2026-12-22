@@ -23,7 +23,7 @@ Typical session:
 
   rc_verify.py parse --file announcement.txt > /tmp/rc.json
   rc_verify.py preflight --announcement /tmp/rc.json
-  rc_verify.py scan --announcement /tmp/rc.json --since 2026-12-16T00:00:00Z
+  rc_verify.py scan --announcement /tmp/rc.json
   rc_verify.py plan --announcement /tmp/rc.json --scan /tmp/scan.json \
       --preflight /tmp/preflight.json
   rc_verify.py triage --announcement /tmp/rc.json --scan /tmp/scan.json \
@@ -1041,8 +1041,9 @@ def trigger_inputs(
     The catalog index is pinned by its announced digest (`repo@sha256:...`), so
     a tag re-pushed after the announcement cannot send the run at another
     build: rhdh CI splits the value on its last `:` and the chart renders
-    `repository@sha256` plus the hex back into the same reference, and the
-    Operator path injects the string as-is. The hub and the chart still go by
+    `repository@sha256` plus the hex back into the same reference, the
+    Operator path injects the string as-is, and the overlay harness rebuilds
+    the same reference through the chart. The hub and the chart still go by
     tag. Operator jobs cannot be pinned to the RC operator build: they install
     the newest `-v X.Y` IIB. Say so instead of printing a flag that does
     nothing. Every value is checked against the shape a real build has before it
@@ -1147,7 +1148,9 @@ def trigger_check(
 
     Every tag the trigger pins is looked up in the preflight report. Anything but
     `match` blocks the command: an RC tag that was re-pushed after the
-    announcement sends the run at a different build. The chart is the exception,
+    announcement sends the run at a different build. A catalog index pinned by
+    digest blocks only when the announced digest cannot be shown to exist. The
+    chart is the other exception,
     and the preflight report says whether it applies: the announced chart digest
     is the pipeline's build image, not the Helm chart, so an `X.Y-N-CI` tag that
     was never re-pointed and carries the announced version is the same build.
@@ -1182,9 +1185,11 @@ def trigger_check(
             continue
         if state == "match":
             continue
-        if pin.get("digest") and state == "tag-moved":
-            # Pinned by digest: the moved tag is not used, and the announced
-            # digest still exists.
+        if pin.get("digest") and (
+            state == "tag-moved" or (state == "missing" and entry.get("announced_exists"))
+        ):
+            # Pinned by digest: the tag is not used, and the announced digest
+            # still exists.
             continue
         if state in (None, "unknown"):
             reason = (
@@ -1410,7 +1415,8 @@ def smoke_inputs(announcement: dict) -> dict:
         f"{checked('catalog index tag', index.get('tag'), TAG_RE)}"
     )
     notes = [
-        "INDEX_TAG may no longer resolve to this build: pull INDEX_DIGEST, not the tag.",
+        "INDEX_TAG may no longer resolve to this build: /rhdh-smoke-tests compares it "
+        "with INDEX_DIGEST and tests the digest when the tag moved.",
         "NEXT_STREAM and NEXT_GA are left empty: /rhdh-smoke-tests resolves the next "
         "stream's latest GA itself, and only while it stays in the same major; "
         "1.y to 2.y is its opt-in cross-major chain (XMAJOR=1).",
@@ -1951,27 +1957,29 @@ def chart_build_proof(
     return {"same_build": "unmoved-build-tag", "same_build_note": None}
 
 
-def absent_tag_state(image: dict, quay: Quay) -> str:
+def absent_tag_state(image: dict, quay: Quay) -> tuple[str, bool]:
     """Tell a pruned build apart from a wrong announcement when the tag is gone.
 
     Quay garbage-collects old CI tags together with their history, so a tag that
     is absent, whose announced digest is absent too, and that Quay has no record
     of was deleted: the candidate cannot be verified any more. If the announced
-    digest still exists, only the tag is wrong, which is `missing`.
+    digest still exists, only the tag is wrong, which is `missing`. The second
+    value says whether the announced digest still resolves, so a digest pin can
+    still pull the build.
     """
     if not image.get("digest"):
-        return "missing"
+        return "missing", False
     announced = quay.manifest(image["repository"], image["digest"])
     if announced["status"] == 200:
-        return "missing"
+        return "missing", True
     history = quay.tag_history(image["repository"], image["tag"])
     if not history:
-        return "pruned"
+        return "pruned", False
     # A retained history that once carried the announced digest proves the build
     # was published, then removed.
     if any(entry.get("digest") == image["digest"] for entry in history):
-        return "pruned"
-    return "missing"
+        return "pruned", False
+    return "missing", False
 
 
 def resolve_announced(announcement: dict, quay: Quay) -> dict:
@@ -2021,12 +2029,17 @@ def resolve_announced(announcement: dict, quay: Quay) -> dict:
                             "names the build; it was garbage-collected"
                         )
                 elif manifest["status"] == 404:
-                    entry["state"] = absent_tag_state(image, quay)
+                    entry["state"], entry["announced_exists"] = absent_tag_state(image, quay)
                     if entry["state"] == "pruned":
                         problems.append(
                             f"{component}: tag {image['tag']} and the announced digest "
                             f"{image['digest']} are both gone; the build was garbage-collected "
                             "and this RC cannot be verified any more"
+                        )
+                    elif entry["announced_exists"]:
+                        problems.append(
+                            f"{image['repository']}:{image['tag']} does not exist in Quay; "
+                            f"the announced {digest} still exists"
                         )
                     else:
                         problems.append(
@@ -3339,11 +3352,15 @@ def jql_term(term: str) -> str:
 
 
 def _describe_block(title: str) -> str | None:
-    """Return a test's outermost describe block, without a trailing slot number."""
+    """Return a test's outermost describe block, without a trailing slot number.
+
+    Only a number after `slot` is dropped: a version such as `PostgreSQL 15`
+    names what the block tests.
+    """
     parts = [part.strip() for part in title.split(" › ") if part.strip()]
     if len(parts) < 2:
         return None
-    return re.sub(r"\s+\d+$", "", parts[0]) or None
+    return re.sub(r"(\bslot)\s+\d+$", r"\1", parts[0], flags=re.IGNORECASE) or None
 
 
 def _spec_name(path: str | None) -> str | None:
@@ -3405,8 +3422,8 @@ def triage_hint(
 
     A run that died before the suite judged the build is worth a retry, unless
     the job has been failing for a while: a long streak that predates the RC is
-    the job's own problem whatever killed the latest run, and one that began
-    with the RC needs a look before anyone retries it.
+    the job's own problem whatever killed the latest run, and any other long
+    streak needs a look before anyone retries it.
     """
     consecutive = streak["consecutive_failures"]
     if stage in {"infra", "timeout", "setup"}:
@@ -3422,6 +3439,12 @@ def triage_hint(
                 "unclear",
                 f"the job has failed {length} since the RC first ran, the latest in the "
                 f"{stage} stage; check whether the RC breaks the setup before retrying",
+            )
+        if consecutive >= STREAK_ACKNOWLEDGE_MIN:
+            return (
+                "unclear",
+                f"the job has failed {length}, the latest in the {stage} stage, and "
+                f"{onset_reason}; find what keeps breaking it before retrying",
             )
         return "retrigger", f"the run died in the {stage} stage, before the suite judged the build"
     if not failed_tests:
@@ -4114,7 +4137,7 @@ def build_parser() -> argparse.ArgumentParser:
 Examples:
   rc_verify.py parse --file announcement.txt > /tmp/rc.json
   rc_verify.py preflight --announcement /tmp/rc.json
-  rc_verify.py scan --announcement /tmp/rc.json --since 2026-12-16T00:00:00Z --format table
+  rc_verify.py scan --announcement /tmp/rc.json --format table
   rc_verify.py plan --announcement /tmp/rc.json --scan /tmp/scan.json --preflight /tmp/preflight.json
   rc_verify.py smoke-inputs --announcement /tmp/rc.json --format env
   rc_verify.py sanity --announcement /tmp/rc.json

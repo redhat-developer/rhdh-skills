@@ -292,7 +292,8 @@ The catalog index is always pinned by its announced digest, so a re-pushed index
 tag cannot send the run at another build. rhdh CI splits the override on its
 last `:` and the chart renders `repository@sha256` plus the hex back into the
 same reference, which is how the disconnected jobs already pin it. The Operator
-path and the overlay harness take the string as-is. Re-scan after the run and
+path takes the string as-is, and the overlay harness rebuilds the same reference
+through the chart. Re-scan after the run and
 confirm the log shows the announced index digest; if it does not, report that
 the override did not take instead of counting the run.
 
@@ -306,7 +307,8 @@ only the index.
   `blocked_reason` names the tag, the digest it resolves to now, and the
   announced digest: **a run would test a different build**.
 - **Index digest.** It blocks only when preflight cannot show that the announced
-  digest still exists (`mismatch`, `missing`, `pruned`).
+  digest still exists: `mismatch`, `pruned`, or `missing` with the digest gone
+  too. A missing tag whose announced digest still resolves does not block.
 - **Unknown pin.** An `unknown` pin blocks too, with a reason that the pin could
   not be verified: re-run preflight instead of reading it as a moved build.
 - **Chart.** Preflight decides. The announced chart digest is the pipeline's
@@ -394,8 +396,8 @@ step never counts as "before the RHDH step".
   tests failed for two or more runs, or the run died before the suite (`infra`,
   `setup`, `timeout`) in a streak of three or more.
 - `possible-blocker` — the failures began when the RC first ran.
-- `unclear` — anything else, including a long `infra`/`setup` streak that began
-  with the RC.
+- `unclear` — anything else, including a long `infra`/`setup`/`timeout` streak
+  that did not start before the RC.
 
 Run each row's `jira.jql` through `/rhdh-jira-api`. It searches open and
 recently closed `RHDHBUGS` bugs labelled `ci-fail`, newest first, using:
@@ -407,7 +409,7 @@ recently closed `RHDHBUGS` bugs labelled `ci-fail`, newest first, using:
 - up to five failing tests, with their describe block and spec file.
 
 The query has no branch filter, so drop tickets that are about another stream
-(`main`, an older `release-x.y`) before you cite one. The script never talks to
+(`main`, an older `release-X.Y`) before you cite one. The script never talks to
 Jira and holds no credential; it only prints the query. Then present **one
 table** of every failed job, relevant and informational, with the ticket key and
 status:

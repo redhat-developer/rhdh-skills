@@ -741,6 +741,18 @@ def test_jira_describe_block_drops_a_trailing_slot_number():
     assert "RDS PostgreSQL slot" in search["terms"]
 
 
+def test_jira_describe_block_keeps_a_version_number():
+    search = RC.jira_search(
+        "job",
+        "e2e-ocp-operator-nightly",
+        "rhdh",
+        [{"title": "PostgreSQL 15 \u203a retains catalog data", "project": "showcase-runtime"}],
+    )
+
+    assert "PostgreSQL 15" in search["terms"]
+    assert "PostgreSQL" not in search["terms"]
+
+
 def test_jira_terms_are_escaped_and_bounded():
     tests = [{"title": f'test {index} \u203a a "quoted" title'} for index in range(10)]
 
@@ -1166,6 +1178,21 @@ def test_a_long_infra_streak_that_predates_the_rc_is_an_acknowledge_candidate():
     assert hint == "acknowledge-candidate"
     assert "at least 10 runs" in reason
     assert short == "retrigger"
+
+
+def test_a_long_infra_streak_that_did_not_predate_the_rc_is_unclear():
+    for onset in ("after-rc", "unknown"):
+        hint, _ = RC.triage_hint(
+            stage="setup",
+            failed_tests=[],
+            flaky_tests=[],
+            streak={"consecutive_failures": RC.STREAK_ACKNOWLEDGE_MIN, "capped": False},
+            onset_state=onset,
+            onset_reason="the failures began after the RC build first ran",
+            previous_passed=None,
+        )
+
+        assert hint == "unclear"
 
 
 def test_triage_uses_the_scan_push_time_for_a_job_that_proves_no_build():
