@@ -71,7 +71,7 @@ Read `overlay-repo/workspaces/<ws>/source.json` `repo-flat`:
 Tag shape (from `.tekton/updatePLRs.sh`):
 
 ```text
-konflux.additional-tags="<xy>--<pluginVersion>,<x.y.z>--<pluginVersion>"
+konflux.additional-tags="<X.Y>--<pluginVersion>,<X.Y.Z>--<pluginVersion>"
 # e.g. 2.0--0.0.3,2.0.0--0.0.3
 ```
 

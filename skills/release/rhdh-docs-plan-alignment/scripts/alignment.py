@@ -9,7 +9,7 @@ release, worst first:
                       with no docs-team issue anywhere in their subtree;
 2. unlabeled       -- Features whose docs issues exist but none carries the
                       must-have or nice-to-have label;
-3. stuck           -- docs-team Features still on the rhdh-x.y-candidate
+3. stuck           -- docs-team Features still on the rhdh-X.Y-candidate
                       label without the release fix version;
 4. orphans         -- labeled docs issues with the fix version whose parent
                       chain reaches no Feature in the plan;
@@ -238,7 +238,7 @@ def normalize_release(release: str) -> tuple[str, str]:
     """Split a user-facing release into its Jira fix version and candidate label.
 
     Jira names releases x.y.0; the candidate label on RHDHPLAN Features is
-    rhdh-x.y-candidate. Only digits and dots are accepted — the value is
+    rhdh-X.Y-candidate. Only digits and dots are accepted — the value is
     interpolated into JQL, so anything else is rejected rather than escaped.
     """
     if not re.match(RELEASE_PATTERN, release.strip()):

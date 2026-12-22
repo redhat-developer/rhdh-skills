@@ -52,7 +52,7 @@ Used on current stable branches. Hub, operator, and must-gather share `rhdh-pipe
 
 ```bash
 cd .tekton
-./generatePipelineRuns.sh -t <x.y>    # e.g. 1, 1.10
+./generatePipelineRuns.sh -t <X.Y>    # e.g. 1, 1.10
 ```
 
 - Version `1` → files like `rhdh-hub-1-push.yaml`, branch `rhdh-1-rhel-9`
@@ -92,7 +92,7 @@ No `must-gather` or `rag-content` PLRs on this layout.
 
 ```bash
 cd .tekton
-./generatePipelineRuns.sh -t <x.y>    # e.g. 1.9
+./generatePipelineRuns.sh -t <X.Y>    # e.g. 1.9
 ```
 
 Produces `rhdh-{hub,operator,operator-bundle}-1-9-{push,pull}.yaml` via `sed` on per-component templates; updates FBC `target_branch` to `rhdh-1.9-rhel-9`.

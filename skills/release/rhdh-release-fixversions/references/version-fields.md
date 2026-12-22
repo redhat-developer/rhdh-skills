@@ -7,20 +7,20 @@
 | RHIDP | Canonical metadata when the version exists here |
 | RHDHPLAN | Planning Features; second canonical source |
 | RHDHBUGS | Defects and CVEs; third canonical source |
-| RHDHSUPP | Derived stream mirror: one `x.y` version per shipped `x.y.0` release; never canonical, never pruned |
+| RHDHSUPP | Derived stream mirror: one `X.Y` version per shipped `x.y.0` release; never canonical, never pruned |
 
 ## RHDHSUPP stream versions
 
 Support cases report versions without a z-stream (`1.10`, `2.1`, `1.9`), so
 RHDHSUPP holds one version per y-stream. Each **shipped** `x.y.0` release in
-the managed projects is mirrored there as `x.y`. A stream has shipped when a
+the managed projects is mirrored there as `X.Y`. A stream has shipped when a
 patch version (`x.y.1` or later) exists or the `.0` is marked released —
 support cases never arrive before GA, so future releases get no mirror, and
 an archived-but-never-released `.0` (a stream we are not doing) gets none
 either:
 
 - The mirror copies the canonical `x.y.0` metadata (description, dates,
-  `released`/`archived`) with the name swapped to `x.y`.
+  `released`/`archived`) with the name swapped to `X.Y`.
 - `plan`/`ensure x.y.0` emit the RHDHSUPP create or update alongside the
   managed operations once the stream has shipped; plan rows carry
   `mapped_from` naming the release. A plan that itself marks the `.0`
@@ -129,7 +129,7 @@ When `startDate` or `releaseDate` on the target metadata is still empty:
 | `startDate` | Code Freeze of the **prior release's** Feature |
 
 `startDate` comes from the prior release's Code Freeze. The prior release of
-a patch (`x.y.z`, z ≥ 1) is the previous patch in the same stream, or the
+a patch (`X.Y.Z`, Z ≥ 1) is the previous patch in the same stream, or the
 `.0` for the first patch. The prior release of a stream release (`x.y.0`) is
 the nearest preceding stream that is not abandoned; a stream whose every
 version is archived without release does not count. When the prior release

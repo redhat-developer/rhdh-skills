@@ -5,7 +5,7 @@ description: >-
   using the invoker's local Jira credentials — create missing versions, align
   dates and released or archived flags, and delete or archive orphans when
   explicitly requested. Mirrors each shipped x.y.0 release into RHDHSUPP as an
-  x.y stream version — once a patch version exists or the release is marked
+  X.Y stream version — once a patch version exists or the release is marked
   released — so support-case issues can carry their reported version.
   Use for "sync fix versions", "create fix version 1.11.0 in all projects",
   "list fix versions", "fix version drift", "align Jira versions for the
@@ -27,7 +27,7 @@ compatibility: >-
 # RHDH release fix versions
 
 Keep the same fix-version names and metadata on RHIDP, RHDHPLAN, and RHDHBUGS.
-Every shipped `x.y.0` release is also mirrored into RHDHSUPP as an `x.y`
+Every shipped `x.y.0` release is also mirrored into RHDHSUPP as an `X.Y`
 stream version, because support cases report versions without a z-stream.
 A stream counts as shipped once a patch version (`x.y.1` or later) exists or
 the `.0` is marked released — support cases never arrive before GA, so
@@ -133,7 +133,7 @@ fix versions; invoke `/rhdh-jira-create` for the RHDHPLAN release Feature
 with `/rhdh-platform-lifecycle` when the API lookup fails or is ambiguous.
 
 When closing an **x.y.0** release that has shipped, `close-check` also reports
-`supp_stream`: whether RHDHSUPP holds the `x.y` stream version. A missing
+`supp_stream`: whether RHDHSUPP holds the `X.Y` stream version. A missing
 stream version is a warning, never a close blocker — create it with
 `ensure VERSION --released` (the close-out itself ships the mirror in the same
 plan) when you want support-case enrichment to work for that stream. Before
@@ -153,7 +153,7 @@ the stream ships, `close-check` shows no `supp_stream`.
   subcommand. Auth follows the exception documented in `rest-api-fallback.md`.
 - In-scope projects are defined in `rhdh-jira-projects.md` under `rhdh-context`.
   RHDHSUPP holds one derived version per shipped y-stream: each `x.y.0`
-  release in the managed projects is mirrored there as `x.y`, because support
+  release in the managed projects is mirrored there as `X.Y`, because support
   cases report versions without a z-stream. Shipped means a patch version
   exists or the `.0` is released; an archived-but-never-released `.0` is a
   stream we are not doing and gets no mirror. RHDHSUPP is never canonical,
@@ -166,7 +166,7 @@ after a read-only list, status, or diff), the CLI subcommand is cited, and each
 approved operation has a reported outcome. For every version discussed, report
 each in-scope project's lifecycle (`unreleased`, `released`, or `archived`), not
 merely whether the name exists — for a shipped `x.y.0` release that includes
-the RHDHSUPP `x.y` stream version. A drift report names the canonical source
+the RHDHSUPP `X.Y` stream version. A drift report names the canonical source
 project per version (RHIDP, else RHDHPLAN, else RHDHBUGS). A version the user
 named that appears in no project is reported absent unless `ensure` created it.
 Partial apply is a partial result, not success.

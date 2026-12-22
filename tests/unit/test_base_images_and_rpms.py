@@ -237,7 +237,7 @@ class TestAnalyzeBaseImagesScript:
             env=_clean_rhdh_env(),
         )
         assert result.returncode == 0
-        assert "no well-formed x.y-z or x.y.z-z tag" in result.stdout
+        assert "no well-formed X.Y-N or X.Y.Z-N tag" in result.stdout
         assert "SKIPPED (no well-formed tag" in result.stdout
 
 

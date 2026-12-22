@@ -14,7 +14,7 @@ Refresh **base images** and **RPM lockfiles** in the GitHub hub/operator/must-ga
 | rhdh-plugin-catalog | `builder.Containerfile` FROM + `.nvm/` + `konflux.additional-tags` `node-v*` | none |
 | rhdh-plugin-export-overlays | `versions.json` `node` | none |
 
-Upstream helper scripts live in GitLab midstream [rhidp/rhdh](https://gitlab.cee.redhat.com/rhidp/rhdh). For RHDH 1.y, branch is `rhdh-<stream>-rhel-9`; for RHDH 2.y, branch is either `main` or `release-2.y`. 
+Upstream helper scripts live in GitLab midstream [rhidp/rhdh](https://gitlab.cee.redhat.com/rhidp/rhdh). For RHDH 1.y, branch is `rhdh-<stream>-rhel-9`; for RHDH 2.y, branch is either `main` or `release-2.y`.
 
 ## Prerequisites
 
@@ -39,8 +39,8 @@ Accepted `-b` values: `main` or any `release-*` branch (e.g. `release-1.9`, `rel
 | GitHub branch (`-b`) | GitLab scripts branch (`-sb` for `updateBaseImages.sh`) | plugin-catalog GitLab branch |
 |----------------------|---------------------------------------------------------|------------------------------|
 | `main` | `main` | `main` |
-| `release-2.Y` | `release-2.Y` | `release-2.Y` |
-| `release-1.Y` | `rhdh-1.Y-rhel-9` | `rhdh-1.Y-rhel-9` |
+| `release-2.y` | `release-2.y` | `release-2.y` |
+| `release-1.y` | `rhdh-1.y-rhel-9` | `rhdh-1.y-rhel-9` |
 
 Verify the target branch exists in each repo before running.
 
@@ -105,7 +105,7 @@ Or run the analyzer directly:
   -w ~/RHDH/rhdh-operator
 ```
 
-The analyzer reports **current vs latest** per `FROM` line, flags malformed tags, and warns on **UBI minor skew** within a file. Tags must be `major.minor-buildid` or `x.y.z-buildid`; bare numeric registry tags are ignored (same rules as `updateBaseImages.sh`). Requires `skopeo login registry.redhat.io`.
+The analyzer reports **current vs latest** per `FROM` line, flags malformed tags, and warns on **UBI minor skew** within a file. Tags must be `major.minor-buildid` or `X.Y.Z-buildid`; bare numeric registry tags are ignored (same rules as `updateBaseImages.sh`). Requires `skopeo login registry.redhat.io`.
 
 Each registry `FROM` needs a comment URL on the line above:
 

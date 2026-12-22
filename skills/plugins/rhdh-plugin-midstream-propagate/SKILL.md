@@ -71,7 +71,7 @@ Goal: same file set `sync-midstream.sh --force-clone '<ws>'` would refresh for *
 2. Apply upstream deltas at `$SHA` into `workspaces/<ws>/` — at minimum root `package.json` / `yarn.lock` (the tree that owns the lockfile) and any plugin `package.json` version bumps; expand to plugin sources when the Version Packages change is not lock/metadata-only. Do not apply lock/resolution pins only under `plugins/<name>/`.
 3. Align `plugin_builds/<ws>/*.json` `registryReference` tags (`quay.io/rhdh/...:<rhdh>--<pluginVer>`, e.g. `2.0.0--0.0.3`).
 4. Bump associated `.tekton/` PLRs / Containerfiles:
-   - `konflux.additional-tags` → `<xy>--<ver>,<x.y.z>--<ver>` (e.g. `2.0--0.0.3,2.0.0--0.0.3`)
+   - `konflux.additional-tags` → `<X.Y>--<ver>,<X.Y.Z>--<ver>` (e.g. `2.0--0.0.3,2.0.0--0.0.3`)
    - `DESCRIPTION` plugin version fragment
    - `UPSTREAM_REPO` overlays tree SHA when known
    - Or regenerate the affected PLRs via `.tekton/updatePLRs.sh` (see reference: nested `--path '<ws>/plugins/<plugin>'` vs flat `--package`; gate on `source.json` `repo-flat`)
@@ -104,7 +104,7 @@ Pushing a branch, commenting, opening the overlays PR, and opening the catalog M
 - [ ] overlays `repo-ref` + metadata versions/OCI tags updated and merged
 - [ ] catalog `overlay-repo/workspaces/<ws>/` matches overlays
 - [ ] catalog `workspaces/<ws>/` reflects `$SHA` at the yarn.lock-owning root (lock/resolutions/versions as needed)
-- [ ] `plugin_builds/` + `.tekton/` tags match new plugin versions (`x.y.z--<pluginVer>`)
+- [ ] `plugin_builds/` + `.tekton/` tags match new plugin versions (`X.Y.Z--<pluginVer>`)
 - [ ] Catalog MR on CEE GitLab; Jira linked
 
 ## Example (RHIDP-16097 / app-defaults)

@@ -297,7 +297,7 @@ def test_an_existing_entrys_invalid_update_is_not_written(mod):
 
 
 # ---------------------------------------------------------------------------
-# A bare x.y (what the planned-release spreadsheet path normalizes to) is a
+# A bare X.Y (what the planned-release spreadsheet path normalizes to) is a
 # transcription bug, not an out-of-scope z-stream
 # ---------------------------------------------------------------------------
 

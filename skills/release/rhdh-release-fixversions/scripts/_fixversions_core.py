@@ -188,7 +188,7 @@ def supp_stream_operations(
     target_meta: dict[str, Any],
     canonical_project: str | None,
 ) -> list[dict[str, Any]]:
-    """Create/update the RHDHSUPP x.y mirror of an x.y.0 release.
+    """Create/update the RHDHSUPP X.Y mirror of an x.y.0 release.
 
     The mirror copies the canonical x.y.0 metadata with the name swapped to
     the stream name, but only once the stream has shipped (a patch version
@@ -470,7 +470,7 @@ def prior_release_name(
     """The release immediately preceding this one.
 
     startDate comes from the prior release's code freeze. For a patch
-    (x.y.z, z >= 1) the prior is the previous patch in the same stream, or
+    (X.Y.Z, Z >= 1) the prior is the previous patch in the same stream, or
     the .0 for the first patch. For a stream release (x.y.0) the prior is
     the nearest preceding stream that is not abandoned — in flight or
     shipped, with or without its .0 present.

@@ -290,7 +290,7 @@ re-pointed, the version annotation disagrees, or the tag history could not be
 read. Without `--preflight` every trigger carries an `unchecked` warning instead.
 
 Operator jobs cannot be pinned to the RC operator build: they install the newest
-`-v x.y` IIB and the image override only pins the hub. Say that when you report
+`-v X.Y` IIB and the image override only pins the hub. Say that when you report
 an operator gap instead of implying the run will exercise the announced operator.
 
 `partial-only` is not a pass. Ask the user whether the unverified component is
@@ -414,8 +414,8 @@ uv run scripts/rc_verify.py smoke-inputs --announcement /tmp/rc.json
 uv run scripts/rc_verify.py smoke-inputs --announcement /tmp/rc.json --format env
 ```
 
-It prints `MODE=rc`, `STREAM`, `TARGET_VER`, `TARGET_CHART` (`x.y-N-CI`; Quay
-carries no bare `x.y-N` chart tag), `CHART_REF`, `INDEX_TAG`, `INDEX_DIGEST`,
+It prints `MODE=rc`, `STREAM`, `TARGET_VER`, `TARGET_CHART` (`X.Y-N-CI`; Quay
+carries no bare `X.Y-N` chart tag), `CHART_REF`, `INDEX_TAG`, `INDEX_DIGEST`,
 `HUB_DIGEST`, `OPERATOR_DIGEST`, `BUNDLE_DIGEST`, `PREV_GA`, `NEXT_STREAM`, and
 `NEXT_GA`, plus notes. The smoke asserts the deployed hub, catalog index,
 operator, and source-IIB bundle against these digests; an announcement without
@@ -435,14 +435,14 @@ smoke as out of scope instead of inventing an index.
   rhdh-plugin-catalog checkout; `/rhdh-context` resolves it) and the
   `KUBECONFIG` or console URL. The catalog-index check tests `INDEX_DIGEST` when
   the tag was re-pushed, and the chain installs `CHART_REF` + `TARGET_CHART` and
-  the moving `-v x.y` IIB: only the announced digests name the candidate, so a
+  the moving `-v X.Y` IIB: only the announced digests name the candidate, so a
   smoke pass means those digests were deployed, not just the tags.
-- `PREV_GA` is `x.y.(z-1)` for a z-stream, so the chain installs the previous GA
+- `PREV_GA` is `X.Y.(Z-1)` for a z-stream, so the chain installs the previous GA
   first. It is empty for `x.y.0`, the first GA of a stream: install `TARGET_VER`
   fresh instead of inventing a predecessor.
 - `NEXT_STREAM` and `NEXT_GA` stay empty here: the smoke resolves the next
   stream's latest GA itself, and only while it stays in the same major. There is
-  no 1.x → 2.x step; do not add one.
+  no 1.y → 2.y step; do not add one.
 
 Report the smoke as its own row. Never infer it from the Prow results. Carry
 its `⚠️ unproven` and `IIB moved` rows over as they are: neither verifies the

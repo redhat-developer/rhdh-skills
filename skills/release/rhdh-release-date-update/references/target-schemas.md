@@ -57,12 +57,12 @@ path, reading the RHDH release schedule spreadsheet):
 
 | `/rhdh-release-schedule` reports | Source-JSON key |
 |---|---|
-| `version` (normalized to `x.y`, e.g. `"2.2"`) | `x.y.0`, e.g. `"2.2.0"` — restore the patch component |
+| `version` (normalized to `X.Y`, e.g. `"2.2"`) | `x.y.0`, e.g. `"2.2.0"` — restore the patch component |
 | `feature_freeze` | `feature_freeze` |
 | `code_freeze` | `code_freeze` |
 | `ga_date` | `ga_push` — same field, different name on this path |
 
-Transcribed unchanged, a planned release's bare `x.y` version is reported
+Transcribed unchanged, a planned release's bare `X.Y` version is reported
 `invalid` rather than silently treated as a z-stream, and its `ga_date` key is
 simply absent from `REQUIRED_FIELDS`, so a new GitLab entry is reported
 `incomplete` for a field that was in fact supplied, just under the wrong name.
@@ -100,7 +100,7 @@ release query also returns z-streams such as `1.10.5`; the script reports those
 as `skipped-zstream` and never writes them. Do not add z-stream versions to the
 source JSON.
 
-A bare `x.y`, such as what the planned-release path returns before its patch
+A bare `X.Y`, such as what the planned-release path returns before its patch
 component is restored (see above), is a different problem — not a z-stream,
 but a transcription bug — and is reported `invalid` rather than `skipped-zstream`
 so it does not read as merely out of scope.

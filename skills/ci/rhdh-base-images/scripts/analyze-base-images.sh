@@ -102,7 +102,7 @@ command -v skopeo >/dev/null 2>&1 || { echo "skopeo required" >&2; exit 1; }
 GLIT="${RHDH_BUILD_SCRIPTS}/getLatestImageTags.sh"
 UPDATE="${RHDH_BUILD_SCRIPTS}/updateBaseImages.sh"
 
-# Match updateBaseImages.sh: x.y-timestamp or x.y.z-timestamp (not bare timestamps like 1780432632).
+# Match updateBaseImages.sh: X.Y-timestamp or X.Y.Z-timestamp (not bare timestamps like 1780432632).
 RHEC_TAG_VERSION_PREFIX='[0-9]+\.[0-9]+(\.[0-9]+)?-'
 
 is_well_formed_rhec_tag() {
@@ -208,7 +208,7 @@ for cf in "${FILES[@]}"; do
 		echo "    comment: ${last_comment:-"(none — add # https://registry.../image above FROM)"}"
 		echo "    current: ${current_tag}"
 		if ! is_well_formed_rhec_tag "$current_tag"; then
-			echo "    warning: current tag is not well-formed x.y-z or x.y.z-z (updateBaseImages.sh will skip)"
+			echo "    warning: current tag is not well-formed X.Y-N or X.Y.Z-N (updateBaseImages.sh will skip)"
 		fi
 
 		glit_tag=$(resolve_glit_tag "$last_comment")
@@ -218,7 +218,7 @@ for cf in "${FILES[@]}"; do
 		if [[ -n "$latest_tag" ]]; then
 			echo "    latest:  ${latest_tag}"
 		elif [[ -n "$latest_raw" ]]; then
-			echo "    latest:  (no well-formed x.y-z or x.y.z-z tag; filter: ${glit_tag})"
+			echo "    latest:  (no well-formed X.Y-N or X.Y.Z-N tag; filter: ${glit_tag})"
 		else
 			echo "    latest:  (query failed — check registry login)"
 		fi

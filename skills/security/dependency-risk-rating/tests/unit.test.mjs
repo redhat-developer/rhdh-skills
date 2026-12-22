@@ -85,7 +85,7 @@ describe('multiple resolved versions', () => {
     ]);
   });
 
-  it('keeps 0.x minor lines apart', () => {
+  it('keeps 0.y.z minor lines apart', () => {
     assert.deepEqual(bumps(['0.2.1', '0.3.1'], ['0.2.2', '0.3.2']), [
       { from: '0.2.1', to: '0.2.2', kind: 'updated', type: 'patch', effectiveType: 'minor', direct: false },
       { from: '0.3.1', to: '0.3.2', kind: 'updated', type: 'patch', effectiveType: 'minor', direct: false },
