@@ -514,8 +514,11 @@ smoke as out of scope instead of inventing an index.
   first. It is empty for `x.y.0`, the first GA of a stream: install `TARGET_VER`
   fresh instead of inventing a predecessor.
 - `NEXT_STREAM` and `NEXT_GA` stay empty here: the smoke resolves the next
-  stream's latest GA itself, and only while it stays in the same major. There is
-  no 1.y → 2.y step; do not add one.
+  stream's latest GA itself, and only while it stays in the same major.
+- An upgrade from the previous major into a 2.y RC ("1.10.9 → 2.1.1") is the
+  smoke's opt-in cross-major chain. Pass `XMAJOR=1` only when the user or
+  release owner asks for it. It keeps PostgreSQL 15, and its Operator half
+  needs a second cluster.
 
 Report the smoke as its own row. Never infer it from the Prow results. Carry
 its `⚠️ unproven` and `IIB moved` rows over as they are: neither verifies the

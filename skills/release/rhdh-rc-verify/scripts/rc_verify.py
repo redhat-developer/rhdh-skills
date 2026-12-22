@@ -1412,8 +1412,8 @@ def smoke_inputs(announcement: dict) -> dict:
     notes = [
         "INDEX_TAG may no longer resolve to this build: pull INDEX_DIGEST, not the tag.",
         "NEXT_STREAM and NEXT_GA are left empty: /rhdh-smoke-tests resolves the next "
-        "stream's latest GA itself, and only while it stays in the same major "
-        "(never 1.y to 2.y).",
+        "stream's latest GA itself, and only while it stays in the same major; "
+        "1.y to 2.y is its opt-in cross-major chain (XMAJOR=1).",
     ]
     if patch == 0:
         notes.append(
