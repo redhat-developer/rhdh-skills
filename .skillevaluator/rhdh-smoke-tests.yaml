@@ -1,0 +1,34 @@
+# Audited SkillSpector suppression baseline for skills/release/rhdh-smoke-tests.
+# Each rule suppresses one reviewed, intentional pattern by rule id, with
+# the reason it was audited; the id, path, and message globs are narrow, so PE3
+# covers only the kubeconfig token in SKILL.md (its other credential-path
+# patterns stay live) and AST4 cannot reach anything but a bundled script.
+version: 2
+scanner_version: "2.13.7"
+rules:
+  - id: PE3
+    path: "SKILL.md"
+    message: "*kubeconfig*"
+    reason: >
+      PE3 matches the bare token "kubeconfig" (SkillSpector pattern
+      "kubeconfig", confidence 0.6), not an instruction to read a credential.
+      The remaining matches are the `export KUBECONFIG=/path/to/smoke.kubeconfig`
+      line of Shared setup and the cross-major chain's second-cluster file
+      (`XM_KUBECONFIG`), and they are the opposite of privilege escalation:
+      oc login rewrites the current context of whichever config it uses, so a
+      dedicated file keeps the smoke login off the user's default or Konflux
+      login, and that same file is what the parallel Helm and Operator
+      subagents get so they cannot share or inherit each other's context.
+      The other, purely descriptive mentions are already reworded to "cluster
+      login". The message glob limits the rule to this token in SKILL.md, so
+      any other credential path there, or any reference in a bundled script,
+      still fails the gate.
+  - id: AST4
+    path: "scripts/*.py"
+    reason: >
+      Both hits are subprocess.run with a list argv and no shell: verify_ns.py
+      builds ["oc", *args] and operator_upgrade.py the same, where each element
+      is a fixed flag or a namespace, name, or CSV the previous oc call
+      returned. Nothing is interpolated into a shell string, so there is no
+      command-injection surface; the analyzer flags the subprocess module
+      itself.
