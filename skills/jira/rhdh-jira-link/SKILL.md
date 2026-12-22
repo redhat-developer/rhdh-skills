@@ -2,8 +2,9 @@
 name: rhdh-jira-link
 description: >-
   Ties a GitHub pull request or GitLab merge request to an RHDH Jira issue in
-  RHIDP, RHDHPLAN, RHDHBUGS, or RHDHSUPP: attach the Jira Web link titled
-  `repo #N: <title>` for GitHub PRs and `repo !N: <title>` for GitLab MRs,
+  RHIDP, RHDHPLAN, RHDHBUGS, or RHDHSUPP: attach the Jira Web link in the
+  `repo #N: PR title` format for GitHub PRs and `repo !N: MR title` for
+  GitLab MRs,
   post or update the structured comment, fill empty issue
   fields, move an RHDHPLAN Epic, Story, or Task to RHIDP, and mark a Web link
   merged or closed. Raises the PR or MR first when one does not exist yet. Use
@@ -12,6 +13,9 @@ description: >-
   comment step, or a PR outside the rhdh-plugins and community-plugins monorepo
   flow. The full monorepo flow — build, changeset, recordings — is rhdh-pr-create.
 compatibility: "Node on PATH; gh for GitHub and glab for GitLab; a Jira API token via JIRA_API_TOKEN or the .jira-token file acli uses."
+metadata:
+  author: Red Hat Developer Hub
+  tags: [jira, links, github, gitlab]
 ---
 
 # Jira PR / MR links

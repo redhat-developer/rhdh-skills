@@ -3,9 +3,13 @@
 # this repo (paths: skills). On PRs only the changed skills are scanned;
 # pushes to main and manual dispatches scan the whole collection
 # (scan-mode: auto). Advisory mode: findings are reported, but a failing
-# skill does not fail the job yet. Fork PRs get the same check; results
+# skill does not fail the job yet. incomplete: report also keeps a scan
+# whose scanner could not fully analyze a skill (skillspector's bounded
+# static parser gives up on large scripts) non-blocking in advisory mode;
+# the incomplete result is still reported as a warning and never published
+# to Code Scanning. Fork PRs get the same check; results
 # are in the run's artifacts (upstream comments same-repo PRs only).
-# Pinned evaluator commit and image digest from CI bundle 1.4.0.
+# Pinned evaluator commit and image digest from CI bundle 1.5.0.
 name: Skill checks
 on:
   pull_request:
@@ -16,16 +20,21 @@ permissions:
   contents: read
 jobs:
   skills:
-    uses: NVIDIA/SkillEvaluator/.github/workflows/evaluate-skills.yml@4ed3aecd24d368b74e9e9ea21fac08a104723667
+    uses: NVIDIA/SkillEvaluator/.github/workflows/evaluate-skills.yml@f6b4357ef8d2f0fa13642cccf7db324cb0d4a7d2
     with:
-      image: ghcr.io/nvidia/skillevaluator-tier1@sha256:8302f0d2674759782bc8f59ed78ce4a1ba3de1c4bd01e3c1c17025780f92d674
+      image: ghcr.io/nvidia/skillevaluator-tier1@sha256:5c75c7fbb74be9a5c38648031a15a29c6e7ac8a79234cb8c37edfa1ae580e011
       paths: skills
       min-score: 100
       # Advisory for now: verdicts and artifacts are produced, but the job
       # stays green. The collection is not yet at min-score 100; blocking
       # here would fail every PR on preexisting findings. Flip back to
-      # strict once the library is clean.
+      # strict (and drop incomplete: report, which requires advisory) once
+      # the library is clean.
       enforcement-mode: advisory
+      # 1.4.0 could not downgrade a scan with an incomplete scanner
+      # (skillspector partial on large JS scripts), so advisory mode still
+      # exited 1 and every PR went red. 1.5.0 can report those instead.
+      incomplete: report
       security-baselines: true
       scan-mode: auto
       llm: false
