@@ -9,6 +9,8 @@ checkout core.bare=true) and points `git add` at the real index.
 from __future__ import annotations
 
 import subprocess
+import sys
+from pathlib import Path
 
 from conftest import GIT_LOCAL_ENV_VARS, git_env
 
@@ -98,3 +100,37 @@ def test_dynamic_config_environment_does_not_reach_a_temporary_repo(tmp_path, mo
 
     assert result.returncode == 1
     assert result.stdout == ""
+
+
+def test_a_plain_git_call_under_a_hook_cannot_reach_the_hooks_repo(tmp_path):
+    """The pytest pre-commit hook runs the suite with GIT_DIR and GIT_INDEX_FILE set.
+
+    Not every git call passes env=git_env(); bundled scripts inherit the process
+    environment. Importing conftest must scrub it, or this commit lands in `outer`.
+    """
+    outer = tmp_path / "outer"
+    outer.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=outer, check=True, env=git_env())
+    inner = tmp_path / "inner"
+    code = (
+        "import conftest, subprocess\n"
+        f"subprocess.run(['git', 'init', '-q', {str(inner)!r}], check=True)\n"
+        f"subprocess.run(['git', '-C', {str(inner)!r}, '-c', 'user.name=t', '-c', 'user.email=t@t',"
+        " 'commit', '-q', '--allow-empty', '-m', 'leak'], check=True)\n"
+    )
+    hook_env = git_env(
+        GIT_DIR=str(outer / ".git"),
+        GIT_INDEX_FILE=str(outer / ".git" / "index"),
+        PYTHONPATH=str(Path(__file__).resolve().parents[1]),
+    )
+
+    subprocess.run([sys.executable, "-c", code], cwd=tmp_path, check=True, env=hook_env)
+
+    outer_log = subprocess.run(
+        ["git", "log", "--all", "--format=%s"],
+        cwd=outer,
+        capture_output=True,
+        text=True,
+        env=git_env(),
+    ).stdout
+    assert "leak" not in outer_log

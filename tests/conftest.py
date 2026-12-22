@@ -50,6 +50,13 @@ def git_env(**overrides: str) -> dict[str, str]:
     return env
 
 
+# Scrub the same variables from pytest's own environment. Tests also run bundled
+# scripts that call git with the inherited environment; under a hook those commands
+# would commit to the repository being committed, not to the test's checkout.
+for _name in set(os.environ) - set(git_env()):
+    del os.environ[_name]
+
+
 # Path to the context skill directory (where the preserved rhdh package lives)
 RHDH_SKILL_DIR = PROJECT_ROOT / "skills" / "reference" / "rhdh-context"
 
