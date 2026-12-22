@@ -473,6 +473,12 @@ Failure: same sentence, then `FAILED` and the reason. Skip:
   cross a major, and the cross-major chain pins PostgreSQL 15. A crash-looping
   DB pod after the cross-major upgrade means the pin did not apply, and that is
   the finding.
+- A cross-major X2 verify that runs within ~1h of the upgrade sees the
+  previous major's Extensions Catalog rows still served from the retained
+  database (171 items on 1.10 → 2.1, not the fresh 69). The hourly
+  `extensions-package-provider` refresh then replaces them; after it the
+  catalog matches a fresh target install exactly. Not a failure: record the
+  count and move on, and do not compare it against a fresh install's count.
 - Helm Guest via `extraAppConfig` fights the chart-generated `appConfig`.
 - Helm `--reuse-values` keeps GA image digests on a target upgrade.
 - Catalog UI warning `spec.backstage` additionalProperty `author` is not

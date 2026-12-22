@@ -304,7 +304,10 @@ jq -e 'all(.[]; .reason != "CrashLoopBackOff")' <<< "${DB_STATUS}" >/dev/null \
 
 The PVC UID must be unchanged, `SHOW server_version` must start with `15.`, and
 the DB pod must not be `CrashLoopBackOff`; `verify_ns.py` also fails on bad pod
-states. In `MODE=rc`, run the step 2 assertion block with
+states. The packages count right after X2 is the 1.y index's (the retained
+database still serves it until the hourly `extensions-package-provider`
+refresh; SKILL.md Gotchas) — not a failure and not comparable with a fresh 2.y
+install's count. In `MODE=rc`, run the step 2 assertion block with
 `NS="${NS_XM_HELM}"` for the hub and `CATALOG_INDEX_IMAGE` digests. Any `FAIL`
 makes the X2 row `❌ fail`.
 

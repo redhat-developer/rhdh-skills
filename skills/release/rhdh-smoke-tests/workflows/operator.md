@@ -722,7 +722,10 @@ echo "PG ${PG_IMAGE_AFTER} (was ${PG15_IMAGE}); PVC ${PVC_UID_AFTER} (was ${PVC_
 oc -n "${NS}" exec "backstage-psql-${CR}-0" -- psql -X -U postgres -tAc 'SHOW server_version'
 ```
 
-Then verify and record restart evidence (above):
+Then verify and record restart evidence (above). The packages count right
+after X2 is the 1.y index's until the hourly `extensions-package-provider`
+refresh (SKILL.md Gotchas) — not a failure, and not comparable with a fresh
+2.y install's count:
 
 ```bash
 python3 "${SKILL_DIR}/scripts/verify_ns.py" --namespace "${NS}"
