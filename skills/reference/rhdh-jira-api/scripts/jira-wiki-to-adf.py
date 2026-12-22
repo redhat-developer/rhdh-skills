@@ -2,9 +2,10 @@
 """Convert Jira wiki markup (template subset) to Atlassian Document Format JSON.
 
 Handles: headings (hN.), paragraphs, bullet lists (* item), ordered lists (# item),
-         task items ((?) TODO, (/) DONE), bold (*text*), italic (_text_),
-         monospace ({{text}} and `backtick`), and URLs (https://, http://,
-         oci://, file://) as links.
+         task items ((?) TODO, (/) DONE), wiki tables (||Header|| / |cell|),
+         bold (*text*), italic (_text_), monospace ({{text}} and `backtick`),
+         and URLs (https://, http://, oci://, file://) as links.
+         Monospace spans tolerate one level of balanced {...} inside them.
 
 Usage:
     python scripts/jira-wiki-to-adf.py <input.txt>              # stdout
@@ -22,7 +23,11 @@ import re
 # closing one not followed by one), so snake_case identifiers and intraword
 # asterisks stay literal.
 INLINE_RE = re.compile(
-    r"\{\{([^}]+)\}\}"
+    # {{mono}} allows one level of balanced braces inside, so {{support: {a, b}}}
+    # keeps the inner closing brace instead of truncating the span. Unbalanced
+    # braces make the span fall back to literal text on purpose (truncation was
+    # the original defect).
+    r"\{\{((?:[^{}]|\{[^{}]*\})+)\}\}"
     r"|`([^`\n]+)`"
     r"|(?<!\w)((?:https?|oci|file)://\S+)"
     r"|(?<!\w)\*([^*\n]+)\*(?!\w)"
@@ -116,6 +121,21 @@ def _ordered_list(items):
     }
 
 
+def _table_cell(text):
+    # A paragraph with no content key is ADF's representation of an empty cell.
+    if not text:
+        return {"type": "paragraph"}
+    return _para(text)
+
+
+def _table_row(cells, header):
+    cell_type = "tableHeader" if header else "tableCell"
+    return {
+        "type": "tableRow",
+        "content": [{"type": cell_type, "content": [_table_cell(c)]} for c in cells],
+    }
+
+
 # hN. text  (heading)
 HEADING_RE = re.compile(r"^h([1-6])\.\s+(.*)")
 # (?) text  (task item, unchecked)
@@ -126,6 +146,12 @@ TASK_DONE_RE = re.compile(r"^\(/\)\s+(.*)")
 BULLET_RE = re.compile(r"^\*\s+(.*)")
 # # text or  # text  (ordered list — optional leading whitespace)
 ORDERED_RE = re.compile(r"^\s*#\s+(.*)")
+
+
+def _split_table_row(s):
+    """Split a ||Header||Header|| or |cell|cell| row into cell strings."""
+    delim = "||" if s.startswith("||") else "|"
+    return [c.strip() for c in s.strip(delim).split(delim)]
 
 
 def convert(wiki):
@@ -147,6 +173,18 @@ def convert(wiki):
         if m:
             content.append(_heading(int(m.group(1)), m.group(2).strip()))
             i += 1
+            continue
+
+        # Table — collect consecutive ||header|| / |cell| lines into one table
+        if s.startswith("|"):
+            rows = []
+            while i < len(lines):
+                s2 = lines[i].strip()
+                if not s2.startswith("|"):
+                    break
+                rows.append(_table_row(_split_table_row(s2), s2.startswith("||")))
+                i += 1
+            content.append({"type": "table", "attrs": {"layout": "default"}, "content": rows})
             continue
 
         # Task items — collect consecutive (?) and (/) lines into one taskList
@@ -212,6 +250,8 @@ def convert(wiki):
             if BULLET_RE.match(s2):
                 break
             if ORDERED_RE.match(raw):
+                break
+            if s2.startswith("|"):
                 break
             para_lines.append(s2)
             i += 1
