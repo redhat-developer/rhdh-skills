@@ -12,8 +12,9 @@ rules:
     reason: >
       PE3 matches the bare token "kubeconfig" (SkillSpector pattern
       "kubeconfig", confidence 0.6), not an instruction to read a credential.
-      Both remaining matches are on the `export KUBECONFIG=/path/to/smoke.kubeconfig`
-      line of Shared setup, and it is the opposite of privilege escalation:
+      The remaining matches are the `export KUBECONFIG=/path/to/smoke.kubeconfig`
+      line of Shared setup and the cross-major chain's second-cluster file
+      (`XM_KUBECONFIG`), and they are the opposite of privilege escalation:
       oc login rewrites the current context of whichever config it uses, so a
       dedicated file keeps the smoke login off the user's default or Konflux
       login, and that same file is what the parallel Helm and Operator

@@ -4,17 +4,17 @@ description: >-
   Walks RHDH smoke tests for an RC or a published GA release: inspect
   plugin-catalog-index OCI refs first, then Helm and Operator in parallel (one
   namespace each): install the previous GA, upgrade to the target version, then
-  the next stream's latest GA if not newest (never 1.y → 2.y). Mode picks
-  targets: RC = Quay CI chart X.Y-N-CI; GA = published chart, OperatorHub
-  redhat-operators. Helm values follow the stream major (1.y
-  global.clusterRouterBase + upstream.backstage.appConfig, 2.y
-  openshift.clusterRouterBase + root appConfig). Enables Guest via Helm appConfig
-  or Operator ConfigMap, then verifies pods, Guest sign-in, and extensions
-  totalItems. Use for "run the helm smoke tests", "operator RC smoke",
-  "parallel helm and operator smoke", "catalog-index smoke", "plugin-catalog-index
-  pull", "inspect catalog OCI refs", "clusterRouterBase", "console URL login",
-  "upgrade 1.10.3 to 1.10.4 RC", "1.9.8 to 1.9.9 then 1.10", "GA smoke test",
-  "z-stream smoke", "smoke test 2.1.0", or "SMOKE_TESTS helm and operator".
+  the next stream's latest GA if not newest. Crosses a major (1.y → 2.y) only on
+  request, keeping PostgreSQL 15, and reports OLM channel heads and upgrade
+  hops. RC = Quay CI chart X.Y-N-CI and IIB; GA = published chart, OperatorHub
+  redhat-operators. Helm values follow the stream major (1.y global/upstream,
+  2.y openshift/root appConfig). Enables Guest, then verifies pods, Guest
+  sign-in, and extensions totalItems. Use for "run the helm smoke tests",
+  "operator RC smoke", "parallel helm and operator smoke", "catalog-index
+  smoke", "inspect catalog OCI refs", "clusterRouterBase", "console URL login",
+  "upgrade 1.10.3 to 1.10.4 RC", "1.9.8 to 1.9.9 then 1.10", "upgrade 1.10.9 to
+  2.1.1", "is 2.1.1 in fast-2.1", "GA smoke test", "z-stream smoke", "smoke test
+  2.1.0", or "SMOKE_TESTS helm and operator".
 compatibility: >-
   oc, helm, python3, podman, skopeo, jq, yq, umoci, opm, timeout (GNU coreutils
   on macOS); a dedicated smoke cluster login (not Konflux); an rhdh-plugin-catalog
@@ -46,19 +46,25 @@ This is not full QE, Prow e2e, local compose, or an operator-PR catalog test.
    `BUNDLE_DIGEST` when the announcement lists them: tags and the IIB move, so
    only these digests prove the RC build was the one installed. Copy them from
    the announcement (or `/rhdh-rc-verify` `smoke-inputs`); never from Quay.
+   Set `XMAJOR=1` only when the user asks for an upgrade from the previous major
+   into a 2.y target ("1.10.9 → 2.1.1"); it adds the cross-major chain (below)
+   and needs a second cluster for its Operator half.
 2. Catalog-index OCI check **first**, before any Helm install/upgrade or
    Operator CSV work. Load `workflows/catalog-index.md`. That agent gets
    `MODE`, `CATALOG_REPO`, `INDEX_TAG`, `TARGET_VER` and `INDEX_DIGEST` only (no
    cluster access). Wait until it finishes. A catalog fail does not skip
    Helm/Operator.
 3. Establish `oc` (login below). Derive `CLUSTER_ROUTER_BASE` before Helm.
-   Resolve `PREV_GA`, `NEXT_STREAM` and `NEXT_GA` (Resolve the chain versions).
-4. Follow `/mutation-gate` **once** for both cluster chains (login + Helm +
-   Operator). Then launch two agents in the **same turn** (Helm and Operator).
-   Do not wait for Helm to finish before launching Operator. Do not run both
-   cluster chains in the parent. Do not start them until step 2 has completed.
-5. Load `workflows/helm.md` in the Helm agent, `workflows/operator.md` in the
-   Operator agent.
+   Resolve `PREV_GA`, `NEXT_STREAM` and `NEXT_GA`, and print the channel
+   evidence (Resolve the chain versions). Read-only; needs no gate.
+4. Follow `/mutation-gate` **once** for every cluster write (The gated plan,
+   below). Then launch the cluster agents in the **same turn**: Helm and
+   Operator, plus cross-major Helm and cross-major Operator when `XMAJOR=1`.
+   Do not wait for one chain before launching the next. Do not run cluster
+   chains in the parent. Do not start them until step 2 has completed.
+5. Load `workflows/helm.md` in the Helm agents, `workflows/operator.md` in the
+   Operator agents. The cross-major agents follow the "Cross-major chain"
+   section of the same file.
 6. After every install or upgrade: Guest (below; on the CR at creation for
    Operator), then verify (below), then a live line (below).
 
@@ -71,6 +77,7 @@ This is not full QE, Prow e2e, local compose, or an operator-PR catalog test.
 | Helm Guest overlay (1.y) | `assets/helm-values-guest-1.y.yaml` |
 | Helm Guest overlay (2.y) | `assets/helm-values-guest-2.y.yaml` |
 | Console URL → router / API | `scripts/cluster_from_console.py` |
+| OLM channel heads and upgrade hops | `scripts/channel_graph.py` |
 
 `SKILL_DIR` is the directory that contains this `SKILL.md`. The catalog script
 lives in the plugin-catalog repo, not under `SKILL_DIR`.
@@ -112,9 +119,8 @@ Three checks, one Helm release / one Backstage CR:
    `MODE=ga`: published chart or `redhat-operators`. Verify.
 3. **Higher-stream** — only when the target is **not** already the newest stream
    **and** the next stream stays in the same major: upgrade to the **latest
-   published GA of the next stream**. Verify. Never exercise `1.y` → `2.y`: the
-   2.y chart needs migrated values and its PostgreSQL 18 default breaks an
-   in-place upgrade.
+   published GA of the next stream**. Verify. This chain never crosses a major;
+   `1.y` → `2.y` is the opt-in cross-major chain (below).
 
 Each step is **one** customer-equivalent action that carries all of its config:
 one `helm install/upgrade` with the values file, or for the Operator one
@@ -145,7 +151,8 @@ to the channel head, so the previous-GA step would never be verified.
 `workflows/operator.md` owns the commands. Helm and Operator chains can share a
 cluster; do not run two Operator CSV targets at once. One cluster per stream:
 remove the other stream's Subscription/CSV/CatalogSources first (mixed `1.10`
-deployments and a `2.1` operator break both chains). Never use `rhdh` as a chain
+deployments and a `2.1` operator break both chains). That removal is a gated
+operation; its commands are in `workflows/operator.md`. Never use `rhdh` as a chain
 namespace — the IIB lives there and CatalogSources point at it.
 
 Two chain exceptions:
@@ -156,21 +163,55 @@ Two chain exceptions:
   `⚠️ skip (not the channel head)` without running the upgrade script, and the
   higher-stream step skips because it starts from the target. Step 1 keeps its
   real result. Helm still pins the exact chart.
-- **First GA of a stream** (`x.y.0`, e.g. `2.1.0`) has no in-stream previous GA,
-  and `1.y` → `2.y` is never exercised: install the target fresh instead — Helm
-  `helm install` of the target chart, Operator Subscription with
-  `startingCSV: ${TARGET_CSV}` approved by
-  `operator_upgrade.py --target-csv ${TARGET_CSV}` — and mark the "Install …
-  previous GA" rows `⚠️ skip (first GA of the stream)`.
+- **First GA of a stream** (`x.y.0`, e.g. `2.1.0`) has no in-stream previous GA:
+  skip step 1 and install the target fresh in step 2 — Helm
+  `helm upgrade --install` of the target chart; Operator Subscription (GA:
+  `redhat-operators` with `startingCSV: ${TARGET_CSV}`; RC: created by the IIB
+  installer) approved by `operator_upgrade.py --target-csv ${TARGET_CSV}` — and
+  mark the "Install … previous GA" rows `⚠️ skip (first GA of the stream)`. For
+  a real upgrade into a new major's first stream, add the cross-major chain.
+
+## Cross-major chain (opt-in)
+
+Only with `XMAJOR=1`, for a 2.y target (RC or GA). It upgrades a published
+previous-major GA (`XM_FROM`, e.g. `1.10.9`) to the target in its own namespace
+pair (`NS_XM_HELM`, `NS_XM_OP`). Two checks per chain:
+
+1. **Install previous-major GA** `XM_FROM` — the 1.y chart and values, or
+   Operator `fast-${XM_FROM_STREAM}`. Verify.
+2. **Upgrade cross-major to the target** — keeps PostgreSQL 15. Verify, plus
+   the PostgreSQL evidence: same data PVC UID, `SHOW server_version` 15.x, and
+   the StatefulSet still on the recorded `postgresql-15` digest.
+
+The chain never migrates PostgreSQL 15 → 18 and never deletes a database PVC.
+2.y defaults to `rhel10/postgresql-18`, and a PostgreSQL 15 data directory does
+not start on it. That migration is already covered by rhdh CI
+(`.ci/pipelines/jobs/upgrade.sh`) and by the rhdh-operator nightly PostgreSQL
+upgrade test. The RHDH 2.1 migration guide supports keeping PostgreSQL 15. Helm
+pins `postgresql.image.repository: rhel9/postgresql-15` plus the running
+digest. The Operator sets `RELATED_IMAGE_postgresql` in the Subscription
+`config.env`, which applies cluster-wide. What only this chain covers is the
+shipped OLM channel graph and the published chart on a real cluster.
+
+The Operator half needs **its own cluster** (`XM_KUBECONFIG`): the operator is
+cluster-wide and OLM never downgrades, so a 1.10 operator cannot share a
+cluster with the main chain's 2.y operator. Without a second cluster, both
+Operator cross-major rows are `⚠️ skip (no second cluster)`. The Helm half may
+share the main cluster. The Operator upgrade approves one InstallPlan per OLM
+hop from `channel_graph.py path`. Today the RC IIB needs two hops,
+`1.10.9 → 2.1.0 → 2.1.1`, because the 2.1.1 catalog entry's skipRange starts at
+2.1.0.
 
 Each cluster subagent gets absolute `SKILL_DIR`, the dedicated smoke `oc` login
 file from Shared setup (never the user's default or Konflux one), `MODE`, tags,
 namespace, the resolved chain versions, the announced digests it asserts (Helm:
 `HUB_DIGEST`, `INDEX_DIGEST`; Operator: `HUB_DIGEST`, `OPERATOR_DIGEST`,
 `BUNDLE_DIGEST`), and (Helm only) `CLUSTER_ROUTER_BASE` with the `ROUTER_KEY` /
-`GUEST_VALUES` layout pair. A subagent shell does not inherit the parent's
-environment: each one runs the Shared setup `export` line for that file before
-its first `oc` or `helm` command. The catalog agent gets `MODE`, `CATALOG_REPO`,
+`GUEST_VALUES` layout pair. Cross-major agents also get `XM_FROM`,
+`XM_FROM_STREAM`, `XM_FROM_CSV` and their namespace; the cross-major Operator
+agent gets `XM_KUBECONFIG` instead of the main login file. A subagent shell
+does not inherit the parent's environment: each one runs the Shared setup
+`export` line for its file before its first `oc` or `helm` command. The catalog agent gets `MODE`, `CATALOG_REPO`,
 `INDEX_TAG`, `TARGET_VER` and `INDEX_DIGEST` only.
 
 ## Shared setup
@@ -217,6 +258,16 @@ PREV_CSV=rhdh-operator.v${PREV_GA}
 TARGET_CSV=rhdh-operator.v${TARGET_VER}
 NEXT_GA_CSV=${NEXT_GA:+rhdh-operator.v${NEXT_GA}}   # empty on the newest stream
 
+# Cross-major chain, opt-in for a 2.y target only (Cross-major chain)
+XMAJOR=                             # 1 when the user asks for 1.y → 2.y
+XM_FROM=1.10.NNN                    # published previous-major GA; resolved below
+XM_FROM_STREAM=${XM_FROM%.*}
+XM_FROM_SLUG=${XM_FROM_STREAM//./-}
+XM_FROM_CSV=rhdh-operator.v${XM_FROM}
+NS_XM_HELM=rhdh-${XM_FROM_SLUG}-to-${STREAM_SLUG}-helm
+NS_XM_OP=rhdh-${XM_FROM_SLUG}-to-${STREAM_SLUG}-op
+XM_KUBECONFIG=/path/to/smoke-xm.kubeconfig   # second cluster, Operator half only
+
 # Helm chart layout follows the stream major: 1.y backstage chart, 2.y new chart
 if [ "${TARGET_VER%%.*}" -ge 2 ]; then
   ROUTER_KEY=openshift.clusterRouterBase
@@ -260,6 +311,68 @@ oc get packagemanifests -n openshift-marketplace -l catalog=redhat-operators -o 
   `this stream is newest`.
 - `PREV_GA` must be a published chart and an entry of `fast-${STREAM}`;
   otherwise stop and ask. Do not fall back to an older z on your own.
+
+### Channel evidence
+
+Always print the OLM channel heads and the upgrade path across the major
+boundary, even when no chain crosses it. This is the read-only answer to "can
+1.10.9 reach 2.1.1, and are both in their channels?" `channel_graph.py` reads
+published bundles from the Red Hat catalog API for this cluster's OCP minor
+(`--ocp`), or an RC IIB rendered with `opm render` (`--fbc`). Channel entries
+differ per OCP minor: on OCP 4.20, `fast-1.10` stops at 1.10.8.
+
+```bash
+OCP_MINOR=$(oc version -o json | jq -r '.openshiftVersion // .releaseClientVersion' | cut -d. -f1,2)
+PREV_MAJOR_STREAM=$(grep -E "^$(( MAJOR - 1 ))\." <<< "${PUBLISHED}" | sort -V | tail -1 | cut -d. -f1,2)
+NEXT_MAJOR_STREAM=$(grep -E "^$(( MAJOR + 1 ))\." <<< "${PUBLISHED}" | sort -V | head -1 | cut -d. -f1,2)
+python3 "${SKILL_DIR}/scripts/channel_graph.py" channels --ocp "${OCP_MINOR}" \
+  --channel fast --channel "fast-${STREAM}" \
+  ${PREV_MAJOR_STREAM:+--channel "fast-${PREV_MAJOR_STREAM}"} \
+  ${NEXT_MAJOR_STREAM:+--channel "fast-${NEXT_MAJOR_STREAM}"}
+```
+
+- 2.y target: `XM_FROM` defaults to the `fast-${PREV_MAJOR_STREAM}` head, unless
+  the user named a version. It must also be a published chart. Re-run the
+  `XM_*` lines of Shared setup after setting it. Then print the
+  path into the target. In RC mode the target is only in the IIB, so render it
+  (`IIB_REF` as in `workflows/operator.md`):
+  `opm render "${IIB_REF}" > "${TMPDIR:-/tmp}/iib.json"` and pass
+  `--fbc "${TMPDIR:-/tmp}/iib.json"` instead of `--ocp`.
+
+  ```bash
+  python3 "${SKILL_DIR}/scripts/channel_graph.py" path --ocp "${OCP_MINOR}" \
+    --channel "fast-${STREAM}" --from "${XM_FROM_CSV}" --to "${TARGET_CSV}"
+  ```
+
+- 1.y target with a newer major published: print the path from `${TARGET_CSV}`
+  (GA) or the `fast-${STREAM}` head (RC) to the `fast-${NEXT_MAJOR_STREAM}` head.
+
+Print one live line (`Channels: fast-1.10 head 1.10.9, fast-2.1 head 2.1.0;
+1.10.9 → 2.1.0 → 2.1.1 (RC IIB)`). Exit 1 from `path` means there is no
+upgrade path. That is a finding, so report it under the table. Do not hide it
+behind a skip. The catalog entry is what OLM resolves, not the CSV in git. The
+2.1.1 RC entry has skipRange `>=2.1.0 <2.1.1` while the release-2.1 CSV says
+`>=1.10.0 <2.1.1`. Report such a mismatch to the release owner.
+
+## The gated plan
+
+One `/mutation-gate` approval covers these operations. List each one with its
+exact command; drop the ones that do not apply:
+
+- `oc login` for the smoke cluster, and the second cluster when `XMAJOR=1`.
+- Helm chain in `${NS_HELM}`, and with `XMAJOR=1` in `${NS_XM_HELM}`: the
+  `helm upgrade --install` / `helm upgrade` commands from `workflows/helm.md`.
+- Operator chain: Namespace, OperatorGroup, Subscription, InstallPlan
+  approvals, Guest ConfigMap and CR (`workflows/operator.md`).
+- RC mode only, cluster-wide: the image-registry patch
+  (`defaultRoute`/`disableRedirect`) with its recorded original values and the
+  revert command, plus the IIB installer.
+- Only if another stream's operator is found: its removal, using the exact
+  delete commands from `workflows/operator.md` after the discovery output.
+  This is destructive.
+- `XMAJOR=1`, cluster-wide on the second cluster: the Subscription
+  `config.env` `RELATED_IMAGE_postgresql` patch and the CR Guest patch with its
+  rollout restart.
 
 ## Guest enablement
 
@@ -312,7 +425,10 @@ one line (prefix `Helm:` or `Operator:`). Use real tags.
 - `Helm: deployed target 1.10.NNN (RC 1.10-NNN-CI, hub sha256:65985a07)` or
   `Helm: deployed target 1.10.NNN (GA)`
 - `Helm: deployed higher-stream GA 1.10.NNN`
-- Same shapes with `Operator:` (CSV/channel when that is what was installed)
+- `XMAJOR=1`: `Helm: deployed previous-major GA 1.10.NNN` and
+  `Helm: deployed cross-major 1.10.NNN → 2.1.NNN (RC 2.1-NNN-CI, hub sha256:65985a07; PostgreSQL 15 kept)`
+- Same shapes with `Operator:` (CSV/channel when that is what was installed;
+  the cross-major line adds `via 2.1.NNN` when OLM needed an intermediate hop)
 
 Failure: same sentence, then `FAILED` and the reason. Skip:
 `Helm: skipped higher-stream (this stream is newest)` or
@@ -352,8 +468,11 @@ Failure: same sentence, then `FAILED` and the reason. Skip:
 - The 2.y chart silently ignores `global.*` and `upstream.*` keys, so a 2.y
   install given 1.y values routes on `apps.example.com`. Confirm the layout with
   `helm show values` before the first install.
-- 2.y defaults PostgreSQL to 18; an in-place `1.y` → `2.y` upgrade is skipped,
-  not debugged.
+- 2.y defaults PostgreSQL to 18, and a PostgreSQL 15 data directory crash-loops
+  on it. The skill never migrates the database. The default chain does not
+  cross a major, and the cross-major chain pins PostgreSQL 15. A crash-looping
+  DB pod after the cross-major upgrade means the pin did not apply, and that is
+  the finding.
 - Helm Guest via `extraAppConfig` fights the chart-generated `appConfig`.
 - Helm `--reuse-values` keeps GA image digests on a target upgrade.
 - Catalog UI warning `spec.backstage` additionalProperty `author` is not
@@ -365,8 +484,9 @@ Failure: same sentence, then `FAILED` and the reason. Skip:
 
 ## Completion
 
-After catalog and both cluster agents finish, print this table (Status first,
-fixed-width column). **Seven** rows; catalog is **row 1**. Higher-stream stays
+After catalog and all cluster agents finish, print this table (Status first,
+fixed-width column). **Seven** rows, **eleven** with `XMAJOR=1` (the four
+cross-major rows go last); catalog is **row 1**. Higher-stream stays
 `⚠️ skip` when this stream is newest or the next stream crosses a major, with
 that reason after the test name. Do not drop a row. Substitute real versions; GA
 runs use `(GA)` in place of the RC tag. Row 1 names the real `${INDEX_TAG}` (the
@@ -403,8 +523,22 @@ something deployed:
 | ⚠️ skip | Upgrade Operator higher-stream (1.y → 2.y not exercised) |
 ```
 
+With `XMAJOR=1` (here for a 2.1.NNN RC target), append:
+
+```
+| ✅ pass | Install Helm previous-major GA 1.10.NNN |
+| ✅ pass | Upgrade Helm cross-major 1.10.NNN → 2.1.NNN (RC 2.1-NNN-CI, hub sha256:65985a07; PostgreSQL 15 kept) |
+| ✅ pass | Install Operator previous-major GA 1.10.NNN |
+| ✅ pass | Upgrade Operator cross-major 1.10.NNN → 2.1.NNN (RC, hub sha256:65985a07; via 2.1.0; PostgreSQL 15 kept) |
+```
+
+The same RC digest rules apply to the cross-major upgrade rows. A failed
+PostgreSQL check (new PVC UID, server not 15.x, StatefulSet off the recorded
+digest, DB crash loop) is `❌ fail` with that reason.
+
 If Markdown collapses padding, use HTML `<colgroup><col style="width:11em"><col></colgroup>`.
 
-Name the Guest method under the table (Helm `appConfig` vs Operator ConfigMap),
-not as an eighth row. A step that never ran because an earlier write was refused
+Under the table, give the channel evidence: the heads and the path from
+Channel evidence. Also name the Guest method (Helm `appConfig` vs Operator
+ConfigMap). Neither one is a table row. A step that never ran because an earlier write was refused
 is skipped, not omitted.

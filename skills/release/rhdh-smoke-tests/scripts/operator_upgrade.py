@@ -17,10 +17,10 @@ optionally startingCSV, source and sourceNamespace), then:
   channel heads carry an `olm.skipRange` covering the whole stream, so OLM
   resolves an upgrade as one hop straight to the head. A non-target plan is
   refused only while no plan references the target at all — the target is
-  neither approved nor installing — and only once it is still the newest
-  unapproved plan on the next poll, so a stale plan lingering for one poll
-  after a source repoint does not block anything. Polling also covers a plan
-  not being generated yet.
+  neither approved nor installing — and only once it has stayed the newest
+  unapproved plan for `STALE_PLAN_GRACE_SECONDS`, so a stale plan lingering
+  while a repointed CatalogSource rolls out does not block anything. Polling
+  also covers a plan not being generated yet.
 - without `--target-csv`: approves whatever is pending right now and waits on
   `startingCSV`, else `installedCSV` (the original behaviour).
 
@@ -45,6 +45,8 @@ DEFAULT_SUB_NS = "rhdh-operator"
 DEFAULT_SUB_NAME = "rhdh"
 DEFAULT_WAIT_SECONDS = 900
 POLL_SECONDS = 10.0
+STALE_PLAN_GRACE_SECONDS = 90
+CSV_FAILED_GRACE_SECONDS = 120
 APPROVE_PATCH = '{"spec":{"approved":true}}'
 
 
@@ -273,15 +275,24 @@ def list_installplans(oc: str, namespace: str) -> Any:
     return _get_json(oc, ["-n", namespace, "get", "installplan", "-o", "json"])
 
 
-def csv_phase(oc: str, namespace: str, csv_name: str) -> str:
+def csv_status(oc: str, namespace: str, csv_name: str) -> dict[str, str]:
+    """status.phase/reason/message of a CSV; empty strings when it is absent."""
     try:
-        return _get_text(
-            oc, ["-n", namespace, "get", f"csv/{csv_name}", "-o", "jsonpath={.status.phase}"]
-        )
+        payload = _get_json(oc, ["-n", namespace, "get", f"csv/{csv_name}", "-o", "json"])
     except OcError as exc:
         if "notfound" in str(exc).lower():
-            return ""
+            return {"phase": "", "reason": "", "message": ""}
         raise
+    status = _mapping(_mapping(payload).get("status"))
+    return {
+        "phase": str(status.get("phase") or ""),
+        "reason": str(status.get("reason") or ""),
+        "message": str(status.get("message") or ""),
+    }
+
+
+def csv_phase(oc: str, namespace: str, csv_name: str) -> str:
+    return csv_status(oc, namespace, csv_name)["phase"]
 
 
 def installplan_phase(oc: str, namespace: str, name: str) -> str:
@@ -328,10 +339,19 @@ def approve_installplan(oc: str, namespace: str, name: str) -> bool:
     return True
 
 
-def target_reached(oc: str, namespace: str, sub_name: str, target_csv: str) -> bool:
-    return installed_csv(oc, namespace, sub_name) == target_csv and (
-        csv_phase(oc, namespace, target_csv) == "Succeeded"
-    )
+def target_reached(
+    oc: str,
+    namespace: str,
+    sub_name: str,
+    target_csv: str,
+    *,
+    phase: str | None = None,
+) -> bool:
+    if installed_csv(oc, namespace, sub_name) != target_csv:
+        return False
+    if phase is None:
+        phase = csv_phase(oc, namespace, target_csv)
+    return phase == "Succeeded"
 
 
 def wait_for_target(
@@ -351,17 +371,45 @@ def wait_for_target(
     plan and a channel-head upgrade plan, which can appear alongside it or right
     after it is approved — so each poll approves the newest plan that contains
     target_csv and leaves every other plan alone, including a newer head plan
-    that stays pending during the install. A non-target plan is refused only when no plan references target_csv
-    at all, and only once it is still the newest unapproved plan on the next
-    poll: a stale plan can still be newest for one poll right after the
-    Subscription source is repointed.
+    that stays pending during the install. A non-target plan is refused only
+    when no plan references target_csv at all, and only once it has been the
+    newest unapproved plan continuously for STALE_PLAN_GRACE_SECONDS: a stale
+    plan can still be newest while a repointed CatalogSource rolls out. The
+    grace timer resets when a target plan appears, the target starts
+    installing, nothing is pending, or the newest pending plan changes. A
+    target CSV that stays Failed for CSV_FAILED_GRACE_SECONDS fails the run
+    early with its status reason and message.
     """
     deadline = clock() + wait_seconds
     stale_plan: str | None = None
+    stale_since = 0.0
+    csv_failed_since: float | None = None
     while True:
         try:
-            if target_reached(oc, namespace, sub_name, target_csv):
+            now = clock()
+            status = csv_status(oc, namespace, target_csv)
+            if target_reached(oc, namespace, sub_name, target_csv, phase=status["phase"]):
                 return 0
+            if status["phase"] == "Failed":
+                if csv_failed_since is None:
+                    csv_failed_since = now
+                elif now - csv_failed_since >= CSV_FAILED_GRACE_SECONDS:
+                    detail = "; ".join(
+                        part
+                        for part in (
+                            f"reason={status['reason']}" if status["reason"] else "",
+                            f"message={status['message']}" if status["message"] else "",
+                        )
+                        if part
+                    )
+                    log_err(
+                        f"CSV {target_csv} is Failed"
+                        + (f" ({detail})" if detail else "")
+                        + f"; still Failed after {CSV_FAILED_GRACE_SECONDS:g}s"
+                    )
+                    return 1
+            else:
+                csv_failed_since = None
             plans = list_installplans(oc, namespace)
             failed = failed_plans_for_target(plans, target_csv)
             if failed:
@@ -374,6 +422,7 @@ def wait_for_target(
             target_plan = newest_unapproved_installplan_for_target(plans, target_csv)
             if target_plan:
                 stale_plan = None
+                stale_since = 0.0
                 print(f"approving InstallPlan {target_plan}")
                 if not approve_installplan(oc, namespace, target_plan):
                     return 1
@@ -382,6 +431,7 @@ def wait_for_target(
                 # pending beside the approved plan for the whole install; that
                 # is not the channel head running past the target.
                 stale_plan = None
+                stale_since = 0.0
             else:
                 # Nothing references the target, so the newest unapproved plan is
                 # a non-target one: the only plan that may be refused.
@@ -389,20 +439,24 @@ def wait_for_target(
                 resolves = plan_csv_names(plans, pending) if pending else []
                 if not pending:
                     stale_plan = None
+                    stale_since = 0.0
                 elif pending != stale_plan:
                     stale_plan = pending
+                    stale_since = now
                     log_err(
                         f"InstallPlan {pending} resolves {', '.join(resolves) or 'nothing'}, "
-                        f"not {target_csv}; rechecking in {poll_seconds:g}s before refusing"
+                        f"not {target_csv}; rechecking for "
+                        f"{STALE_PLAN_GRACE_SECONDS:g}s before refusing"
                     )
-                else:
+                elif now - stale_since >= STALE_PLAN_GRACE_SECONDS:
                     log_err(
                         f"InstallPlan {pending} resolves {', '.join(resolves) or 'nothing'}, "
-                        f"not {target_csv}; the channel head is past the target "
-                        "— refusing to approve"
+                        f"not {target_csv}; refusing to approve (the channel head is "
+                        "past the target, or the target needs an intermediate hop: "
+                        "approve that hop first)"
                     )
                     return 1
-            if clock() >= deadline:
+            if now >= deadline:
                 current = installed_csv(oc, namespace, sub_name) or "none"
                 log_err(
                     f"{namespace}/{sub_name} did not reach {target_csv} "

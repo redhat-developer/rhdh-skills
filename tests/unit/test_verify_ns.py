@@ -171,53 +171,121 @@ def test_pod_pending_flags_phase_and_unschedulable() -> None:
     assert VERIFY.pod_pending("not-json") == []
 
 
-def test_pod_status_jsonpath_reads_regular_and_init_containers() -> None:
-    path = VERIFY.POD_STATUS_JSONPATH
-    assert ".status.containerStatuses[*]" in path
-    assert ".status.initContainerStatuses[*]" in path
-    assert ".state.waiting.reason" in path
-    assert ".lastState.terminated.reason" in path
+def _pods(
+    *, containers: list[dict] | None = None, init_containers: list[dict] | None = None
+) -> dict:
+    status: dict = {}
+    if containers is not None:
+        status["containerStatuses"] = containers
+    if init_containers is not None:
+        status["initContainerStatuses"] = init_containers
+    return {"items": [{"metadata": {"name": "hub"}, "status": status}]}
 
 
 @pytest.mark.parametrize(
-    ("text", "expected"),
+    ("container", "expected"),
     [
-        ("ImagePullBackOff\n\n", ["ImagePullBackOff"]),
-        ("\nErrImagePull\n", ["ErrImagePull"]),
-        ("Running\nOOMKilled\n", ["OOMKilled"]),
-        ("\n\n", []),
-        ("", []),
-        ("Pending\nContainerCreating\n", []),
         (
-            "CrashLoopBackOff\nOOMKilled\nCrashLoopBackOff\n",
-            ["CrashLoopBackOff", "OOMKilled"],
+            {"ready": False, "state": {"waiting": {"reason": "ImagePullBackOff"}}},
+            ["ImagePullBackOff"],
         ),
+        (
+            {"ready": False, "state": {"waiting": {"reason": "ErrImagePull"}}},
+            ["ErrImagePull"],
+        ),
+        (
+            {"ready": False, "state": {"waiting": {"reason": "CrashLoopBackOff"}}},
+            ["CrashLoopBackOff"],
+        ),
+        (
+            {"ready": False, "state": {"terminated": {"reason": "OOMKilled"}}},
+            ["OOMKilled"],
+        ),
+        ({"ready": False, "state": {"terminated": {"reason": "Completed"}}}, []),
+        ({"ready": False, "state": {"waiting": {"reason": "ContainerCreating"}}}, []),
     ],
 )
-def test_bad_container_reasons_flags_terminal_states(text: str, expected: list[str]) -> None:
-    assert VERIFY.bad_container_reasons(text) == expected
+def test_pod_fault_reads_current_container_state(container: dict, expected: list[str]) -> None:
+    assert VERIFY.pod_fault(_pods(containers=[container])) == expected
 
 
-def test_pod_fault_reads_init_container_reasons(monkeypatch) -> None:
-    jsonpath_out = "\nImagePullBackOff\n"
-    reads: list[list[str]] = []
+def test_pod_fault_flags_last_state_only_for_regular_containers_not_ready() -> None:
+    not_ready = _pods(
+        containers=[
+            {
+                "ready": False,
+                "state": {"running": {}},
+                "lastState": {"terminated": {"reason": "OOMKilled"}},
+            }
+        ]
+    )
+    ready = _pods(
+        containers=[
+            {
+                "ready": True,
+                "state": {"running": {}},
+                "lastState": {"terminated": {"reason": "OOMKilled"}},
+            }
+        ]
+    )
 
-    def fake_oc(oc: str, args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
-        reads.append(args)
-        return _completed(args, 0, jsonpath_out)
+    assert VERIFY.pod_fault(not_ready) == ["OOMKilled"]
+    assert VERIFY.pod_fault(ready) == []
 
-    monkeypatch.setattr(VERIFY, "run_oc", fake_oc)
 
-    assert VERIFY.pod_fault("/usr/bin/oc", "smoke") == ["ImagePullBackOff"]
-    assert reads[0][-1] == VERIFY.POD_STATUS_JSONPATH
+def test_pod_fault_ignores_an_init_container_that_recovered() -> None:
+    """install-dynamic-plugins OOMKilled once, then Completed on retry."""
+    pods = _pods(
+        init_containers=[
+            {
+                "name": "install-dynamic-plugins",
+                "ready": True,
+                "state": {"terminated": {"reason": "Completed"}},
+                "lastState": {"terminated": {"reason": "OOMKilled"}},
+            }
+        ]
+    )
+
+    assert VERIFY.pod_fault(pods) == []
+
+
+def test_pod_fault_reads_init_container_current_state() -> None:
+    pods = _pods(
+        init_containers=[
+            {"ready": False, "state": {"waiting": {"reason": "ImagePullBackOff"}}},
+        ]
+    )
+
+    assert VERIFY.pod_fault(pods) == ["ImagePullBackOff"]
+
+
+def test_pod_fault_dedupes_reasons_across_containers() -> None:
+    pods = _pods(
+        containers=[
+            {
+                "ready": False,
+                "state": {"waiting": {"reason": "CrashLoopBackOff"}},
+                "lastState": {"terminated": {"reason": "OOMKilled"}},
+            },
+            {"ready": False, "state": {"waiting": {"reason": "CrashLoopBackOff"}}},
+        ]
+    )
+
+    assert VERIFY.pod_fault(pods) == ["CrashLoopBackOff", "OOMKilled"]
+
+
+def test_pod_fault_handles_bad_payloads() -> None:
+    assert VERIFY.pod_fault(None) == []
+    assert VERIFY.pod_fault("not-json") == []
+    assert VERIFY.pod_fault({"items": [{"status": {"containerStatuses": ["bad"]}}]}) == []
 
 
 class FakeCluster:
-    """Scripted oc for main(): each pods jsonpath read consumes the next output."""
+    """Scripted oc for main(): each pods JSON read consumes the next payload."""
 
-    def __init__(self, pod_reasons: list[str]) -> None:
-        self.pod_reasons = list(pod_reasons)
-        self.jsonpath_reads = 0
+    def __init__(self, pod_payloads: list[dict]) -> None:
+        self.pod_payloads = list(pod_payloads)
+        self.pod_reads = 0
 
     def __call__(self, oc: str, args: list[str], **_kwargs) -> subprocess.CompletedProcess[str]:
         if args[:2] == ["get", "ns"]:
@@ -228,18 +296,21 @@ class FakeCluster:
             return _completed(args, 0, "developer-hub\n")
         if "route" in args:
             return _completed(args, 0, "developer-hub-smoke.apps.example.com\n")
-        if "pods" in args and args[-1] == VERIFY.POD_STATUS_JSONPATH:
-            self.jsonpath_reads += 1
-            index = min(self.jsonpath_reads - 1, len(self.pod_reasons) - 1)
-            return _completed(args, 0, self.pod_reasons[index])
         if "pods" in args:
-            return _completed(args, 0, json.dumps({"items": []}))
+            self.pod_reads += 1
+            index = min(self.pod_reads - 1, len(self.pod_payloads) - 1)
+            return _completed(args, 0, json.dumps(self.pod_payloads[index]))
         raise AssertionError(args)
 
 
 def test_main_fails_fast_when_an_init_container_faults_during_the_wait(monkeypatch, capsys) -> None:
     """A fault that appears after the first check must not be retried as pod-pending."""
-    cluster = FakeCluster(["", "ImagePullBackOff\n"])
+    fault = _pods(
+        init_containers=[
+            {"ready": False, "state": {"waiting": {"reason": "ImagePullBackOff"}}},
+        ]
+    )
+    cluster = FakeCluster([{"items": []}, fault])
     refresh = {
         "backstageIdentity": {
             "identity": {"userEntityRef": "user:development/guest"},
@@ -260,7 +331,7 @@ def test_main_fails_fast_when_an_init_container_faults_during_the_wait(monkeypat
     out, err = capsys.readouterr()
 
     assert code == 1
-    assert cluster.jsonpath_reads == 2
+    assert cluster.pod_reads == 2
     payload = json.loads(out)
     assert payload["failures"] == ["bad-pod"]
     assert payload["guest"] == {"ok": True, "userEntityRef": "user:development/guest"}
@@ -340,7 +411,7 @@ def test_http_body_refuses_a_non_https_url(monkeypatch) -> None:
 
 
 def test_main_uses_an_https_url_argument(monkeypatch, capsys) -> None:
-    cluster = FakeCluster([""])
+    cluster = FakeCluster([{"items": []}])
     requested: list[str] = []
     refresh = {
         "backstageIdentity": {
@@ -368,7 +439,7 @@ def test_main_uses_an_https_url_argument(monkeypatch, capsys) -> None:
 
 
 def test_main_rejects_a_non_https_url(monkeypatch, capsys) -> None:
-    cluster = FakeCluster([""])
+    cluster = FakeCluster([{"items": []}])
 
     def fail(*_args, **_kwargs):
         raise AssertionError("no request for a rejected --url")

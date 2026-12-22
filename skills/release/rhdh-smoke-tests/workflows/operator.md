@@ -42,6 +42,54 @@ TARGET_CSV=rhdh-operator.v${TARGET_VER}
 NEXT_GA_CSV=${NEXT_GA:+rhdh-operator.v${NEXT_GA}}
 ```
 
+## Remove the other stream's operator
+
+Gated and destructive: list it as its own operation in the mutation plan. Touch
+only the other stream's resources. Never delete Backstage CRs or namespaces
+without asking. Discover first (read-only):
+
+```bash
+oc get sub,csv -n rhdh-operator
+oc get catalogsource -n openshift-marketplace | grep -E 'rhdh'
+oc get backstage -A
+```
+
+The installer names its CatalogSource `rhdh-<channel>` (`rhdh-fast-2.1` for
+`-v 2.1`); the Subscription is `rhdh` in `rhdh-operator`. Delete only the other
+stream's names:
+
+```bash
+OTHER_STREAM=1.10   # the stream to remove, never the chain's STREAM
+oc delete subscription rhdh -n rhdh-operator --ignore-not-found
+oc delete csv -n rhdh-operator -l operators.coreos.com/rhdh.rhdh-operator --ignore-not-found
+oc delete catalogsource -n openshift-marketplace \
+  "rhdh-fast-${OTHER_STREAM}" "rhdh-${OTHER_STREAM}" rhdh --ignore-not-found
+```
+
+## Namespace and OperatorGroup
+
+Apply both idempotently wherever the chain needs the Subscription namespace:
+step 1, the first-GA path in step 2, and cross-major X1. The OperatorGroup must
+be named exactly `rhdh-operator-group` (all-namespaces); the installer aborts
+with "Only one OperatorGroup is allowed per namespace …" otherwise.
+
+```bash
+oc apply -f - <<EOF
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ${SUB_NS}
+EOF
+oc apply -f - <<EOF
+apiVersion: operators.coreos.com/v1
+kind: OperatorGroup
+metadata:
+  name: rhdh-operator-group
+  namespace: ${SUB_NS}
+spec: {}
+EOF
+```
+
 ## Guest (ConfigMap + CR)
 
 Apply this only after the operator CSV is `Succeeded` — step 1 normally, step 2
@@ -63,9 +111,11 @@ EOF
 oc -n "${NS}" create configmap app-config-guest \
   --from-file=app-config-guest.yaml="${SKILL_DIR}/assets/app-config-guest.yaml" \
   --dry-run=client -o yaml | oc apply -f -
-# 2.y registers Guest as a dynamic plugin; the 1.y CRD has no such field
+# 2.y registers Guest as a dynamic plugin; the 1.y CRD has no such field.
+# GUEST_MAJOR defaults to the target major; cross-major X1 sets it to 1.
+GUEST_MAJOR=${GUEST_MAJOR:-${TARGET_VER%%.*}}
 PLUGINS=
-if [ "${TARGET_VER%%.*}" -ge 2 ]; then
+if [ "${GUEST_MAJOR}" -ge 2 ]; then
   PLUGINS='    dynamicPlugins:
       - enabled: true
         package: ref://backstage-plugin-auth-backend-module-guest-provider'
@@ -120,25 +170,14 @@ previous count.
 
 ## 1. Install previous GA
 
-The OperatorGroup must be named exactly `rhdh-operator-group` (all-namespaces);
-the installer aborts with "Only one OperatorGroup is allowed per namespace …
-'rhdh-operator-group'" otherwise. Apply everything so reruns are idempotent.
+First GA of the stream (`x.y.0`, e.g. `2.1.0`): no in-stream previous GA. Skip
+this whole step (`⚠️ skip (first GA of the stream)`); step 2 creates the
+Namespace/OperatorGroup, the Subscription, the CR and Guest.
+
+Normal path: apply the Namespace and OperatorGroup block (above), then the
+Subscription. Apply everything so reruns are idempotent.
 
 ```bash
-oc apply -f - <<EOF
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: ${SUB_NS}
-EOF
-oc apply -f - <<EOF
-apiVersion: operators.coreos.com/v1
-kind: OperatorGroup
-metadata:
-  name: rhdh-operator-group
-  namespace: ${SUB_NS}
-spec: {}
-EOF
 oc apply -f - <<EOF
 apiVersion: operators.coreos.com/v1alpha1
 kind: Subscription
@@ -185,11 +224,6 @@ A rerun needs the existing Subscription and its CSVs deleted first:
 `startingCSV` only applies on the first install and OLM never downgrades, so a
 leftover newer `installedCSV` makes this step time out.
 
-First GA of a stream (`x.y.0`, e.g. `2.1.0`): there is no in-stream previous GA.
-Skip this step (`⚠️ skip (first GA of the stream)`), subscribe with
-`startingCSV: ${TARGET_CSV}`, and approve it with
-`--target-csv "${TARGET_CSV}"`.
-
 Then Guest (above), then
 `oc -n "${NS}" rollout status deploy/backstage-${CR} --timeout=15m`, then the
 restart evidence (above), then verify.
@@ -200,6 +234,39 @@ Live: `Operator: deployed previous GA ${PREV_GA}`.
 MODE=rc installs the RC catalog first; MODE=ga skips the installer because step 1
 already left the Subscription on `redhat-operators`. Both modes then approve the
 pending plan through the same command.
+
+First GA of the stream (`x.y.0`): step 1 was skipped, so there is no Subscription
+yet. Apply the Namespace and OperatorGroup block (above), then:
+
+- MODE=rc: the RC installer below creates the CatalogSource and the Manual
+  Subscription.
+- MODE=ga: do the first-GA channel-head check below first, then apply the
+  Subscription for the target:
+
+```bash
+if [ "${MODE}" = ga ]; then
+  oc apply -f - <<EOF
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: rhdh
+  namespace: ${SUB_NS}
+spec:
+  channel: fast-${STREAM}
+  installPlanApproval: Manual
+  name: rhdh
+  source: redhat-operators
+  sourceNamespace: openshift-marketplace
+  startingCSV: ${TARGET_CSV}
+EOF
+fi
+```
+
+Then approve `${TARGET_CSV}` with the `operator_upgrade.py` command below. Once
+that CSV is `Succeeded`, do Guest (above): ConfigMap + CR, `wait --for=create`,
+then continue with the digest/generation block below, `rollout status`, restart
+evidence and verify. `GEN_BEFORE` is empty (no CR yet), so the generation poll
+below is skipped.
 
 Record the Backstage Deployment generation before approving the upgrade. The new
 operator re-rolls the Deployment asynchronously, so `rollout status` right after
@@ -214,8 +281,26 @@ GEN_BEFORE=$(oc -n "${NS}" get deploy "backstage-${CR}" \
 First-GA path: the CR does not exist yet, so this stays empty and the poll below
 is skipped.
 
-The Operator can only land on the channel head. In GA mode, before running the
-upgrade, compare step 1's Subscription `status.currentCSV` with `${TARGET_CSV}`:
+Derive the OCP minor/arch exactly as the installer does (it builds the IIB tag
+from `serverVersion.platform` and falls back to `releaseClientVersion` when
+`openshiftVersion` is null), then build `IIB_REF` once for every IIB read:
+
+```bash
+OCP_JSON=$(oc version -o json)
+OCP_MINOR=$(jq -r '.openshiftVersion' <<< "${OCP_JSON}" \
+  | sed -E 's#([0-9]+\.[0-9]+)\..+#\1#')
+if [ "${OCP_MINOR}" = null ]; then
+  OCP_MINOR=$(jq -r '.releaseClientVersion' <<< "${OCP_JSON}" \
+    | sed -E 's#([0-9]+\.[0-9]+)\..+#\1#')
+fi
+OCP_ARCH=$(jq -r '.serverVersion.platform' <<< "${OCP_JSON}" | sed -E 's#linux/##')
+[ "${OCP_ARCH}" = amd64 ] && OCP_ARCH=x86_64
+IIB_REF="quay.io/rhdh/iib:${STREAM}-v${OCP_MINOR}-${OCP_ARCH}"
+```
+
+The Operator can only land on the channel head. In GA mode, when step 1 ran,
+compare its Subscription `status.currentCSV` with `${TARGET_CSV}` before running
+the upgrade:
 
 ```bash
 oc -n "${SUB_NS}" get sub rhdh -o jsonpath='{.status.currentCSV}{"\n"}'
@@ -227,10 +312,26 @@ Equal: continue. Different: the target is not the current head of
 the script, keep step 1's real result, and skip higher-stream with it. Helm still
 pins the exact chart.
 
+First-GA path: there is no step 1 Subscription, so check the published channel
+head instead:
+
+```bash
+python3 "${SKILL_DIR}/scripts/channel_graph.py" channels \
+  --ocp "${OCP_MINOR}" --channel "fast-${STREAM}"
+```
+
+Head equal to `${TARGET_CSV}`: continue. Anything else: report
+`⚠️ skip (not the channel head)` for the Operator target row without invoking
+the script, and skip higher-stream with it.
+
 In RC mode only, check the installer's local tools and make the internal
 registry reachable. A ROSA hosted-control-plane cluster starts without the
 default route, and the installer then loops on
-`pinging container registry …: context deadline exceeded`:
+`pinging container registry …: context deadline exceeded`.
+
+The registry patch changes cluster-wide config. It is a separately gated
+operation in the mutation plan, not part of "login + Helm + Operator". Record the
+original values first, then patch:
 
 ```bash
 if [ "${MODE}" = rc ]; then
@@ -239,6 +340,8 @@ if [ "${MODE}" = rc ]; then
   done
   if [ "$(oc get configs.imageregistry.operator.openshift.io/cluster \
         -o jsonpath='{.spec.managementState}')" != Removed ]; then
+    oc get configs.imageregistry.operator.openshift.io/cluster \
+      -o jsonpath='{.spec.defaultRoute} {.spec.disableRedirect}{"\n"}'
     oc patch configs.imageregistry.operator.openshift.io/cluster --type=merge \
       -p '{"spec":{"defaultRoute":true,"disableRedirect":true}}'
   fi
@@ -257,6 +360,17 @@ if [ "${MODE}" = rc ]; then
 fi
 ```
 
+After the chain, revert the registry patch with the recorded values (or report
+it left in place): the same `oc patch` with
+`-p '{"spec":{"defaultRoute":false,"disableRedirect":false}}'` when both were
+`false`; when a value printed empty it was unset, so remove that key instead:
+
+```bash
+# remove only the key(s) that printed empty
+oc patch configs.imageregistry.operator.openshift.io/cluster --type=json \
+  -p='[{"op":"remove","path":"/spec/defaultRoute"},{"op":"remove","path":"/spec/disableRedirect"}]'
+```
+
 In RC mode, check the source IIB before installing from it. The installer only
 takes the moving `-v ${STREAM}` tag, and a respun bundle keeps the CSV name
 `${TARGET_CSV}`, so the CSV name alone cannot tell the announced RC from a later
@@ -264,8 +378,7 @@ build. The announced bundle digest is authoritative in the source IIB's FBC:
 
 ```bash
 if [ "${MODE}" = rc ]; then
-  OCP_MINOR=$(oc version -o json | jq -r '.openshiftVersion' | cut -d. -f1,2)
-  IIB_BUNDLE=$(opm render "quay.io/rhdh/iib:${STREAM}-v${OCP_MINOR}-x86_64" \
+  IIB_BUNDLE=$(opm render "${IIB_REF}" \
     | jq -r --arg csv "${TARGET_CSV}" 'select(.schema == "olm.bundle" and .name == $csv) | .image')
   echo "source IIB bundle for ${TARGET_CSV}: ${IIB_BUNDLE:-none}"
 fi
@@ -310,10 +423,12 @@ Ignore the installer's closing `run this to create an RHDH instance` snippet
 
 The installer repoints the Subscription at the IIB CatalogSource
 `rhdh-fast-${STREAM}` and re-applies it without `startingCSV` (which OLM ignores
-after the first install anyway), so nothing pins the previous GA. Each channel
-head's `olm.skipRange` covers the earlier versions of its stream (v2.1.1:
-`>=2.1.0 <2.1.1`), so OLM resolves an upgrade as one hop to the head — never
-through intermediate CSVs.
+after the first install anyway), so nothing pins the previous GA. Within a
+stream, the channel head's `olm.skipRange` covers the earlier versions of that
+stream (v2.1.1: `>=2.1.0 <2.1.1`), so OLM resolves a same-stream upgrade as one
+hop to the head. Across a major the path can need an intermediate hop: the RC
+IIB today resolves `1.10.9 → 2.1.0 → 2.1.1`. The git CSV's
+`>=1.10.0 <2.1.1` is not what OLM uses — the catalog entry is.
 `operator_upgrade.py` approves only an InstallPlan whose
 `spec.clusterServiceVersionNames` contains `${TARGET_CSV}` and waits until that
 CSV is `installedCSV` and `Succeeded`. When the pending plan resolves a newer
@@ -382,9 +497,10 @@ Live: `Operator: deployed target ${TARGET_VER} (RC, hub sha256:<first 8>)` in RC
 ## 3. Higher-stream (older branch only)
 
 Skip when this stream is already the newest. Skip when the next stream crosses a
-major (`1.y` → `2.y`): the PostgreSQL 18 default breaks an in-place upgrade. Skip
-when step 2 was skipped (not the channel head, or the IIB moved): there is no
-target to upgrade from. Live skip: `Operator: skipped higher-stream (this stream is newest)` or
+major (`1.y` → `2.y`): the default chain does not cross a major; the opt-in
+cross-major chain below does. Skip when step 2 was skipped (not the channel head,
+or the IIB moved): there is no target to upgrade from. Live skip:
+`Operator: skipped higher-stream (this stream is newest)` or
 `Operator: skipped higher-stream (1.y → 2.y not exercised)`.
 
 Repoint the Subscription from the IIB CatalogSource back to `redhat-operators`
@@ -423,3 +539,205 @@ fi
 
 Then verify, with the restart evidence (above). Images must be the GA digests.
 Live: `Operator: deployed higher-stream GA ${NEXT_GA}`.
+
+## Cross-major chain (opt-in, `XMAJOR=1`)
+
+Only when the user asks for a `1.y` → `2.y` chain and the target is in a 2.y
+stream. The default chain never crosses a major. This chain needs its own
+cluster: the operator is cluster-wide and OLM never downgrades, so the 1.y
+operator cannot coexist with the main chain's 2.y operator. No second cluster:
+both Operator cross-major rows are `⚠️ skip (no second cluster)`.
+
+Use `XM_KUBECONFIG` for every command here. `NS_XM_OP`, `SUB_NS` and `CR` keep
+the shared-setup values:
+
+```bash
+export KUBECONFIG="${XM_KUBECONFIG}"
+NS="${NS_XM_OP}"
+SUB_NS=rhdh-operator
+CR=redhat-developer-hub
+XM_FROM_CSV=rhdh-operator.v${XM_FROM}
+```
+
+`XM_FROM` is a published 1.y GA (default: head of `fast-${XM_FROM_STREAM}` for
+this cluster's OCP minor), `XM_FROM_STREAM=1.10`. The target is the usual
+`TARGET_CSV`, RC or GA per `MODE`. Re-run step 2's OCP minor/arch block on this
+cluster so `IIB_REF` matches it.
+
+### X1. Install previous-major GA
+
+Apply the Namespace and OperatorGroup block (above), then a Subscription on
+`fast-${XM_FROM_STREAM}` from `redhat-operators`, Manual, with
+`startingCSV: ${XM_FROM_CSV}`:
+
+```bash
+oc apply -f - <<EOF
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: rhdh
+  namespace: ${SUB_NS}
+spec:
+  channel: fast-${XM_FROM_STREAM}
+  installPlanApproval: Manual
+  name: rhdh
+  source: redhat-operators
+  sourceNamespace: openshift-marketplace
+  startingCSV: ${XM_FROM_CSV}
+EOF
+python3 "${SKILL_DIR}/scripts/operator_upgrade.py" \
+  --subscription-namespace "${SUB_NS}" \
+  --channel "fast-${XM_FROM_STREAM}" \
+  --target-csv "${XM_FROM_CSV}"
+```
+
+Then Guest with the 1.y shape: set `GUEST_MAJOR=${XM_FROM%%.*}` and run the
+Guest block (above), so it omits `dynamicPlugins` (the 1.y CRD prunes it). Then
+`rollout status`, the restart evidence (above), and verify:
+
+```bash
+GUEST_MAJOR=${XM_FROM%%.*}
+# run the Guest block (above) here, then:
+unset GUEST_MAJOR
+oc -n "${NS}" rollout status "deploy/backstage-${CR}" --timeout=15m
+python3 "${SKILL_DIR}/scripts/verify_ns.py" --namespace "${NS}"
+```
+
+Live: `Operator: deployed previous-major GA ${XM_FROM}`.
+
+### X2. Upgrade to the target, keeping PostgreSQL 15
+
+Record the PostgreSQL 15 image, the data PVC UID and the Backstage Deployment
+generation before the upgrade. `PG15_IMAGE` must be a digest-pinned
+`postgresql-15` ref; anything else: stop and report.
+
+```bash
+PG15_IMAGE=$(oc -n "${NS}" get sts "backstage-psql-${CR}" \
+  -o jsonpath='{.spec.template.spec.containers[0].image}')
+PVC_UID=$(oc -n "${NS}" get pvc "data-backstage-psql-${CR}-0" \
+  -o jsonpath='{.metadata.uid}')
+GEN_BEFORE=$(oc -n "${NS}" get deploy "backstage-${CR}" \
+  -o jsonpath='{.metadata.generation}')
+echo "PG15 ${PG15_IMAGE} PVC ${PVC_UID} generation ${GEN_BEFORE}"
+```
+
+MODE=rc: run step 2's RC blocks — registry route prep (its own gated operation),
+the source IIB check and the installer with `-v "${STREAM}"` (the 2.y stream,
+`--olm-version v0`, `--install-plan-approval Manual`). MODE=ga: no installer;
+the Subscription stays on `redhat-operators`.
+
+The installer re-applies the Subscription, so patch the PostgreSQL override
+after it, then read it back. The merge patch replaces the whole `env` list;
+that is fine here because the chain sets no other env:
+
+```bash
+oc patch sub rhdh -n "${SUB_NS}" --type=merge \
+  -p '{"spec":{"config":{"env":[{"name":"RELATED_IMAGE_postgresql","value":"'"${PG15_IMAGE}"'"}]}}}'
+oc -n "${SUB_NS}" get sub rhdh -o jsonpath='{.spec.config.env}{"\n"}'
+```
+
+The value must be `${PG15_IMAGE}`. `RELATED_IMAGE_postgresql` must exist in the
+target CSV's operator deployment env. Check the bundle before the run:
+
+```bash
+git -C ~/Repos/rhdh-operator grep -n RELATED_IMAGE_postgresql upstream/release-2.1
+```
+
+or the CSV once it appears:
+
+```bash
+oc -n "${SUB_NS}" get csv "${TARGET_CSV}" -o json \
+  | jq -e '.spec.install.spec.deployments[].spec.template.spec.containers[].env[]?
+           | select(.name == "RELATED_IMAGE_postgresql")'
+```
+
+Compute the OLM hops. RC reads the source IIB's FBC; GA reads the published
+catalog. Exit 1 means no upgrade path: the X2 row is `❌ fail` with that reason.
+
+```bash
+if [ "${MODE}" = rc ]; then
+  opm render "${IIB_REF}" > "${TMPDIR:-/tmp}/iib.json"
+  GRAPH=(--fbc "${TMPDIR:-/tmp}/iib.json")
+else
+  GRAPH=(--ocp "${OCP_MINOR}")
+fi
+HOPS=$(python3 "${SKILL_DIR}/scripts/channel_graph.py" path "${GRAPH[@]}" \
+  --channel "fast-${STREAM}" --from "${XM_FROM_CSV}" --to "${TARGET_CSV}")
+RC=$?
+if [ "${RC}" -eq 1 ]; then
+  echo "no OLM upgrade path ${XM_FROM_CSV} -> ${TARGET_CSV}" >&2
+  exit 1
+elif [ "${RC}" -ne 0 ]; then
+  echo "channel graph lookup failed (exit ${RC})" >&2
+  exit "${RC}"
+fi
+printf '%s\n' "${HOPS}"
+```
+
+Approve one hop per call, in order. The first call switches the channel (and,
+in GA mode, the source back to `redhat-operators`; in RC mode the installer
+already repointed the source):
+
+```bash
+FIRST=1
+while IFS= read -r HOP; do
+  [ -n "${HOP}" ] || continue
+  ARGS=(--subscription-namespace "${SUB_NS}" --channel "fast-${STREAM}" --target-csv "${HOP}")
+  if [ "${FIRST}" = 1 ] && [ "${MODE}" = ga ]; then
+    ARGS+=(--source redhat-operators --source-namespace openshift-marketplace)
+  fi
+  python3 "${SKILL_DIR}/scripts/operator_upgrade.py" "${ARGS[@]}" || exit 1
+  FIRST=0
+done <<< "${HOPS}"
+```
+
+After the last hop, run step 2's generation poll, `rollout status` and RC digest
+assertions (operator / hub) with the `GEN_BEFORE` recorded above. The source-IIB
+bundle check already ran before the installer.
+
+The 1.y CR has no `dynamicPlugins` (the 1.y CRD pruned it). Patch the CR with the
+2.y Guest block and roll it yourself: this is the customer's migration step,
+expected, not a finding.
+
+```bash
+oc -n "${NS}" patch backstage "${CR}" --type=merge \
+  -p '{"spec":{"application":{"dynamicPlugins":[{"enabled":true,"package":"ref://backstage-plugin-auth-backend-module-guest-provider"}]}}}'
+oc -n "${NS}" rollout restart "deploy/backstage-${CR}"
+oc -n "${NS}" rollout status "deploy/backstage-${CR}" --timeout=15m
+```
+
+PostgreSQL evidence: the StatefulSet image must still be the recorded PG15
+digest, the data PVC UID unchanged, `SHOW server_version` 15.x, and the DB pod
+not crash-looping (`verify_ns.py` catches that). Any failure makes the X2 row
+`❌ fail`.
+
+```bash
+PG_IMAGE_AFTER=$(oc -n "${NS}" get sts "backstage-psql-${CR}" \
+  -o jsonpath='{.spec.template.spec.containers[0].image}')
+PVC_UID_AFTER=$(oc -n "${NS}" get pvc "data-backstage-psql-${CR}-0" \
+  -o jsonpath='{.metadata.uid}')
+echo "PG ${PG_IMAGE_AFTER} (was ${PG15_IMAGE}); PVC ${PVC_UID_AFTER} (was ${PVC_UID})"
+[ "${PG_IMAGE_AFTER}" = "${PG15_IMAGE}" ] || echo "FAIL PostgreSQL image changed"
+[ "${PVC_UID_AFTER}" = "${PVC_UID}" ] || echo "FAIL PostgreSQL PVC replaced"
+oc -n "${NS}" exec "backstage-psql-${CR}-0" -- psql -X -U postgres -tAc 'SHOW server_version'
+```
+
+Then verify and record restart evidence (above):
+
+```bash
+python3 "${SKILL_DIR}/scripts/verify_ns.py" --namespace "${NS}"
+```
+
+Live: `Operator: deployed cross-major ${XM_FROM} → ${TARGET_VER} (RC, hub sha256:<first 8>; via <intermediate hops>; PostgreSQL 15 kept)`,
+adding `via <intermediate hops>` only when the path had more than one hop; GA
+uses `(GA; …)`.
+
+Append these rows after the seven standard rows when `XMAJOR=1`:
+
+```
+| ✅ pass | Install Operator previous-major GA 1.10.9 |
+| ✅ pass | Upgrade Operator cross-major 1.10.9 → 2.1.1 (RC, hub sha256:65985a07; via 2.1.0; PostgreSQL 15 kept) |
+```
+
+The `RELATED_IMAGE_postgresql` override is cluster-wide. Leave it on the
+cross-major cluster and say so in the report; do not revert it.

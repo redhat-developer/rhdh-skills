@@ -54,12 +54,17 @@ class FakeOc:
         *,
         installed: str = "",
         csv_phases: dict[str, str] | None = None,
+        csv_details: dict[str, dict[str, str]] | None = None,
+        csv_phase_script: list[str] | None = None,
         fail_reads: list[tuple[str, str]] | None = None,
         install_delay: int = 0,
     ) -> None:
         self.listings = listings
         self.installed = installed
         self.csv_phases = dict(csv_phases or {})
+        self.csv_details = dict(csv_details or {})
+        self.csv_phase_script = list(csv_phase_script or [])
+        self.csv_reads = 0
         self.fail_reads = list(fail_reads or [])
         self.csvs_by_plan = {
             item["metadata"]["name"]: item["spec"]["clusterServiceVersionNames"]
@@ -110,7 +115,12 @@ class FakeOc:
             return _completed(args, 0, json.dumps(listing), "")
         if resource.startswith("csv/"):
             name = resource.split("/", 1)[1]
-            phase = self.csv_phases.get(name)
+            if self.csv_phase_script:
+                index = min(self.csv_reads, len(self.csv_phase_script) - 1)
+                phase = self.csv_phase_script[index]
+                self.csv_reads += 1
+            else:
+                phase = self.csv_phases.get(name)
             if phase is None:
                 return _completed(
                     args,
@@ -118,7 +128,11 @@ class FakeOc:
                     "",
                     f'Error from server (NotFound): csvs.operators.coreos.com "{name}" not found',
                 )
-            return _completed(args, 0, phase, "")
+            status = {"phase": phase}
+            status.update(self.csv_details.get(name) or {})
+            return _completed(
+                args, 0, json.dumps({"metadata": {"name": name}, "status": status}), ""
+            )
         if resource.startswith("subscription/"):
             return _completed(args, 0, self.installed, "")
         raise AssertionError(args)
@@ -136,9 +150,30 @@ class Clock:
         return self.now
 
 
+class FakeClock:
+    """A clock the test advances explicitly, or through the recorded sleeps."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
 def wait(monkeypatch, cluster: FakeOc, *, wait_seconds: int = 900, clock=None):
     """Drive wait_for_target against the fake cluster and record sleeps."""
     sleeps: list[float] = []
+    clock = clock or Clock()
+
+    def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        advance = getattr(clock, "advance", None)
+        if advance is not None:
+            advance(seconds)
+
     monkeypatch.setattr(UPGRADE, "run_oc", cluster)
     code = UPGRADE.wait_for_target(
         "oc",
@@ -147,8 +182,8 @@ def wait(monkeypatch, cluster: FakeOc, *, wait_seconds: int = 900, clock=None):
         TARGET,
         wait_seconds=wait_seconds,
         poll_seconds=10.0,
-        sleep=sleeps.append,
-        clock=clock or Clock(),
+        sleep=sleep,
+        clock=clock,
     )
     return code, sleeps
 
@@ -426,19 +461,44 @@ def test_wait_for_target_waits_out_a_pending_head_plan_while_the_target_installs
     assert "refusing" not in capsys.readouterr().err
 
 
-def test_wait_for_target_refuses_a_persistent_plan_for_a_newer_csv(monkeypatch, capsys) -> None:
-    """The same non-target plan on two polls is a refusal, not a stale plan."""
+def test_wait_for_target_refuses_a_non_target_plan_after_the_grace(monkeypatch, capsys) -> None:
+    """The same non-target plan is refused once it has been newest for 90s."""
     cluster = FakeOc([{"items": [plan("plan-head", NEWER)]}])
 
-    code, sleeps = wait(monkeypatch, cluster)
+    code, sleeps = wait(monkeypatch, cluster, clock=FakeClock())
 
     assert code == 1
     assert cluster.approved == []
-    assert cluster.plan_rounds == 2
-    assert sleeps == [10.0]
+    assert cluster.plan_rounds == 10
+    assert sleeps == [10.0] * 9
     err = capsys.readouterr().err
     assert f"InstallPlan plan-head resolves {NEWER}, not {TARGET}" in err
     assert "refusing to approve" in err
+    assert "intermediate hop" in err
+    assert err.count("rechecking for 90s before refusing") == 1
+
+
+def test_wait_for_target_does_not_refuse_a_non_target_plan_within_the_grace(
+    monkeypatch, capsys
+) -> None:
+    """A non-target plan that is newest for 30s must not be refused."""
+    cluster = FakeOc(
+        [
+            {"items": [plan("plan-stale", NEWER)]},
+            {"items": [plan("plan-stale", NEWER)]},
+            {"items": [plan("plan-stale", NEWER)]},
+            {"items": [plan("plan-stale", NEWER)]},
+            {"items": [plan("plan-target", TARGET)]},
+        ]
+    )
+
+    code, sleeps = wait(monkeypatch, cluster, clock=FakeClock())
+
+    assert code == 0
+    assert cluster.approved == ["plan-target"]
+    err = capsys.readouterr().err
+    assert err.count("rechecking for 90s before refusing") == 1
+    assert "refusing to approve" not in err
 
 
 def test_wait_for_target_waits_out_a_stale_plan_then_approves_the_target(
@@ -452,36 +512,35 @@ def test_wait_for_target_waits_out_a_stale_plan_then_approves_the_target(
         ]
     )
 
-    code, sleeps = wait(monkeypatch, cluster)
+    code, sleeps = wait(monkeypatch, cluster, clock=FakeClock())
 
     assert code == 0
     assert cluster.approved == ["plan-target"]
     assert sleeps == [10.0, 10.0]
     captured = capsys.readouterr()
-    assert "rechecking in 10s before refusing" in captured.err
+    assert "rechecking for 90s before refusing" in captured.err
     assert "refusing to approve" not in captured.err
     assert "approving InstallPlan plan-target" in captured.out
 
 
-def test_wait_for_target_refuses_a_plan_that_reappears_after_a_poll(monkeypatch, capsys) -> None:
-    """A non-target plan is refused once it is newest on consecutive polls."""
+def test_wait_for_target_gives_a_reappearing_plan_a_fresh_grace(monkeypatch, capsys) -> None:
+    """Nothing pending resets the grace, so a reappearing plan is not refused at once."""
     cluster = FakeOc(
         [
             {"items": [plan("plan-stale", NEWER)]},
             {"items": []},
             {"items": [plan("plan-stale", NEWER)]},
+            {"items": [plan("plan-target", TARGET)]},
         ]
     )
 
-    code, sleeps = wait(monkeypatch, cluster)
+    code, sleeps = wait(monkeypatch, cluster, clock=FakeClock())
 
-    assert code == 1
-    assert cluster.approved == []
-    assert cluster.plan_rounds == 4
-    assert sleeps == [10.0, 10.0, 10.0]
+    assert code == 0
+    assert cluster.approved == ["plan-target"]
     err = capsys.readouterr().err
-    assert "rechecking in 10s before refusing" in err
-    assert "refusing to approve" in err
+    assert err.count("rechecking for 90s before refusing") == 2
+    assert "refusing to approve" not in err
 
 
 def test_wait_for_target_reports_a_failed_plan_with_remediation(monkeypatch, capsys) -> None:
@@ -511,6 +570,53 @@ def test_wait_for_target_succeeds_when_the_target_is_already_installed(monkeypat
     assert cluster.approved == []
     assert cluster.plan_rounds == 0
     assert sleeps == []
+
+
+def test_wait_for_target_tolerates_a_transient_csv_failure(monkeypatch, capsys) -> None:
+    """OLM can mark the CSV Failed briefly while it installs."""
+    cluster = FakeOc(
+        [{"items": [plan("plan-target", TARGET)]}],
+        csv_phase_script=["Pending", "Failed", "Failed", "Succeeded"],
+    )
+
+    code, sleeps = wait(monkeypatch, cluster, clock=FakeClock())
+
+    assert code == 0
+    assert cluster.approved == ["plan-target"]
+    assert sleeps == [10.0, 10.0, 10.0]
+    assert "is Failed" not in capsys.readouterr().err
+
+
+def test_wait_for_target_fails_when_the_target_csv_stays_failed(monkeypatch, capsys) -> None:
+    cluster = FakeOc(
+        [{"items": [plan("plan-target", TARGET)]}],
+        csv_phase_script=["Pending", "Failed"],
+        csv_details={TARGET: {"reason": "InstallFailed", "message": "CSV install failed"}},
+    )
+
+    code, sleeps = wait(monkeypatch, cluster, clock=FakeClock())
+
+    assert code == 1
+    assert cluster.approved == ["plan-target"]
+    assert sleeps == [10.0] * 13
+    err = capsys.readouterr().err
+    assert f"CSV {TARGET} is Failed" in err
+    assert "reason=InstallFailed" in err
+    assert "message=CSV install failed" in err
+    assert "still Failed after 120s" in err
+
+
+def test_wait_for_target_resets_the_csv_failed_grace_when_it_recovers(monkeypatch) -> None:
+    """Failed for 60s, Pending for one poll, Failed again: the grace restarts."""
+    cluster = FakeOc(
+        [{"items": [plan("plan-target", TARGET)]}],
+        csv_phase_script=["Failed"] * 7 + ["Pending"] + ["Failed"] * 6 + ["Succeeded"],
+    )
+
+    code, _sleeps = wait(monkeypatch, cluster, clock=FakeClock())
+
+    assert code == 0
+    assert cluster.approved == ["plan-target"]
 
 
 def test_wait_for_target_times_out_with_the_installed_csv(monkeypatch, capsys) -> None:

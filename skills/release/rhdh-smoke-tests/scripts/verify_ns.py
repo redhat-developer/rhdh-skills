@@ -24,16 +24,6 @@ from pathlib import Path
 from typing import Any
 
 BAD_POD_RE = re.compile(r"ImagePullBackOff|ErrImagePull|CrashLoopBackOff|OOMKilled")
-# install-dynamic-plugins is an init container, so its faults live under
-# status.initContainerStatuses; read both lists.
-POD_STATUS_JSONPATH = (
-    "jsonpath={range .items[*]}"
-    "{range .status.containerStatuses[*]}"
-    '{.state.waiting.reason}{"\\n"}{.lastState.terminated.reason}{"\\n"}{end}'
-    "{range .status.initContainerStatuses[*]}"
-    '{.state.waiting.reason}{"\\n"}{.lastState.terminated.reason}{"\\n"}{end}'
-    "{end}"
-)
 DEPLOY_RE = re.compile(r"developer-hub|backstage")
 # Real auth failures only. A bare "401"/"403" matches inside sha256/sha512 digests,
 # which made a healthy install look like an auth failure.
@@ -118,24 +108,53 @@ def pod_pending(data: Any) -> list[str]:
     return names
 
 
-def bad_container_reasons(text: str) -> list[str]:
-    """Container/init-container reasons that will not clear by waiting.
+def _reason(container: dict[str, Any], *path: str) -> str:
+    value: Any = container
+    for key in path:
+        if not isinstance(value, dict):
+            return ""
+        value = value.get(key)
+    return str(value or "")
 
-    ``text`` is the newline-separated ``state.waiting.reason`` and
-    ``lastState.terminated.reason`` output of ``POD_STATUS_JSONPATH``.
+
+def _container_faults(container: Any, *, regular: bool) -> list[str]:
+    if not isinstance(container, dict):
+        return []
+    reasons = [
+        _reason(container, "state", "waiting", "reason"),
+        _reason(container, "state", "terminated", "reason"),
+    ]
+    # An init container that was OOMKilled once and then completed on retry has
+    # recovered; a recurring OOM shows up as CrashLoopBackOff in state.waiting.
+    if regular and container.get("ready") is not True:
+        reasons.append(_reason(container, "lastState", "terminated", "reason"))
+    return [reason for reason in reasons if reason and BAD_POD_RE.search(reason)]
+
+
+def pod_fault(data: Any) -> list[str]:
+    """Terminal container faults from an ``oc get pods -o json`` payload.
+
+    Current ``state.waiting.reason`` and ``state.terminated.reason`` count for
+    regular and init containers. ``lastState.terminated.reason`` counts only
+    for a regular container that is not ready.
     """
     reasons: list[str] = []
-    for line in text.splitlines():
-        reason = line.strip()
-        if reason and BAD_POD_RE.search(reason) and reason not in reasons:
-            reasons.append(reason)
+    items = data.get("items") if isinstance(data, dict) else None
+    for pod in items or []:
+        if not isinstance(pod, dict):
+            continue
+        status = pod.get("status")
+        if not isinstance(status, dict):
+            continue
+        for containers, regular in (
+            (status.get("containerStatuses") or [], True),
+            (status.get("initContainerStatuses") or [], False),
+        ):
+            for container in containers:
+                for reason in _container_faults(container, regular=regular):
+                    if reason not in reasons:
+                        reasons.append(reason)
     return reasons
-
-
-def pod_fault(oc: str, ns: str) -> list[str]:
-    """Terminal container faults across regular and init container statuses."""
-    out = run_oc(oc, ["-n", ns, "get", "pods", "-o", POD_STATUS_JSONPATH])
-    return bad_container_reasons(out.stdout or "")
 
 
 def report_pod_faults(ns: str, reasons: list[str]) -> None:
@@ -163,6 +182,11 @@ def parse_json(raw: str) -> Any:
         return json.loads(raw) if raw else None
     except json.JSONDecodeError:
         return None
+
+
+def get_pods(oc: str, ns: str) -> Any:
+    """One pods listing per poll, shared by the fault and pending checks."""
+    return parse_json(run_oc(oc, ["-n", ns, "get", "pods", "-o", "json"]).stdout or "")
 
 
 def is_https_url(url: str) -> bool:
@@ -317,7 +341,8 @@ def main(argv: list[str] | None = None) -> int:
         log_err(f"namespace not found: {ns}")
         failures.append("namespace-missing")
 
-    faults = pod_fault(oc, ns)
+    pod_json = get_pods(oc, ns)
+    faults = pod_fault(pod_json)
     if faults:
         report_pod_faults(ns, faults)
         failures.append("bad-pod")
@@ -354,11 +379,11 @@ def main(argv: list[str] | None = None) -> int:
     backend_text = ""
     while not TERMINAL.intersection(failures):
         readiness = []
-        faults = pod_fault(oc, ns)
+        pod_json = get_pods(oc, ns)
+        faults = pod_fault(pod_json)
         if faults:
             report_pod_faults(ns, faults)
             readiness.append("bad-pod")
-        pod_json = parse_json(run_oc(oc, ["-n", ns, "get", "pods", "-o", "json"]).stdout or "")
         pending = pod_pending(pod_json)
         if pending:
             log_err(f"Pending/Unschedulable pods in {ns}: {' '.join(pending)}")
