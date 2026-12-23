@@ -50,7 +50,7 @@ wide historical `plan --include-released`.
 
 For `x.y.0` releases that have **shipped** — a patch version (`x.y.1` or
 later) exists, or the `.0` is marked released — `diff` and `status` also show
-the **RHDHSUPP** `x.y` stream version (labeled `mapped_from`). Future
+the **RHDHSUPP** `X.Y` stream version (labeled `mapped_from`). Future
 releases with no patch yet show no RHDHSUPP column. `diff` reports
 `supp_only_versions`: RHDHSUPP versions whose stream has no managed fix
 version — investigate those by hand; this skill never deletes them.
@@ -115,7 +115,7 @@ release's Code Freeze → `startDate`. The plan JSON lists `release_docs` and
 dates were filled from those issues.
 
 Every **shipped** `x.y.0` operation set includes a fourth operation: create or
-update the **RHDHSUPP** `x.y` stream version, copying the canonical `x.y.0`
+update the **RHDHSUPP** `X.Y` stream version, copying the canonical `x.y.0`
 metadata with the name swapped (`mapped_from` names the release it mirrors).
 Shipped means a patch version exists or the `.0` is marked released — support
 cases never arrive before GA, so an in-flight `x.y.0` with no patch gets no

@@ -227,7 +227,7 @@ cat > "$REVIEW" << 'EOF'
 - **Component**: {value}
 - **Assignee**: {value}
 - **Labels**: {values}
-- **Fix Version**: {X.Y.0} — Feature target; required with `stretch-goal`
+- **Fix Version**: {x.y.0} — Feature target; required with `stretch-goal`
 - **Affects Version**: {value} — RHDHBUGS Bugs only; required at create (see `/rhdh-jira-api`)
 - **Security Level**: {value or public} — when private, must be on the create payload (see `/rhdh-jira-api`)
 EOF

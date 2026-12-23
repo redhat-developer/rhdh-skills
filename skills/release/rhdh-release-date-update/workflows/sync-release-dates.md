@@ -49,7 +49,7 @@ Four things go wrong here if you transcribe on autopilot. The field mapping is
 in `references/target-schemas.md` — read it before building the JSON:
 
 - `ga_push` is the **GA announce** date, not Go/No Go & Push.
-- The planned-release path normalizes the version to `x.y` (for example
+- The planned-release path normalizes the version to `X.Y` (for example
   `"2.2"`) and names the GA field `ga_date`. Restore the patch component —
   `x.y.0` — and rename `ga_date` to `ga_push` when building the source JSON.
   Passed through unchanged, the version is reported `invalid` and `ga_push` is
@@ -165,7 +165,7 @@ or cannot be checked, stop for human reconciliation; do not overwrite it.
 
 Always add these **report-only notes, not operations requiring approval**:
 
-- Compare the pinned "RHDH x.y Release Information" GitHub issue's table
+- Compare the pinned "RHDH X.Y Release Information" GitHub issue's table
   against the source JSON. Report its drift for a human to edit.
 - Check existing pinned messages in `#forum-rhdh-releases` and
   `#rhdh-plugins-ecosystem` against the source dates. List stale message links

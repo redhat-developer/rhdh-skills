@@ -200,7 +200,7 @@ function directDepRanges(pkgJson: string | null): Map<string, string> {
 
 /**
  * Compatibility line. Releases on one line can move together; a second line
- * is a separate bump. For 0.x the minor is the breaking boundary.
+ * is a separate bump. For 0.y.z the minor is the breaking boundary.
  */
 function lineKey(version: string): string {
   const parsed = parseVersion(version);

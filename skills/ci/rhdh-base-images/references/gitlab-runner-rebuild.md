@@ -19,7 +19,7 @@ below describe what an approved run does; printing one authorizes nothing.
 - `podman` (logged in to `quay.io` with push rights to `rhdh/gitlab-runner`),
   `skopeo`, `jq`, `git`
 - The rhdh checkout and the rhdh-plugin-catalog checkout, both on the stream
-  branch (`main` or `release-2.Y`)
+  branch (`main` or `release-2.y`)
 - The builder MR for this stream has **merged** and the `plugin-catalog-builder`
   push PipelineRun on that branch has **succeeded** (verify in the Konflux UI or
   with `oc -n rhdh-tenant`, app `rhdh-plugin-catalog-2` for `main`,

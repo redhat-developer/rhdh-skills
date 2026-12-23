@@ -5,13 +5,13 @@ How to detect and validate the auto-generated Version Packages PR.
 ## What is Version Packages?
 
 Version Packages is a GitHub workflow (changesets bot) that:
-- Automatically runs after changes merge to `release-x.y/{plugin}` branches (recommended)
+- Automatically runs after changes merge to `release-X.Y/{plugin}` branches (recommended)
   or legacy `workspace/{plugin}` branches
 - Updates version numbers in package.json files
 - Generates CHANGELOG.md entries
 - Publishes packages to npm with dist-tag `maintenance` after merge
 
-**Prerequisite:** The target `release-x.y/{plugin}` branch must include the #4173
+**Prerequisite:** The target `release-X.Y/{plugin}` branch must include the #4173
 workflow changes. See `workflow-bootstrap.md`.
 
 **PR Title Format:**
@@ -23,7 +23,7 @@ Version Packages (topology)
 
 ## Two Scenarios After Backport PR Merges
 
-When the backport PR (fork → `release-x.y/{plugin}`) merges, the changesets bot does one of:
+When the backport PR (fork → `release-X.Y/{plugin}`) merges, the changesets bot does one of:
 
 ### Scenario A: No existing Version Packages PR
 The bot **creates a new PR**. The skill must wait for it to appear.
@@ -243,14 +243,14 @@ echo "  2. Changes only in non-published paths (dev/, tests/)"
 echo "  3. Package version already correct"
 echo ""
 echo "Check release branch manually:"
-echo "  git log upstream/release-x.y/$PLUGIN"
+echo "  git log upstream/release-X.Y/$PLUGIN"
 echo ""
 read -p "Skip Version Packages step? [y/N]: " SKIP
 
 if [[ "$SKIP" =~ ^[Yy]$ ]]; then
   # Continue without VP
   VP_PR_NUM=""
-  VP_COMMIT=$(git rev-parse upstream/release-x.y/$PLUGIN)
+  VP_COMMIT=$(git rev-parse upstream/release-X.Y/$PLUGIN)
   return 0
 fi
 ```
@@ -299,7 +299,7 @@ watch_for_vp_pr() {
     # Check if PR exists
     VP_PR_NUM=$(gh pr list \
       --repo redhat-developer/rhdh-plugins \
-      --base "release-x.y/${PLUGIN}" \
+      --base "release-X.Y/${PLUGIN}" \
       --search "Version Packages (${PLUGIN}) in:title" \
       --state open \
       --json number \
@@ -335,7 +335,7 @@ If multiple VP PRs exist:
 # Get all open VP PRs
 VP_PRS=$(gh pr list \
   --repo redhat-developer/rhdh-plugins \
-  --base "release-x.y/${PLUGIN}" \
+  --base "release-X.Y/${PLUGIN}" \
   --search "Version Packages in:title" \
   --state open \
   --json number,title,createdAt)

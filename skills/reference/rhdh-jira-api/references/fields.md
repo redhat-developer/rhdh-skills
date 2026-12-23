@@ -147,7 +147,7 @@ When a stretch goal is deferred:
 1. Remove `stretch-goal` from the Feature. For now, do not remove inherited labels from child Epics or descendant issues as part of this step; child-label cleanup is a separate team decision.
 2. Keep the existing candidate label so the Feature remains visible as a former candidate.
 3. Add the next major release stream's candidate label, such as `rhdh-2.2-candidate`.
-4. Move the Feature's Fix Version to that stream's `X.Y.0`, such as `2.2.0`; Jira automation may cascade the change to children.
+4. Move the Feature's Fix Version to that stream's `x.y.0`, such as `2.2.0`; Jira automation may cascade the change to children.
 5. Add a private comment to the Feature with visibility restricted to the group **Red Hat Employee**. State that it is being de-committed from the old release and added for consideration for the new candidate label, and include both versions. Suggested text: ``De-committed from 2.1.0; now candidate for 2.2.0. `stretch-goal` removed, candidate label added for next release, and Fix Version moved.``
 
 Old candidate labels intentionally remain when a Feature moves to a later release.

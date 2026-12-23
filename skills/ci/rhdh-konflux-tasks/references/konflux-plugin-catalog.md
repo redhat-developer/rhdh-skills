@@ -21,9 +21,9 @@ Plugin PLRs with `pipelineRef: oci-plugin-build-pipeline` inherit task wiring fr
 
 ```bash
 cd .tekton
-./updatePLRs.sh -v <x.y.z> --nopush
+./updatePLRs.sh -v <X.Y.Z> --nopush
 # 1.9 / 1.10 streams still use the deprecated name:
-# ./generatePipelineRunsForPlugins.sh -v <x.y.z> --nopush
+# ./generatePipelineRunsForPlugins.sh -v <X.Y.Z> --nopush
 ```
 
 ## Validate trusted pins
@@ -46,9 +46,9 @@ Add to the PipelineRun heredoc `spec.params` when `oci-plugin-build-pipeline` ga
 
 Do not embed full `pipelineSpec` in the generator.
 
-## Version naming (x.y.z → x-y)
+## Version naming (X.Y.Z → X-Y)
 
-`updatePLRs.sh` (deprecated `generatePipelineRunsForPlugins.sh` on 1.9/1.10) derives `RHDH_XY_VERSION` from `-v x.y.z` (e.g. `1.10.0` → `1-10`). Use it everywhere; never hardcode `1-` in generated paths.
+`updatePLRs.sh` (deprecated `generatePipelineRunsForPlugins.sh` on 1.9/1.10) derives `RHDH_XY_VERSION` from `-v X.Y.Z` (e.g. `1.10.0` → `1-10`). Use it everywhere; never hardcode `1-` in generated paths.
 
 | Pattern | Example for 1.10.0 |
 |---------|-------------------|
@@ -79,7 +79,7 @@ This catalog tree has **no** `rpms.lock.yaml`.
 
 After the digest bump, invoke `/rhdh-base-images` for the mapped GitHub branch
 (`rhdh-1.9-rhel-9` → `release-1.9`, `rhdh-1.10-rhel-9` → `release-1.10`,
-catalog `release-2.Y` → `release-2.Y`, `main` → `main`; later
+catalog `release-2.y` → `release-2.y`, `main` → `main`; later
 `rhdh-*-rhel-10` streams use the same GitHub `release-*` / `main` mapping). Name the catalog checkout (and overlays, when
 present). Do not run that skill's scripts from here, and do not pin FROM,
 `.nvm/`, or `konflux.additional-tags` from this skill.

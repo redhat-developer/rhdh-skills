@@ -1,0 +1,12 @@
+*:announcement: 2.1.1 RC1 is available + ready for testing :announcement:* :quay: *Quay Images:*```quay.io/rhdh/rhdh-must-gather-rhel10@sha256:88acc7278f4c5c3bbafab25b5f4190ed56335c6c4cdd2c6fac2dadc554820e6c (2.1-75)
+quay.io/rhdh/rhdh-hub-rhel10@sha256:65985a0773ecfeb4d93aeb854278ce8198e0da15ad5c5f8a74629907b82dacbf (2.1-169)
+quay.io/rhdh/rhdh-operator-bundle@sha256:e8072148a3e35614a49be828bba2791144458a0e7e32f13136b56d040385bc7e (2.1-205)
+quay.io/rhdh/rhdh-rhel10-operator@sha256:4d16cb3312fa481348f4873c7ad475e1e0b5ea9bc1a466c2a6aabf8001f077eb (2.1-166)
+quay.io/rhdh/chart@sha256:56938625b1be2ddc266876cdcd27b8d8c2302144a3a3d05d66b7144abbdfd2f7 (2.1-258)
+quay.io/rhdh/plugin-catalog-index@sha256:b343353bda82e7cb8e523e1b1e82711f7c7608866f96a62a1640f370af44f36a (2.1-134)
+``` :red-hat: *RHEC Images:*```registry.redhat.io/rhel10/postgresql-18@sha256:1aa5c1c0d1d61ac7b68f38071d7da7bae669a36348446abd8e148798bb4351d3 (10.3-1797378773)
+registry.redhat.io/lightspeed-core/lightspeed-stack-rhel9@sha256:7d7022a5d0df9f674ff745512d9e17f3b639c5bd03fd21623936e0abac1244e2 (9.6-1796654194)
+registry.redhat.io/offline-knowledge-portal/rhokp-rhel9@sha256:192d4bd9b459b708d12e054e4cd576f2a9ea96f5b50efe6985393278bdf10818 (1-1796261232)
+catalog.redhat.com/en/software/containers/openshift-serverless-1/logic-operator-bundle/6614edda3941072421aca7b6 (logic-operator.v1.39.3)
+``` :helm-3707: *Helm Chart Installation:*```cd /tmp; curl -sSLO https://raw.githubusercontent.com/redhat-developer/rhdh-chart/refs/heads/release-2.1/.rhdh/scripts/install.sh; chmod +x install.sh;
+./install.sh 2.1-258-CI --namespace rhdh-2-1-1-rc1``` :operator: *Operator Installation:* https://github.com/redhat-developer/rhdh-operator/blob/release-2.1/.rhdh/docs/installing-ci-builds.adoc (from quay.io/rhdh/iib) :check_list: *Catalog Index Extraction:* https://github.com/redhat-developer/rhdh-plugin-export-overlays/blob/main/user-guide/07-plugin-catalog-index.md#extracting-content-from-a-catalog-index-image <!subteam^S07HB36PXN0> <!subteam^S06E0SM1W77> <!subteam^S07LTQM5JGM> <!subteam^S08DAH1PCF6> <!subteam^S094AHZQ5M4>

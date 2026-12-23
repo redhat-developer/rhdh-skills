@@ -5,8 +5,8 @@ Cherry-picks changes to release branches, creates sequential PRs,
 handles Version Packages, updates overlays, and creates changelog PRs.
 
 Branch strategy (by release version):
-  < 2.1  — release-x.y/{plugin} (per-plugin maintenance branches)
-  >= 2.1 — release-x.y (unified release branch, all workspaces)
+  < 2.1  — release-X.Y/{plugin} (per-plugin maintenance branches)
+  >= 2.1 — release-X.Y (unified release branch, all workspaces)
 
 Usage:
     python scripts/backport.py 1.10 3456
@@ -75,16 +75,16 @@ UNIFIED_RELEASE_CUTOFF = (2, 1)
 def parse_release_version(release: str) -> tuple[int, int]:
     parts = release.strip().split(".")
     if len(parts) < 2:
-        die(f"Invalid release version: {release!r} (expected x.y, e.g. 1.10 or 2.1)")
+        die(f"Invalid release version: {release!r} (expected X.Y, e.g. 1.10 or 2.1)")
     try:
         return int(parts[0]), int(parts[1])
     except ValueError:
-        die(f"Invalid release version: {release!r} (expected x.y, e.g. 1.10 or 2.1)")
+        die(f"Invalid release version: {release!r} (expected X.Y, e.g. 1.10 or 2.1)")
     return 0, 0
 
 
 def uses_unified_release_branch(release: str) -> bool:
-    """True for 2.1+ unified release branches (release-x.y)."""
+    """True for 2.1+ unified release branches (release-X.Y)."""
     return parse_release_version(release) >= UNIFIED_RELEASE_CUTOFF
 
 
@@ -741,13 +741,13 @@ def ensure_vp_workflow(state: BackportState) -> None:
     log("  Checking Version Packages workflow on release branch...")
     content = fetch_release_branch_workflow(state.release_branch)
     if content and vp_workflow_supports_release_branches(content):
-        log("  VP workflow supports release-x.y/{plugin} branches (#4173)")
+        log("  VP workflow supports release-X.Y/{plugin} branches (#4173)")
         return
 
     log(f"  VP workflow on {state.release_branch} is missing #4173 changes — bootstrapping once...")
     log(
         "  Without this fix, merging a changeset will not open Version Packages "
-        "on release-x.y/{plugin} branches."
+        "on release-X.Y/{plugin} branches."
     )
 
     run_git(["fetch", "upstream", "main"])
@@ -772,7 +772,7 @@ def ensure_vp_workflow(state: BackportState) -> None:
             [
                 "commit",
                 "-m",
-                "chore: sync Version Packages workflow for release-x.y branches (#4173)",
+                "chore: sync Version Packages workflow for release-X.Y branches (#4173)",
             ]
         )
 

@@ -127,7 +127,7 @@ function loadSemver(repoRoot) {
 function resolvedVersionsFromLockfile(lockfileText, packageName) {
   const versions = new Set();
   // Yarn Berry: "name@npm:…" or "name@npm:…, name@npm:…":
-  //   version: x.y.z
+  //   version: X.Y.Z
   const escaped = packageName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const blockRe = new RegExp(
     ('^"' + escaped + '@[^"]+":\\n((?:  .*\\n)*)'),

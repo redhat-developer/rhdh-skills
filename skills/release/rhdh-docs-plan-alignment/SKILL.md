@@ -3,7 +3,7 @@ name: rhdh-docs-plan-alignment
 description: >-
   Reports how the RHDH Documentation team's plan aligns with engineering
   commitments for one RHDH release, from Jira RHDHPLAN and RHIDP. For every
-  in-plan Feature (fix version X.Y.0) carrying the Documentation component,
+  in-plan Feature (fix version x.y.0) carrying the Documentation component,
   surfaces doc-impacted Features with no docs work underneath, docs epics and
   issues that exist but carry neither the must-have nor nice-to-have label the
   docs team uses to mark plan scope, docs-team Features stuck on the

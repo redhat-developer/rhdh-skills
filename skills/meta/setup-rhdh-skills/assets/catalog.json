@@ -449,6 +449,17 @@
       ]
     },
     {
+      "name": "rhdh-rc-verify",
+      "category": "release",
+      "invocation": "model",
+      "requiresSkills": [
+        "mutation-gate",
+        "prose-editing",
+        "rhdh-prow-trigger",
+        "rhdh-smoke-tests"
+      ]
+    },
+    {
       "name": "rhdh-smoke-tests",
       "category": "release",
       "invocation": "model",

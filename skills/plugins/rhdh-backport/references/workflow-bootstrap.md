@@ -1,7 +1,7 @@
 # Version Packages Workflow Bootstrap (#4173)
 
 One-time setup required before the first changeset backport to a **per-plugin**
-`release-x.y/{plugin}` branch (< 2.1) in `redhat-developer/rhdh-plugins`.
+`release-X.Y/{plugin}` branch (< 2.1) in `redhat-developer/rhdh-plugins`.
 
 **Does not apply to 2.1+ unified release branches** (`release-2.1`, etc.). Those
 use a single branch per release; the Version Packages workflow there is maintained
@@ -15,7 +15,7 @@ merged PR, not from `main`. Until
 `ef07585`), the workflow only triggered on `workspace/**` merges.
 
 Release branches cut from older tags therefore cannot open Version Packages PRs when
-you merge a backport directly into `release-x.y/{plugin}` — even though `main` already
+you merge a backport directly into `release-X.Y/{plugin}` — even though `main` already
 has the fix.
 
 Learned from the lightspeed `release-1.10` backport (PRs
@@ -26,8 +26,8 @@ Learned from the lightspeed `release-1.10` backport (PRs
 
 | Scenario | Bootstrap needed? |
 |----------|-------------------|
-| First backport to `release-x.y/{plugin}` (< 2.1) with a changeset | Yes, once per release branch |
-| Subsequent backports to same `release-x.y/{plugin}` | No — already bootstrapped |
+| First backport to `release-X.Y/{plugin}` (< 2.1) with a changeset | Yes, once per release branch |
+| Subsequent backports to same `release-X.Y/{plugin}` | No — already bootstrapped |
 | Backport to unified `release-2.1+` branch | No — cut `release-2.1` from main after #4854 |
 | Yarn.lock-only CVE fix (no npm release) | No — Version Packages is skipped |
 | `workspace/{plugin}` flow | Unsupported — removed in #4854 |
@@ -44,7 +44,7 @@ Plus logic for:
 
 - `version_branch_id` output when the base ref matches `release-*/*`
 - `versionBranch: maintenance-changesets-release/${{ version_branch_id }}`
-- Stale-branch check against `maintenance-changesets-release/release-x.y/{plugin}` (full base ref, not plugin name alone)
+- Stale-branch check against `maintenance-changesets-release/release-X.Y/{plugin}` (full base ref, not plugin name alone)
 
 Version Packages PR branch naming:
 
@@ -63,7 +63,7 @@ maintenance-changesets-release/release-2.1/lightspeed
 `backport.py` checks after plugin detection in `--mode auto` and `--mode create`. If
 markers are missing, it:
 
-1. Checks out `release-x.y/{plugin}`
+1. Checks out `release-X.Y/{plugin}`
 2. Cherry-picks `ef07585`, or syncs the workflow file from `upstream/main` on conflict
 3. Pushes once to `upstream`
 
@@ -73,19 +73,19 @@ Run **once per release branch**, not per backport:
 
 ```bash
 git fetch upstream
-git checkout release-x.y/<plugin>
+git checkout release-X.Y/<plugin>
 git cherry-pick ef07585
 # or, if cherry-pick conflicts:
 git checkout upstream/main -- .github/workflows/release_workspace_version.yml CONTRIBUTING.md
-git commit -m "chore: sync Version Packages workflow for release-x.y branches (#4173)"
-git push upstream release-x.y/<plugin>
+git commit -m "chore: sync Version Packages workflow for release-X.Y branches (#4173)"
+git push upstream release-X.Y/<plugin>
 ```
 
 ## Verify
 
 ```bash
 git fetch upstream
-git show upstream/release-x.y/<plugin>:.github/workflows/release_workspace_version.yml | grep -E "release-\*/\*|version_branch_id"
+git show upstream/release-X.Y/<plugin>:.github/workflows/release_workspace_version.yml | grep -E "release-\*/\*|version_branch_id"
 ```
 
 If both patterns appear, the branch is ready for changeset backports.
@@ -94,7 +94,7 @@ If both patterns appear, the branch is ready for changeset backports.
 
 **Version Packages PR never appears after backport merge:**
 
-1. Confirm the backport PR targeted `release-x.y/{plugin}`, not `workspace/{plugin}`
+1. Confirm the backport PR targeted `release-X.Y/{plugin}`, not `workspace/{plugin}`
 2. Check workflow file on that release branch (not `main`)
 3. Bootstrap if markers are missing, then re-merge or re-trigger the changesets workflow
 4. Check Actions tab for `Prior Version Release Workspace` failures
@@ -103,8 +103,8 @@ If both patterns appear, the branch is ready for changeset backports.
 
 | Release model | Branch cleaned before VP |
 |---------------|--------------------------|
-| Pre-2.1 per-plugin | `maintenance-changesets-release/release-x.y/{plugin}` |
-| 2.1+ unified | `maintenance-changesets-release/release-x.y/{plugin}` |
+| Pre-2.1 per-plugin | `maintenance-changesets-release/release-X.Y/{plugin}` |
+| 2.1+ unified | `maintenance-changesets-release/release-X.Y/{plugin}` |
 
 Both use the maintenance prefix and a per-workspace suffix. Not
-`changesets-release/{plugin}/release-x.y` (that pattern is for `main` only).
+`changesets-release/{plugin}/release-X.Y` (that pattern is for `main` only).

@@ -122,10 +122,10 @@ export function scorePackage(
     if (judgment?.majorIsNodeDropOnly) {
       add('major bump, but only drops EOL Node.js support', w.majorNodeDropOnly);
     } else {
-      add(p.delta.type === 'minor' ? 'minor bump on a 0.x version (breaking by convention)' : 'major version bump', w.deltaMajor);
+      add(p.delta.type === 'minor' ? 'minor bump on a 0.y.z version (breaking by convention)' : 'major version bump', w.deltaMajor);
     }
   } else if (effType === 'minor') {
-    add(p.delta.type === 'patch' ? 'patch bump on a 0.x version' : 'minor version bump', w.deltaMinor);
+    add(p.delta.type === 'patch' ? 'patch bump on a 0.y.z version' : 'minor version bump', w.deltaMinor);
   } else if (effType === 'unknown' && p.kind === 'added') {
     add('newly added dependency', w.deltaMinor);
   }

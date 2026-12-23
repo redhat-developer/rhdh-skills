@@ -2,7 +2,7 @@
 name: rhdh-plugin-catalog-index-status-and-update-flow
 description: >-
   Reports Red Hat Developer Hub plugin catalog index status for a release
-  branch or x.y.z and updates the downstream quay.io/rhdh/plugin-catalog-index
+  branch or X.Y.Z and updates the downstream quay.io/rhdh/plugin-catalog-index
   after you approve the push. Reads the upstream Plugin-Catalog-Status wiki and
   midstream docs/catalog-status.md, classifies missing Quay tags into Konflux
   respins versus sync-midstream calls to action, and waits on rhdh-tenant
@@ -28,10 +28,10 @@ Run `check-login` before resolving a version, fetching status, or touching git. 
 
 ## Resolve
 
-Ask for `x.y.z` or a branch (`main`, `release-2.1`) when the user named neither. Then:
+Ask for `X.Y.Z` or a branch (`main`, `release-2.1`) when the user named neither. Then:
 
 ```bash
-python3 scripts/catalog_index_status.py resolve --branch <branch> --version <x.y.z> --catalog-root <worktree>
+python3 scripts/catalog_index_status.py resolve --branch <branch> --version <X.Y.Z> --catalog-root <worktree>
 ```
 
 Pass whichever half the user gave. The script reads `version` from `redhat-developer/rhdh` `package.json` on that branch, and uses `release-X.Y` when that catalog branch exists, otherwise `main`.
@@ -45,7 +45,7 @@ python3 scripts/catalog_index_status.py report \
   --catalog-root <worktree> \
   --downstream <worktree>/docs/catalog-status.md \
   --branch <branch> \
-  --version <x.y.z>
+  --version <X.Y.Z>
 ```
 
 Load `references/status-pages.md` to act on the JSON.
