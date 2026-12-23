@@ -51,8 +51,17 @@ root `go.mod`". See "Go repo policy" in `references/policy.md`.
 ## Step 2 — Release state
 
 For each distinct `release-x.y` base branch found in the PR list, invoke
-`/rhdh-release-schedule` to determine the latest z-stream release state for
-that minor version: Code Freeze (CF), Feature Freeze (FF), GA, or EOL.
+`/rhdh-release-schedule` to determine the z-stream release state for that
+minor version: Code Freeze (CF), Feature Freeze (FF), GA, or EOL.
+
+The Jira release list can carry more than one z-stream for the same minor —
+a next z-stream filed ahead of the one actually in flight (2.1.3 beside 2.1.2).
+The z-stream that governs the branch is the one in flight, not the numerically
+latest, and a release Feature whose milestones are all TBD does not by itself
+make the branch undecidable: ask the release manager (the user) which z-stream
+is active and whether the branch is open for merges before recording
+**unknown**. A fully-TBD z-stream plus a confirmed-open branch is pre-freeze,
+and normal rules apply.
 
 Code Freeze takes effect at end of the CF date: on the CF day itself the
 branch is still open for merges, so record the state as "at CF" only from the
