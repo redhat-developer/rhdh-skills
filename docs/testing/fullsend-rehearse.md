@@ -31,6 +31,10 @@ read-only. Did the PR handle this failure correctly? What should I change?
 For another type of workflow, supply its usual input, such as an issue.
 The skill asks about missing choices before it runs code.
 
+When a fix is appropriate, the agent edits a disposable checkout. Git
+generates the patch and checks that it applies to the original code. The
+workflow tests the patch on a clean copy.
+
 ## Read the result
 
 - **Yes** means the required checks passed and the workflow did what you

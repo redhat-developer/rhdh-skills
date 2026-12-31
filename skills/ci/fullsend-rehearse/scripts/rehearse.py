@@ -83,8 +83,10 @@ def write_json(path, data):
     private_write(path, json.dumps(data, indent=2) + "\n")
 
 
-def git(repo, *args, strip=True):
+def git(repo, *args, strip=True, index=None):
     env = {key: os.environ[key] for key in BASE_ENV if key in os.environ}
+    if index is not None:
+        env["GIT_INDEX_FILE"] = str(index)
     env.update(GIT_TERMINAL_PROMPT="0", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
     result = subprocess.run(
         ["git", "-c", "core.hooksPath=" + os.devnull, "-C", str(repo), *args],
@@ -281,6 +283,43 @@ def workspace_path(root, name):
     ):
         raise ValueError("artifact path must stay inside the workspace without symlinks")
     return path
+
+
+def patch(args):
+    root, state = load(args.workspace)
+    target = root / "target"
+    base = state["target_revision"]
+    if not integrity(root, state) or git(target, "rev-parse", "HEAD") != base:
+        raise ValueError("control or target revision changed")
+    path = workspace_path(root, args.output)
+    if root / "output" not in path.parents:
+        raise ValueError("patch must be inside output/")
+    # Use a private index so new files are included without staging the worker's edits.
+    with tempfile.TemporaryDirectory(dir=root) as scratch:
+        index = Path(scratch) / "index"
+        candidate = Path(scratch) / "candidate.patch"
+        git(target, "read-tree", base, index=index)
+        git(target, "add", "-A", index=index)
+        git(
+            target,
+            "diff",
+            "--cached",
+            "--binary",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            f"--output={candidate}",
+            base,
+            index=index,
+        )
+        if not candidate.stat().st_size:
+            raise ValueError("no edits to capture")
+        git(target, "read-tree", base, index=index)
+        git(target, "apply", "--cached", "--check", "--", str(candidate), index=index)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        candidate.chmod(0o600)
+        os.link(candidate, path)  # Never overwrite output from another attempt.
+    return {"patch": str(path), "sha256": digest(path)}
 
 
 def bound_snapshot(root, names):
@@ -728,6 +767,9 @@ def main(argv=None):
         default="host-agent",
         help="Runner/model label for provenance; never a credential",
     )
+    cmd = sub.add_parser("patch", help="Generate and check a Git patch from target edits")
+    cmd.add_argument("--workspace", required=True)
+    cmd.add_argument("--output", required=True, help="Workspace-relative patch path under output/")
     cmd = sub.add_parser("check", help="Run a reviewed local command and retain redacted evidence")
     cmd.add_argument("--workspace", required=True)
     cmd.add_argument("--name", required=True)
@@ -799,9 +841,13 @@ def main(argv=None):
         if args.action == "inspect":
             result = inspect(args.repo, args.ref, args.fullsend_dir)
         else:
-            result = {"prepare": prepare, "check": check, "note": note, "report": report}[
-                args.action
-            ](args)
+            result = {
+                "prepare": prepare,
+                "patch": patch,
+                "check": check,
+                "note": note,
+                "report": report,
+            }[args.action](args)
         print(json.dumps(result, indent=2))
         return 0 if args.action == "note" or result.get("status", "passed") == "passed" else 1
     except (OSError, ValueError, KeyError, TypeError) as exc:

@@ -187,6 +187,10 @@ isolated target checkout. Keep controller analysis and suggested fixes out of it
 first prompt so the test measures the repository instructions. Preserve the raw
 configured output layout; adapt paths and transport explicitly, not silently.
 
+For a patch-producing task with a local substitute, have the worker edit
+the disposable target. Use [Git to generate the patch](references/agent-execution.md#generate-a-patch-from-edits)
+before running the repository checks. Never ask the model to write a diff.
+
 Run actual repository validators from the trusted `control/` clone. Record each
 reviewed command using `python3 scripts/rehearse.py check --workspace <path> --name <name>
 --timeout <seconds> -- <command> <args>`. Use `--cwd target` for affected-code tests

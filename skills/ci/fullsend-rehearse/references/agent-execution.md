@@ -46,6 +46,28 @@ controller owns `control/`, checks, and evidence outside the worker's writable
 mounts. Path names alone do not establish this separation. No worker receives a proposed
 answer, a fabricated patch, or permission to override the validator.
 
+## Generate a patch from edits
+
+For a local substitute, give the worker edit access only to allowed source
+paths in the disposable `target/`. Keep Git metadata, evidence and output files
+outside its write access. Ask it to edit files and return its diagnosis.
+If the host cannot safely allow edits, report that patch generation is blocked.
+For a handoff, check that the target stayed clean and no patch exists.
+
+After the worker stops, use the frozen helper with the workflow's output path:
+
+```bash
+python3 "$workspace/skill/scripts/rehearse.py" patch --workspace "$workspace" \
+  --output "output/$run/$iteration/output/candidate.patch"
+```
+
+Git captures the working tree, including new non-ignored files, and checks
+that the patch applies to the original revision. Keep native runner patches
+unchanged. Run the repository's scope checks and scanner, then apply the exact
+patch to a separate clean checkout for tests. Never repair a patch or recount
+hunks to pass validation. For a retry, start from the same clean revision,
+keep the first attempt separate and pass only the configured feedback.
+
 ## Validation and feedback
 
 Match the pinned runner's output layout. Some Fullsend versions write per-iteration

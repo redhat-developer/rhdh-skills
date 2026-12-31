@@ -1724,3 +1724,47 @@ def test_finish_needs_an_explanation_before_removing_evidence(cli, source, tmp_p
     assert result.returncode == 1
     assert "--observed" in result.stdout
     assert (root / "run.json").is_file()
+
+
+def test_patch_round_trips_edits_without_touching_source_or_index(cli, source, tmp_path):
+    root = tmp_path / "run"
+    _prepare(cli, source, root)
+    target = root / "target"
+    name = "output/run/iteration-1/output/candidate.patch"
+    (target / "README.md").write_bytes(b"one\r\ntwo\r\n")
+    (target / "new.bin").write_bytes(b"\0\xff")
+    (target / "ignored.txt").write_text("private")
+    result = _json(cli("patch", "--workspace", root, "--output", name))
+    patch = root / name
+    assert result["sha256"] == hashlib.sha256(patch.read_bytes()).hexdigest()
+    assert patch.stat().st_mode & 0o077 == 0
+    assert not _git(target, "diff", "--cached").stdout
+    assert not _git(source, "status", "--porcelain").stdout
+    clean = tmp_path / "clean"
+    _git(source, "clone", "--local", str(source), str(clean))
+    _git(clean, "apply", "--index", str(patch))
+    for file in ("README.md", "new.bin"):
+        assert (clean / file).read_bytes() == (target / file).read_bytes()
+    assert not (clean / "ignored.txt").exists()
+    (target / "README.md").write_text("another edit")
+    assert cli("patch", "--workspace", root, "--output", name).returncode == 1
+    assert result["sha256"] == hashlib.sha256(patch.read_bytes()).hexdigest()
+
+
+def test_patch_rejects_empty_edits_unsafe_destinations_and_changed_head(cli, source, tmp_path):
+    root = tmp_path / "run"
+    _prepare(cli, source, root)
+    name = "output/candidate.patch"
+
+    def capture(path):
+        return cli("patch", "--workspace", root, "--output", path)
+
+    assert capture(name).returncode == 1
+    (root / "target/README.md").write_text("edit")
+    (root / "output/link").symlink_to(source, target_is_directory=True)
+    for path in ("control/change", "output/../change", "output/link/change"):
+        assert capture(path).returncode == 1
+    assert not (source / "change").exists()
+    _commit(root / "target", "unexpected commit")
+    assert capture(name).returncode == 1
+    assert not (root / name).exists()
