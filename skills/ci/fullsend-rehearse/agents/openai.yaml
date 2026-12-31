@@ -1,0 +1,3 @@
+interface:
+  display_name: "Fullsend Rehearse"
+  short_description: "Rehearse Fullsend locally, with evidence and explicit runtime limits"

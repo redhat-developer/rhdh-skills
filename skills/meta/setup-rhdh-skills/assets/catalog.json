@@ -251,6 +251,15 @@
       ]
     },
     {
+      "name": "fullsend-rehearse",
+      "category": "ci",
+      "invocation": "model",
+      "requiresSkills": [],
+      "optionalSkills": [
+        "mutation-gate"
+      ]
+    },
+    {
       "name": "rhdh-base-images",
       "category": "ci",
       "invocation": "model",

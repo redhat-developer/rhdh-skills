@@ -281,11 +281,11 @@ Reference of all RHDH-related repositories, what each one is used for, and how t
 ### rhdh-fullsend
 
 - **Upstream:** <https://github.com/redhat-developer/rhdh-fullsend>
-- **Description:** Custom sandbox images, deployment documentation, and the `/fullsend` Claude Code skill for the RHDH team's agent infrastructure. Extends the upstream `fullsend-code` image with corepack and yarn for JavaScript monorepo support.
+- **Description:** Custom sandbox images, deployment documentation, and an external `fullsend` Claude Code skill for the RHDH team's agent infrastructure. Extends the upstream `fullsend-code` image with corepack and yarn for JavaScript monorepo support.
 - **Tech stack:** Docker/Podman, GitHub Actions, Claude Code skills
 - **Key concepts:**
   - **Custom sandbox image:** `ghcr.io/redhat-developer/rhdh-fullsend-code:latest` adds `corepack enable` and pre-downloaded yarn binary to the upstream `fullsend-code` image.
-  - **`/fullsend` skill:** RHDH-specific Claude Code skill for validating configs, debugging sandboxes, and building custom agents.
+  - **External `fullsend` skill:** RHDH-specific Claude Code skill for validating configs, debugging sandboxes, and building custom agents; maintained in that repository, not this collection.
   - **Tags:** `latest` (production), `dev` (non-PR builds), `X.Y.Z` (immutable release), `<sha>` (debugging).
 - **Key paths:** `blueprints/` (infrastructure blueprints), `docs/` (GCP infrastructure and sandbox networking), plus the repository's Fullsend agent skill
 
@@ -353,7 +353,7 @@ rhdh (enterprise distribution, github.com)
     |
     +-- CI/CD & infrastructure:
     |   +-- rhdh-workflows (reusable GitHub Actions workflows)
-    |   +-- rhdh-fullsend (agent sandbox images & /fullsend skill)
+    |   +-- rhdh-fullsend (agent sandbox images & external fullsend skill)
     |
     +-- Agent skills:
         +-- rhdh-skills (dev team skills — overlay, lifecycle, prow, etc.)
