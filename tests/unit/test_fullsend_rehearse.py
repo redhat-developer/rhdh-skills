@@ -1593,7 +1593,8 @@ def _temporary(cli, source, tmp_path):
 
 
 @pytest.mark.parametrize("decision", ["test_bug", "operator_regression", None])
-def test_finish_compares_behavior_and_keeps_only_the_summary(cli, source, tmp_path, decision):
+@pytest.mark.parametrize("mode", ["--finish", "--keep-report"])
+def test_finish_compares_behavior_and_cleans_scratch_files(cli, source, tmp_path, decision, mode):
     root = _temporary(cli, source, tmp_path)
     assert _check(cli, root, "schema").returncode == 0
     if decision:
@@ -1614,7 +1615,7 @@ def test_finish_compares_behavior_and_keeps_only_the_summary(cli, source, tmp_pa
         "report",
         "--workspace",
         root,
-        "--finish",
+        mode,
         "--observed",
         "Review requested. token=synthetic-secret",
         "--next-step",
@@ -1625,11 +1626,17 @@ def test_finish_compares_behavior_and_keeps_only_the_summary(cli, source, tmp_pa
     expected = {"test_bug": "passed", "operator_regression": "failed", None: "blocked"}[decision]
     data = _json(result, 0 if expected == "passed" else 1)
     assert data["status"] == expected
-    report = Path(data["report"])
-    assert list(root.parent.iterdir()) == [report]
-    assert report.stat().st_mode & 0o077 == 0
     assert (source / "README.md").read_text() == "source\n"
-    assert report.read_text() == data["summary"]
+    if mode == "--keep-report":
+        report = Path(data["report"])
+        assert list(root.parent.iterdir()) == [report]
+        assert report.stat().st_mode & 0o077 == 0
+        assert report.read_text() == data["summary"]
+    else:
+        assert not root.parent.exists()
+        assert "report" not in data
+        assert "Workflow `" not in data["summary"]
+        assert "outcome" not in data["summary"]
     assert "synthetic-secret" not in result.stdout
     assert "Fix the example." in data["summary"]
     assert "private data" not in data["summary"]
@@ -1663,7 +1670,7 @@ def test_finish_preserves_work_when_summary_cannot_be_saved(cli, source, tmp_pat
         "report",
         "--workspace",
         root,
-        "--finish",
+        "--keep-report",
         "--observed",
         "Done",
         extra_env={"TMPDIR": str(tmp_path)},

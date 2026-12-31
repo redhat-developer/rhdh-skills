@@ -143,7 +143,7 @@ python3 scripts/rehearse.py prepare --repo "$repo" --ref "$commit" \
 
 Use the returned `workspace` and frozen helper. Repeat `--require` for each
 required check. `--expect` adds a required check named `outcome`.
-If the user asks to keep files, debug a run or take away a patch, replace
+For “debug”, “keep the workspace” or a requested patch, replace
 `--temporary` with `--workspace <fresh-path>` outside the repositories.
 
 Reserve required names for final gates: record loop attempts separately
@@ -250,10 +250,13 @@ python3 "$workspace/skill/scripts/rehearse.py" report --workspace "$workspace" \
 ```
 
 Use one plain sentence per field. Omit `--next-step` if no change is needed.
-`--finish` saves one private Markdown report in temporary storage and removes
-the run's scratch files. Omit it for a user-selected workspace to keep the
-full evidence and JSON report. If interrupted or cleanup fails, tell the user
-what remains. Never clean a previous run or a user directory.
+
+- Default to chat only. `--finish` returns the summary and deletes the temporary workspace.
+- For “keep report”, replace `--finish` with `--keep-report` to save just the private Markdown report.
+- For “debug”, omit both flags to keep the explicit workspace and all evidence.
+
+If interrupted or cleanup fails, tell the user what remains. Never clean a
+previous run or a user directory.
 
 Lead with any security blocker, even when functional checks passed. Answer in
 a few lines, using the engineer's own terms. For example:
@@ -268,6 +271,6 @@ a few lines, using the engineer's own terms. For example:
 Use **No** for a proven mismatch and **Could not verify** for missing evidence,
 with the reason. Say if the agent never ran or if you replayed saved output.
 Give at most two useful suggestions, starting with the most important one.
-Mention external changes or cleanup problems. Link only the summary unless
-asked for details. Keep command logs, file lists and internal IDs out of chat.
+Mention external changes or cleanup problems. Link files only when requested.
+Keep logs, file lists, check names, commit hashes and runner details out of chat.
 Local success never establishes deployment readiness.

@@ -1,7 +1,7 @@
 # Test a Fullsend PR locally
 
 Ask your coding agent to try your PR with a real example. You get a short
-answer and one private report. By default the skill leaves your checkout,
+answer in chat. By default the skill leaves your checkout,
 GitHub, Jira and shared clusters unchanged.
 
 ## Try this branch in OpenCode
@@ -41,10 +41,13 @@ The skill asks about missing choices before it runs code.
   because the host could not isolate the worker.
 
 Security blockers appear first. A local pass cannot verify hosted permissions
-or deployment. To keep logs, checkouts or a patch, add “keep the workspace”
-to your request. Otherwise completed runs keep only `report.md` in temporary
-storage. Save it elsewhere if you need it long term. Interrupted runs can
-leave temporary files.
+or deployment. Choose how much to keep when you ask for a rehearsal.
+
+- **Default** — Get the answer in chat. Completed runs leave no files.
+- **Keep report** — Add “keep report” to save one private Markdown file.
+- **Debug** — Add “debug” to keep the workspace, logs and any proposed patch.
+
+Interrupted runs can leave temporary files.
 
 ## Check changes to the skill
 
@@ -61,4 +64,4 @@ For the [December 18 failure](https://github.com/Fortune-Ndlovu/rhdh-operator/ac
 both saved AI responses passed the format check. Replaying the workflow
 checks rejected the first response because it tried to remove required validation.
 The second passed because it identified invalid test configuration and left
-the operator unchanged. Each replay kept only its short report.
+the operator unchanged.

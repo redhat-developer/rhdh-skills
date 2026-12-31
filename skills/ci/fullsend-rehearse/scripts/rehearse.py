@@ -583,23 +583,25 @@ def report(args):
     )
     result["observed"] = redact(args.observed or "")
     result["next_step"] = redact(args.next_step or "")
-    summary = render_summary(result)
-    if args.finish:
+    summary = render_summary(result, concise=args.finish)
+    if args.finish or args.keep_report:
         if not result["observed"].strip():
             raise ValueError("describe what happened with --observed before cleanup")
-        finish(root, state, summary)
-        return {
+        finish(root, state, summary if args.keep_report else None)
+        response = {
             "status": status,
             "security_status": security["status"],
             "summary": summary,
-            "report": str(root.parent / "report.md"),
         }
+        if args.keep_report:
+            response["report"] = str(root.parent / "report.md")
+        return response
     write_json(root / "report.json", result)
     private_write(root / "report.md", summary)
     return result
 
 
-def render_summary(result):
+def render_summary(result, *, concise=False):
     security = result["security"]
     verdict = {
         "passed": "Worked as expected locally" if result.get("expected") else "Local checks passed",
@@ -610,18 +612,21 @@ def render_summary(result):
         verdict = "Security review blocked" + " · " + verdict
     lines = [f"# {verdict}", ""]
     for label, key in (("Expected", "expected"), ("Observed", "observed")):
-        if result.get(key):
+        if result.get(key) and not (concise and key == "expected"):
             lines.append(f"**{label}**  " + " ".join(result[key].split()) + "\n")
     checks = {item["name"]: item for item in result["checks"]}
     problems = []
     if not result["control_clean"] or any(c.get("control_clean") is False for c in checks.values()):
         problems.append("The workflow checkout changed. Start a fresh run.")
-    for name in result["required_checks"]:
-        status = checks.get(name, {}).get("status", "missing")
-        if name in result["stale_checks"]:
-            problems.append(f"{name} needs a new run because the evidence changed.")
-        elif status != "passed":
-            problems.append(f"{name} ({status})")
+    if concise and result["stale_checks"]:
+        problems.append("The evidence changed. Run the checks again.")
+    if not concise:
+        for name in result["required_checks"]:
+            status = checks.get(name, {}).get("status", "missing")
+            if name in result["stale_checks"]:
+                problems.append(f"{name} needs a new run because the evidence changed.")
+            elif status != "passed":
+                problems.append(f"{name} ({status})")
     if problems:
         lines.extend(["**Needs attention**  " + ", ".join(problems), ""])
     order = ("critical", "high", "medium", "low", "info")
@@ -643,9 +648,14 @@ def render_summary(result):
     gaps = [
         labels[area] for area, item in security["coverage"].items() if item["status"] != "checked"
     ]
-    gaps.extend(c["name"] for c in checks.values() if c["status"] == "simulated")
+    if any(c["status"] == "simulated" for c in checks.values()):
+        gaps.append("simulated steps")
+    if security["status"] == "not-assessed":
+        gaps.append("security")
     if gaps:
         lines.extend(["**Not verified here**  " + ", ".join(gaps), ""])
+    if concise:
+        return "\n".join(lines).rstrip() + "\n"
     lines.extend(
         [
             f"Workflow `{result['control_revision'][:8]}` · Target `{result['target_revision'][:8]}` · {redact(result['runner'])}",
@@ -667,11 +677,14 @@ def finish(root, state, summary):
         or not shutil.rmtree.avoids_symlink_attacks
     ):
         raise ValueError("cannot clean this workspace safely; use report without --finish")
-    path = root.parent / "report.md"
-    with path.open("x", encoding="utf-8") as stream:
-        os.chmod(path, 0o600)
-        stream.write(summary)
+    if summary is not None:
+        path = root.parent / "report.md"
+        with path.open("x", encoding="utf-8") as stream:
+            os.chmod(path, 0o600)
+            stream.write(summary)
     shutil.rmtree(root)
+    if summary is None:
+        root.parent.rmdir()
 
 
 def main(argv=None):
@@ -770,8 +783,16 @@ def main(argv=None):
     )
     cmd.add_argument("--observed", help="One sentence about what actually happened")
     cmd.add_argument("--next-step", help="Most useful improvement or next check")
-    cmd.add_argument(
-        "--finish", action="store_true", help="Keep one summary and remove the temporary workspace"
+    mode = cmd.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--finish",
+        action="store_true",
+        help="Return the chat summary and remove the temporary workspace",
+    )
+    mode.add_argument(
+        "--keep-report",
+        action="store_true",
+        help="Save only the Markdown report and remove scratch files",
     )
     args = parser.parse_args(argv)
     try:
