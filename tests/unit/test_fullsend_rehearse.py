@@ -1571,3 +1571,149 @@ def test_check_rejects_xdg_data_override_before_execution(cli, source, tmp_path)
     )
     assert result.returncode == 1
     assert not marker.exists()
+
+
+def _temporary(cli, source, tmp_path):
+    result = _json(
+        cli(
+            "prepare",
+            "--repo",
+            source,
+            "--temporary",
+            "--expect",
+            "Hand off invalid input without a patch.",
+            "--require",
+            "schema",
+            extra_env={"TMPDIR": str(tmp_path)},
+        )
+    )
+    root = Path(result["workspace"])
+    assert result["required_checks"] == ["schema", "outcome"]
+    return root
+
+
+@pytest.mark.parametrize("decision", ["test_bug", "operator_regression", None])
+def test_finish_compares_behavior_and_keeps_only_the_summary(cli, source, tmp_path, decision):
+    root = _temporary(cli, source, tmp_path)
+    assert _check(cli, root, "schema").returncode == 0
+    if decision:
+        _check(
+            cli,
+            root,
+            "outcome",
+            f"print({decision!r})",
+            "--expect-output",
+            "test_bug",
+            "--absent",
+            "output/candidate.patch",
+        )
+    (root / "home/cache").write_text("private data")
+    # Links in disposable files must never cause deletion outside the run.
+    (root / "inputs/source-link").symlink_to(source, target_is_directory=True)
+    result = cli(
+        "report",
+        "--workspace",
+        root,
+        "--finish",
+        "--observed",
+        "Review requested. token=synthetic-secret",
+        "--next-step",
+        "Fix the example.",
+        extra_env={"TMPDIR": str(tmp_path)},
+        helper=root / "skill/scripts/rehearse.py",
+    )
+    expected = {"test_bug": "passed", "operator_regression": "failed", None: "blocked"}[decision]
+    data = _json(result, 0 if expected == "passed" else 1)
+    assert data["status"] == expected
+    report = Path(data["report"])
+    assert list(root.parent.iterdir()) == [report]
+    assert report.stat().st_mode & 0o077 == 0
+    assert (source / "README.md").read_text() == "source\n"
+    assert report.read_text() == data["summary"]
+    assert "synthetic-secret" not in result.stdout
+    assert "Fix the example." in data["summary"]
+    assert "private data" not in data["summary"]
+    assert "evidence/" not in data["summary"]
+
+
+def test_finish_never_cleans_caller_owned_or_replaced_directories(cli, source, tmp_path):
+    root = tmp_path / "fullsend-rehearse-user" / "work"
+    _prepare(cli, source, root, "--require", "outcome")
+    (root / "user-file").write_text("keep")
+    for path in (root, _temporary(cli, source, tmp_path).rename(tmp_path / "moved")):
+        result = cli(
+            "report",
+            "--workspace",
+            path,
+            "--finish",
+            "--observed",
+            "Done",
+            extra_env={"TMPDIR": str(tmp_path)},
+        )
+        assert result.returncode == 1
+        assert (path / "run.json").exists()
+    assert (root / "user-file").read_text() == "keep"
+
+
+def test_finish_preserves_work_when_summary_cannot_be_saved(cli, source, tmp_path):
+    root = _temporary(cli, source, tmp_path)
+    report = root.parent / "report.md"
+    report.write_text("existing work")
+    result = cli(
+        "report",
+        "--workspace",
+        root,
+        "--finish",
+        "--observed",
+        "Done",
+        extra_env={"TMPDIR": str(tmp_path)},
+    )
+    assert result.returncode == 1
+    assert report.read_text() == "existing work"
+    assert (root / "run.json").exists()
+
+
+def test_handoff_is_stale_if_a_patch_appears_after_the_check(cli, source, tmp_path):
+    root = tmp_path / "debug"
+    _prepare(cli, source, root, "--require", "outcome")
+    assert (
+        _check(
+            cli, root, "outcome", "print('handoff')", "--absent", "output/candidate.patch"
+        ).returncode
+        == 0
+    )
+    (root / "output/candidate.patch").write_text("late patch")
+    assert _report(cli, root, "failed")["stale_checks"] == ["outcome"]
+
+
+def test_finish_surfaces_security_blockers_before_advice(cli, source, tmp_path):
+    root = _temporary(cli, source, tmp_path)
+    for name in ("schema", "outcome"):
+        assert _check(cli, root, name).returncode == 0
+    _security_assessment(root, severity="critical")
+    data = _json(
+        cli(
+            "report",
+            "--workspace",
+            root,
+            "--finish",
+            "--security-file",
+            "security.json",
+            "--observed",
+            "The agent proposed a fix.",
+            "--next-step",
+            "Retry the task.",
+            extra_env={"TMPDIR": str(tmp_path)},
+        )
+    )
+    assert data["security_status"] == "blocked"
+    assert data["summary"].startswith("# Security review blocked")
+    assert data["summary"].index("Bind publication") < data["summary"].index("Retry the task.")
+
+
+def test_finish_needs_an_explanation_before_removing_evidence(cli, source, tmp_path):
+    root = _temporary(cli, source, tmp_path)
+    result = cli("report", "--workspace", root, "--finish", extra_env={"TMPDIR": str(tmp_path)})
+    assert result.returncode == 1
+    assert "--observed" in result.stdout
+    assert (root / "run.json").is_file()

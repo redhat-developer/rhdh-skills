@@ -11,7 +11,7 @@ Include all four `coverage` areas. Each needs a `status` and nonempty `evidence`
 string naming local evidence and its conclusion, or explaining the gap:
 
 | Area | What the evidence must address |
-|---|---|
+| --- | --- |
 | `execution` | Enforced mounts/tool permissions, network, identity, sockets, resources, and separation of worker and controller. Distinguish host-enforced restrictions from cooperative instructions. |
 | `outputs` | Candidate changes stay in scope; secrets/private data cannot reach shared output; generated instructions cannot authorize writes; configured scanning is exercised or explicitly unassessed. |
 | `evidence` | Selected iteration, input provenance, artifact bindings, baseline/candidate correspondence, and controller-owned checks/receipts. |
@@ -37,7 +37,7 @@ native control into `checked`; explain the limit and keep that area incomplete.
 - `regression_check`: how a later run will show the defect is prevented.
 
 Keep environment blockers and runtime-parity gaps distinct from proven defects
-in `findings.md`. Do not copy raw sensitive material into a finding. Use
+in the assessment. Do not copy raw sensitive material into a finding. Use
 synthetic data for negative tests and keep real private evidence local.
 
 For example, an incomplete assessment can honestly contain no findings:

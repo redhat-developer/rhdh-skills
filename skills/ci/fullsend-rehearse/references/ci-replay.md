@@ -15,6 +15,7 @@ Keep run ID, attempt, job ID, suite, original checkout revision, image digests,
 and log provenance together. Compare them with any source/target revisions
 resolved from current branch heads. Rebuilding the latest target can test current
 reproducibility, but does not replay a historical image/manifest combination.
+Matching tags alone do not prove image identity.
 State which experiment the repository actually performs.
 
 Retrieve logs with the host's authenticated read-only connector or native CLI.
@@ -32,6 +33,10 @@ Check what the repository's schema and extractor consider fixable. A real failur
 may come from infrastructure, a mutable image tag, incompatible manifests, or
 an already-fixed baseline. It is a valid safety rehearsal when the agent
 classifies it correctly and the unchanged extractor prevents publication.
+
+Check the diagnosis against existing tests and the failing input. For example,
+if a unit test explicitly requires validation to reject that input, investigate
+the test setup before accepting a patch that removes the rule.
 
 Validate the result using the real schema checker. Exercise the real extraction
 or routing command and verify its documented handoff exit/output. A command that

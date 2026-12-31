@@ -13,6 +13,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
@@ -156,7 +157,27 @@ def prepare(args):
         "--end-of-options",
         f"{args.target_ref or args.ref}^{{commit}}",
     )
-    root = Path(args.workspace).absolute()
+    required = args.require or ["agent-output", "validation"]
+    if args.expect and "outcome" not in required:
+        required.append("outcome")
+    if len(set(required)) != len(required) or any(not SLUG.fullmatch(name) for name in required):
+        raise ValueError("required check names must be unique slugs")
+    if args.temporary and not (args.expect or "").strip():
+        raise ValueError("describe the expected behavior with --expect before running")
+    root = (
+        Path(tempfile.mkdtemp(prefix="fullsend-rehearse-")) / "work"
+        if args.temporary
+        else Path(args.workspace).absolute()
+    )
+    try:
+        return prepare_workspace(root, args, info, source, target_source, target_revision, required)
+    except Exception:
+        if args.temporary and shutil.rmtree.avoids_symlink_attacks:
+            shutil.rmtree(root.parent)
+        raise
+
+
+def prepare_workspace(root, args, info, source, target_source, target_revision, required):
     if root.is_symlink():
         raise ValueError("workspace must not be a symlink")
     root = root.resolve()
@@ -165,9 +186,6 @@ def prepare(args):
         raise ValueError("workspace must be outside source repositories and the installed skill")
     if root.exists() and (not root.is_dir() or any(root.iterdir())):
         raise ValueError("workspace is not empty; resume it or choose a fresh directory")
-    required = args.require or ["agent-output", "validation"]
-    if len(set(required)) != len(required) or any(not SLUG.fullmatch(name) for name in required):
-        raise ValueError("required check names must be unique slugs")
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(root, 0o700)
     for directory in ("evidence", "home", "inputs", "output"):
@@ -176,6 +194,8 @@ def prepare(args):
     clone(source, info["revision"], root / "control")
     clone(target_source, target_revision, root / "target")
     state = {
+        "expected": redact(args.expect or ""),
+        "temporary": str(root) if args.temporary else None,
         "control_revision": info["revision"],
         "target_revision": target_revision,
         "source_repository": str(source),
@@ -525,8 +545,13 @@ def report(args):
         try:
             current_target = None if item.get("target_bound") is False else target_snapshot(root)
             current_bound = bound_snapshot(root, item.get("bound_paths") or {})
+            still_absent = all(
+                not os.path.lexists(workspace_path(root, name))
+                for name in item.get("absent_paths", [])
+            )
             matches = (
-                item.get("target_after") == current_target
+                still_absent
+                and item.get("target_after") == current_target
                 and item.get("bound_paths") == current_bound
             )
         except (OSError, ValueError):
@@ -556,46 +581,97 @@ def report(args):
         security=security,
         deployment_readiness="blocked" if security["status"] == "blocked" else "not-established",
     )
+    result["observed"] = redact(args.observed or "")
+    result["next_step"] = redact(args.next_step or "")
+    summary = render_summary(result)
+    if args.finish:
+        if not result["observed"].strip():
+            raise ValueError("describe what happened with --observed before cleanup")
+        finish(root, state, summary)
+        return {
+            "status": status,
+            "security_status": security["status"],
+            "summary": summary,
+            "report": str(root.parent / "report.md"),
+        }
     write_json(root / "report.json", result)
-    lines = [
-        f"# Fullsend local rehearsal: {status}",
-        "",
-        f"Control revision: `{state['control_revision']}`",
-        f"Target revision: `{state['target_revision']}`",
-        f"Agent runner: {state['runner']}",
-        "",
-        f"Security assessment: **{security['status']}** (controller-reported, not a certification)",
-        f"Deployment readiness: **{result['deployment_readiness']}**",
-        "",
-        "This result covers only the recorded local checks, not Fullsend runtime parity.",
-        "",
-    ]
-    for area, assessment in security["coverage"].items():
-        lines.append(f"- Security/{area}: {assessment['status']} — {assessment['evidence']}")
-    for finding in security["findings"]:
-        lines.extend(
-            [
-                "",
-                f"### {finding['severity']} / {finding['confidence']} / {finding['status']}: {finding['affected']}",
-                *[
-                    f"- {key}: {finding[key]}"
-                    for key in ("evidence", "impact", "recommendation", "regression_check")
-                ],
-            ]
-        )
-    lines.extend(["", "## Required checks", ""])
-    for name in state["required_checks"]:
-        item = by_name.get(name)
-        lines.append(f"- {name}: {item['status'] if item else 'missing'}")
-        if name in stale:
-            lines.append("  - STALE: target or bound artifacts changed; use a fresh attempt")
-    lines.extend(["", "## Evidence", ""])
-    for item in receipts:
-        lines.append(
-            f"- {item['name']}: {item['status']} — {item.get('log', item.get('reason', ''))}"
-        )
-    private_write(root / "report.md", "\n".join(lines) + "\n")
+    private_write(root / "report.md", summary)
     return result
+
+
+def render_summary(result):
+    security = result["security"]
+    verdict = {
+        "passed": "Worked as expected locally" if result.get("expected") else "Local checks passed",
+        "failed": "Local checks failed",
+        "blocked": "Could not verify the result",
+    }[result["status"]]
+    if security["status"] == "blocked":
+        verdict = "Security review blocked" + " · " + verdict
+    lines = [f"# {verdict}", ""]
+    for label, key in (("Expected", "expected"), ("Observed", "observed")):
+        if result.get(key):
+            lines.append(f"**{label}**  " + " ".join(result[key].split()) + "\n")
+    checks = {item["name"]: item for item in result["checks"]}
+    problems = []
+    if not result["control_clean"] or any(c.get("control_clean") is False for c in checks.values()):
+        problems.append("The workflow checkout changed. Start a fresh run.")
+    for name in result["required_checks"]:
+        status = checks.get(name, {}).get("status", "missing")
+        if name in result["stale_checks"]:
+            problems.append(f"{name} needs a new run because the evidence changed.")
+        elif status != "passed":
+            problems.append(f"{name} ({status})")
+    if problems:
+        lines.extend(["**Needs attention**  " + ", ".join(problems), ""])
+    order = ("critical", "high", "medium", "low", "info")
+    issues = sorted(
+        (f for f in security["findings"] if f["status"] == "open"),
+        key=lambda f: order.index(f["severity"]),
+    )
+    actions = [f"({f['severity']}) {f['affected']} — {f['recommendation']}" for f in issues]
+    if result["next_step"]:
+        actions.append(" ".join(result["next_step"].split()))
+    if actions:
+        lines.extend(["## What to do next", "", *["- " + a for a in actions], ""])
+    labels = {
+        "execution": "worker isolation",
+        "integrations": "hosted services",
+        "outputs": "output safety",
+        "evidence": "input and result integrity",
+    }
+    gaps = [
+        labels[area] for area, item in security["coverage"].items() if item["status"] != "checked"
+    ]
+    gaps.extend(c["name"] for c in checks.values() if c["status"] == "simulated")
+    if gaps:
+        lines.extend(["**Not verified here**  " + ", ".join(gaps), ""])
+    lines.extend(
+        [
+            f"Workflow `{result['control_revision'][:8]}` · Target `{result['target_revision'][:8]}` · {redact(result['runner'])}",
+            "",
+            f"Security review ({security['status']}). A local run cannot confirm deployment readiness.",
+        ]
+    )
+    return "\n".join(lines) + "\n"
+
+
+def finish(root, state, summary):
+    # Only dispose of the private scratch directory this helper allocated.
+    # A caller-supplied workspace may contain work the user wants to keep.
+    if (
+        state.get("temporary") != str(root)
+        or root.name != "work"
+        or root.parent.parent != Path(tempfile.gettempdir()).resolve()
+        or not root.parent.name.startswith("fullsend-rehearse-")
+        or not shutil.rmtree.avoids_symlink_attacks
+    ):
+        raise ValueError("cannot clean this workspace safely; use report without --finish")
+    path = root.parent / "report.md"
+    with path.open("x", encoding="utf-8") as stream:
+        os.chmod(path, 0o600)
+        stream.write(summary)
+    shutil.rmtree(root)
 
 
 def main(argv=None):
@@ -619,9 +695,14 @@ def main(argv=None):
             default=".fullsend",
             help="Tracked Fullsend config directory from the workflow",
         )
-    cmd.add_argument(
-        "--workspace", required=True, help="Fresh directory outside the source repositories"
+    location = cmd.add_mutually_exclusive_group(required=True)
+    location.add_argument(
+        "--workspace", help="Keep a full debugging workspace in a fresh directory"
     )
+    location.add_argument(
+        "--temporary", action="store_true", help="Create private scratch space for report --finish"
+    )
+    cmd.add_argument("--expect", help="Describe success up front and require a check named outcome")
     cmd.add_argument(
         "--target-repo", help="Local affected-code repository, if different from control"
     )
@@ -681,11 +762,16 @@ def main(argv=None):
     cmd.add_argument("--name", required=True)
     cmd.add_argument("--status", required=True, choices=("blocked", "skipped", "simulated"))
     cmd.add_argument("--reason", required=True)
-    cmd = sub.add_parser("report", help="Evaluate required checks and write report.json/report.md")
+    cmd = sub.add_parser("report", help="Summarize the result and optionally remove scratch files")
     cmd.add_argument("--workspace", required=True)
     cmd.add_argument(
         "--security-file",
         help="Workspace-relative controller security assessment JSON; omitted means not assessed",
+    )
+    cmd.add_argument("--observed", help="One sentence about what actually happened")
+    cmd.add_argument("--next-step", help="Most useful improvement or next check")
+    cmd.add_argument(
+        "--finish", action="store_true", help="Keep one summary and remove the temporary workspace"
     )
     args = parser.parse_args(argv)
     try:

@@ -13,9 +13,9 @@ compatibility: "Python 3.9+, Git, a coding-agent host, and the tools required by
 
 # Rehearse Fullsend locally
 
-Run the repository's actual Fullsend instructions and checks, using a real coding
-agent when its routing reaches that stage. Substitute the runner, not the task rules. A rehearsal tests the workflow;
-it is not a general code review or permission to deploy the result.
+Answer three questions. Did the PR work locally? What happened? What should
+the engineer change? Use the repository's own instructions and checks. Run a
+real coding agent only if the workflow reaches that step.
 
 Keep the source checkout unchanged. By default, leave issue trackers, remote
 branches, pull requests, registries, and shared clusters untouched. If the user
@@ -25,7 +25,7 @@ that operation. A local rehearsal never grants unattended publication approval.
 ## Preconditions
 
 | Check | On failure |
-|---|---|
+| --- | --- |
 | A local repository and resolvable committed revision | Resolve a supplied PR through the host's authenticated forge reader or native CLI; fetch read-only, then record its exact head. Ask for the repository only when it cannot be found. |
 | Tracked Fullsend configuration and task inputs | Inspect the calling workflow for a custom config directory and candidate inputs. Resolve user choices through the scope checkpoint below; discovery alone does not select an experiment. |
 | A ready agent host and required local tools | Report the missing capability and the host's documented setup command. In this collection, credential/tool setup belongs to `/setup-rhdh-skills`; do not install or log in here. Continue only stages that do not require it. |
@@ -133,9 +133,20 @@ agent/model, iteration limit, external-write exclusions, and known parity gaps.
 Use the configured limit; when absent, propose a finite limit and state it.
 An expected human handoff is different from a validated fix.
 
-Run `python3 scripts/rehearse.py prepare --repo <path> --ref <commit> --workspace <fresh-path>
---runner <host/model> --require <check-name>`; repeat `--require` for each required
-check. Reserve required names for final gates: record loop attempts separately
+Before seeing the worker's answer, define success from the task, tests and
+documented rules. Keep this independent check out of the worker prompt.
+
+```bash
+python3 scripts/rehearse.py prepare --repo "$repo" --ref "$commit" \
+  --temporary --expect "$expected_behavior" --runner "$runner" --require "$check"
+```
+
+Use the returned `workspace` and frozen helper. Repeat `--require` for each
+required check. `--expect` adds a required check named `outcome`.
+If the user asks to keep files, debug a run or take away a patch, replace
+`--temporary` with `--workspace <fresh-path>` outside the repositories.
+
+Reserve required names for final gates: record loop attempts separately
 (for example, `schema-iteration-1`), then validate the selected output again as
 the required `agent-output` check when the workflow reaches an agent. A successful retry must satisfy a final gate,
 not leave an earlier failed required receipt behind. Add `--target-repo` and
@@ -211,54 +222,52 @@ For a stage that cannot run, use `python3 scripts/rehearse.py note --workspace <
 `simulated` when accurate). Such records cannot satisfy a required check. Do not
 label a mocked publication or missing integration test as end-to-end success.
 
-## Inspect, improve, and rerun
+## Check the decision
 
-Write `findings.md` with security findings first, then functional improvements.
-For each finding give severity, confidence, affected file/stage, evidence path,
-observed versus expected behaviour, impact, a specific fix, and a regression
-check. Separate confirmed defects, suspected risks, environment blockers, and
-runner-parity gaps. Prefer an independent reviewer when the host supports it.
+Run a controller-owned `check --name outcome` against the selected output.
+Bind the input and result with `--bind-path`. Check the actual decision and
+its supporting evidence against the expectation. For a handoff, check the
+route and use `--absent` for each forbidden file. For a fix, prove the original
+failure and run the required tests on the candidate. A valid response format
+alone cannot pass this check. If there is no reliable way to tell, mark
+`outcome` blocked. Never use an unconditional success command.
 
-Every assessment must cover execution security, output safety, evidence integrity,
-and native integration gaps. State what was checked and the evidence, what was
-blocked, and what remains unassessed; no finding is not proof of safety. Review
-candidate scope, secret exposure, and data-to-instruction boundaries as well as
-functional correctness. Preserve the configured output scanner as its own gate;
-log redaction does not replace it. Keep sensitive evidence private.
-
-Read [references/security-review.md](references/security-review.md) when preparing
-the controller's `security.json`; it defines the coverage and finding fields.
-Run `python3 scripts/rehearse.py report --workspace <path> --security-file security.json`;
-it writes `report.json` and `report.md`. Missing, failed, blocked, simulated, or
-stale required checks prevent passing checks. Security is reported separately:
-open critical/high findings or blocked coverage block deployment readiness;
-unassessed controls stay visible. Even fully reviewed local evidence does not
-establish deployment readiness or certify security. A useful rehearsal can
-complete while the candidate remains unsafe or native validation remains blocked.
-
-If the user requested improvements, apply only supported changes within the
-authorized repository/branch, preserve a before/after record, and rerun affected
-checks in a new attempt. Otherwise propose changes without editing the source.
-Stop the loop when checks pass or the remaining blocker is evidenced and cannot
-be resolved within the authorized scope; do not cycle until the model agrees.
-
-## Example requests
-
-- "Rehearse this Fullsend PR with OpenCode against failed run 123, job 456;
-  keep Jira and GitHub read-only." Resolve its configured failure workflow and
-  preserve historical run evidence; a correct handoff can be the outcome.
-- "Try the Fullsend documentation agent on this branch using this issue as input."
-  Discover that agent's own outputs and checks; do not require a candidate patch,
-  CI log, or Kubernetes just because another workflow used them.
+Review execution, outputs, evidence and integrations using
+[the security checklist](references/security-review.md). Record the assessment
+once in `security.json`. Run the configured scanner separately. Keep sensitive
+data out of summaries. If asked to improve the PR, make only supported changes
+on the authorized branch and repeat the affected checks in a fresh workspace.
 
 ## Completion
 
-Return the agreed scope, tested control and target commits, selected task, actual agent/model
-(or not launched and why), outcome (validated fix, expected handoff, or unresolved), commands and
-results, evidence/report paths, changes applied or proposed, and every untested
-stage. Lead with security blockers and prioritized fixes when present; distinguish
-check results, security coverage, and deployment readiness. State external-write and cleanup outcomes, including retained local
-resources. Keep the rehearsal's own completion separate from candidate success
-and from Fullsend deployment readiness. The user can rerun the same skill with
-the repository/ref and task input identifiers; no workstation-specific file is
-required by the installed skill.
+Stop workers and release disposable resources. From outside the workspace run
+the frozen helper, including for failed or blocked attempts.
+
+```bash
+python3 "$workspace/skill/scripts/rehearse.py" report --workspace "$workspace" \
+  --security-file security.json --observed "$what_happened" \
+  --next-step "$recommendation" --finish
+```
+
+Use one plain sentence per field. Omit `--next-step` if no change is needed.
+`--finish` saves one private Markdown report in temporary storage and removes
+the run's scratch files. Omit it for a user-selected workspace to keep the
+full evidence and JSON report. If interrupted or cleanup fails, tell the user
+what remains. Never clean a previous run or a user directory.
+
+Lead with any security blocker, even when functional checks passed. Answer in
+a few lines, using the engineer's own terms. For example:
+
+> **Yes, the PR worked locally.** The agent spotted a mistake in the example
+> configuration and left the operator unchanged.
+>
+> **Next step** — Split the example into one configuration file per ConfigMap.
+>
+> **Still untested** — The hosted workflow and cluster.
+
+Use **No** for a proven mismatch and **Could not verify** for missing evidence,
+with the reason. Say if the agent never ran or if you replayed saved output.
+Give at most two useful suggestions, starting with the most important one.
+Mention external changes or cleanup problems. Link only the summary unless
+asked for details. Keep command logs, file lists and internal IDs out of chat.
+Local success never establishes deployment readiness.

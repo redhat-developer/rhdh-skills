@@ -7,7 +7,7 @@ and the configured workflow has reached the agent stage.
 ## Choose the supported runner
 
 | Available capability | Execution |
-|---|---|
+| --- | --- |
 | Pinned Fullsend and its intended runtime are ready | Prefer native execution for harness fidelity, after reviewing every host/sandbox action. Disabling the post-script alone is not a no-side-effects mode. |
 | Host can launch a fresh worker with restricted tools | Prefer it. Give the worker only the selected instructions, target path, non-secret evidence, and output requirements. Record the host/model and worker identifier. |
 | User requests a CLI agent and it is ready | Read that installed CLI's `--help` and primary docs. Use its supported noninteractive prompt/file interface and a private session when available. Verify output completion, not just process startup. |
