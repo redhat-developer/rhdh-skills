@@ -41,10 +41,7 @@ Supply these concrete facts without rewriting the repository's task rules:
 Have the worker read canonical instructions itself. If those instructions assume
 environment variables that the host worker cannot inherit, supply a generated
 non-secret context file with that exact mapping and disclose the translation.
-If the configured task requires editing, the worker edits only `target/`; the
-controller owns `control/`, checks, and evidence outside the worker's writable
-mounts. Path names alone do not establish this separation. No worker receives a proposed
-answer, a fabricated patch, or permission to override the validator.
+Keep proposed answers and controller analysis out of the worker prompt.
 
 ## Generate a patch from edits
 

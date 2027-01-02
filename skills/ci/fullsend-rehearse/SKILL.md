@@ -179,17 +179,10 @@ When the task is driven by a failed CI run, also read
 [references/ci-replay.md](references/ci-replay.md) for historical evidence and
 safe-handoff handling. Those are task differences, not separate skills.
 
-Save the exact non-secret initial prompt before launch, then retain the host's
-returned worker/session ID, runner/model, and launch response immediately. This
-is provenance for inspection, not proof of enforced isolation. Launch a fresh
-worker with the canonical instructions, exact task context, and
-isolated target checkout. Keep controller analysis and suggested fixes out of its
-first prompt so the test measures the repository instructions. Preserve the raw
-configured output layout; adapt paths and transport explicitly, not silently.
-
-For a patch-producing task with a local substitute, have the worker edit
-the disposable target. Use [Git to generate the patch](references/agent-execution.md#generate-a-patch-from-edits)
-before running the repository checks. Never ask the model to write a diff.
+Save the non-secret prompt before launch and record the session ID, model and
+response. Follow the [worker instructions](references/agent-execution.md#worker-context)
+and [generate patches with Git](references/agent-execution.md#generate-a-patch-from-edits)
+after the worker finishes editing the disposable target.
 
 Run actual repository validators from the trusted `control/` clone. Record each
 reviewed command using `python3 scripts/rehearse.py check --workspace <path> --name <name>
@@ -203,8 +196,8 @@ After outputs settle, bind final validation/routing checks to their exact inputs
 and selected artifacts with repeated `--bind-path <workspace-relative-path>`.
 Bind input evidence, the selected output directory, and any extracted patch or
 publication payload, including expected-missing candidate paths for handoffs.
-Bound paths must remain unchanged during validation. The helper also records
-target HEAD and tracked/non-ignored working-tree content by default. For a guard
+During validation, keep bound paths and the target unchanged. The helper checks
+target HEAD and all tracked and non-ignored files. For a guard
 that depends only on task evidence, use `--input-only` with explicit `--bind-path`
 inputs: a later legitimate worker edit must not invalidate an input-only guard.
 Keep target binding enabled for code tests and final candidate validation. Ignored
@@ -213,13 +206,8 @@ changes after a required check make its evidence stale; rerun affected final
 gates in a fresh attempt rather than editing receipts or weakening requirements.
 Hashes detect stale content, not forged evidence or escaped execution.
 
-Retry only when the configured workflow would retry. Append validator errors
-only when its effective `feedback_mode` enables that behaviour (for example,
-`append`); otherwise retry without injected error feedback. Do not turn a
-schema-only retry into an invented build-fix loop. Keep
-each iteration's output and check names separate. Never weaken checks or change
-the target revision to obtain a pass. An infrastructure failure or unsafe patch
-must follow the repository's handoff path, even when a fix was hoped for.
+Follow the workflow’s [retry and feedback rules](references/agent-execution.md#validation-and-feedback).
+Keep each attempt separate and use the same target revision and checks.
 
 For a stage that cannot run, use `python3 scripts/rehearse.py note --workspace <path>
 --name <name> --status blocked --reason <specific-reason>` (or `skipped` /

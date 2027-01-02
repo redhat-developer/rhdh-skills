@@ -58,14 +58,3 @@ Interrupted runs can leave temporary files.
 Run `uv run pytest tests/unit/test_fullsend_rehearse.py` from the skills
 repository. Reinstall the skill, start a fresh session and try the
 [host scenarios](fullsend-rehearse-scenarios.md).
-
-Earlier local runs exercised a real operator handoff, a label cleanup fix
-that passed all 13 fixture tests, and recovery after deliberately removing
-a required output field. Those runs used substitute workers. They did not
-exercise hosted publication or a live cluster.
-
-For the [December 18 failure](https://github.com/Fortune-Ndlovu/rhdh-operator/actions/runs/50346808476),
-both saved AI responses passed the format check. Replaying the workflow
-checks rejected the first response because it tried to remove required validation.
-The second passed because it identified invalid test configuration and left
-the operator unchanged.

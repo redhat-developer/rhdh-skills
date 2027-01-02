@@ -447,6 +447,8 @@ def check(args):
     try:
         target_after = None if args.input_only else target_snapshot(root)
         bound_after = bound_snapshot(root, args.bind_path)
+        if target_after != target_before:
+            errors.append("target changed during validation")
         if bound_after != bound_before:
             errors.append("bound input/output changed during validation")
     except (OSError, ValueError) as exc:

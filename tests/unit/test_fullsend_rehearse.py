@@ -492,7 +492,7 @@ def test_real_agent_output_and_validation_work_across_repository_layouts(
         "agent-output",
         "from pathlib import Path; Path('output.json').write_text('{\"fixed\": true}')",
         "--cwd",
-        "target",
+        "output",
     )
     assert output.returncode == 0, output.stderr
     validation = cli(
@@ -504,7 +504,7 @@ def test_real_agent_output_and_validation_work_across_repository_layouts(
         "--",
         sys.executable,
         validator,
-        workspace / "target" / "output.json",
+        workspace / "output" / "output.json",
     )
     assert validation.returncode == 0, validation.stderr
 
@@ -1346,6 +1346,23 @@ def test_bound_directory_detects_nested_input_changes(cli, source, tmp_path):
     )
     artifact.write_text("Different evidence\n")
     assert _report(cli, workspace, "failed")["stale_checks"] == ["validation"]
+
+
+def test_validation_rejects_target_changes_even_when_command_succeeds(cli, source, tmp_path):
+    workspace = tmp_path / "workspace"
+    _prepare(cli, source, workspace, "--require", "validation")
+    result = _check(
+        cli,
+        workspace,
+        "validation",
+        "from pathlib import Path; p = Path('README.md'); "
+        "assert p.read_text().strip() == 'source'; p.write_text('untested')",
+        "--cwd",
+        "target",
+    )
+    assert result.returncode == 1
+    assert _receipt(workspace, "validation")["exit_code"] == 0
+    _report(cli, workspace, "failed")
 
 
 def test_check_rejects_output_changed_during_validation(cli, source, tmp_path):

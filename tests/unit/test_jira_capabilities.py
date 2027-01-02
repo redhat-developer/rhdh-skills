@@ -23,7 +23,6 @@ def load_script(name: str):
 
 
 def test_setup_detects_native_acli_without_inspecting_credentials(monkeypatch, capsys):
-    monkeypatch.delenv("JIRA_TOKEN_FILE", raising=False)
     setup = load_script("setup.py")
     monkeypatch.setattr(setup, "find_acli", lambda: "/tools/acli")
     monkeypatch.setattr(setup, "smoke_test", lambda _path: (True, "connected"))
