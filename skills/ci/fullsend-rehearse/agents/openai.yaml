@@ -1,0 +1,3 @@
+interface:
+  display_name: "Fullsend Rehearse"
+  short_description: "Test a Fullsend PR locally and see what to fix next"

@@ -87,6 +87,7 @@
       "source": "./",
       "description": "CI skills from the RHDH pack",
       "skills": [
+        "./skills/ci/fullsend-rehearse",
         "./skills/ci/rhdh-base-images",
         "./skills/reference/mutation-gate",
         "./skills/reference/prose-editing",
